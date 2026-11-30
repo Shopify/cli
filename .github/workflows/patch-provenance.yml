@@ -7,10 +7,10 @@ name: Patch provenance
 #   the packages.
 # Any other pull request into a stable line fails this check, and a maintainer reviews and merges it.
 #
-# It runs on pull_request_target, so this file comes from the stable line, not from the pull request,
-# and it never checks out or runs the pull request's code: it only reads commits.
+# It runs on pull_request, so each stable line runs its own copy of this file. It never checks out
+# or runs the pull request's code: it only reads commits.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited]
     branches:
       - 'stable/**'
