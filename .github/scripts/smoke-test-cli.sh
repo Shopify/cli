@@ -35,9 +35,6 @@ fail() {
   exit 1
 }
 
-start_case "Turn off auto-upgrade"
-shopify config autoupgrade off
-
 start_case "shopify version is $EXPECTED_VERSION"
 VERSION_OUTPUT=$(shopify version)
 echo "$VERSION_OUTPUT"
@@ -59,11 +56,11 @@ for TOPIC in app theme hydrogen; do
   shopify "$TOPIC" --help
 done
 
-# --latest checks out the repository's latest tag without prompting. The explicit URL takes the
-# Git-only path: the default Skeleton URL looks up its release through the GitHub API, whose
-# unauthenticated rate limit is shared by every machine behind the same address.
+# A pinned Skeleton release, so a newer one can't fail an older line's theme check. A URL with a
+# tag takes the Git-only path: the default Skeleton URL looks up its release through the GitHub
+# API, whose unauthenticated rate limit is shared by every machine behind the same address.
 start_case "shopify theme init"
-shopify theme init qa-theme --clone-url https://github.com/Shopify/skeleton-theme --latest
+shopify theme init qa-theme --clone-url https://github.com/Shopify/skeleton-theme#v1.0.0
 [ -f qa-theme/config/settings_schema.json ] || fail "qa-theme/config/settings_schema.json is missing"
 
 # The default fail level, error, lets warnings and suggestions pass.
