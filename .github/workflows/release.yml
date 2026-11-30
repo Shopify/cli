@@ -358,7 +358,8 @@ jobs:
     needs: [check, publish]
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # Up to 30 minutes waiting for npm, then the install and the smoke tests.
+    timeout-minutes: 60
     permissions:
       contents: read
     strategy:

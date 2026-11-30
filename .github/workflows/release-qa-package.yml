@@ -60,48 +60,22 @@ jobs:
             exit 1
           fi
 
-      - name: Setup deps
-        uses: ./.github/actions/setup-cli-deps
+      - name: Build the release tarball
+        id: build
+        uses: ./.github/actions/build-cli-tarball
         with:
-          node-version: 24.22.1
-
-      # The same build the release runs, before it publishes.
-      - name: Bundle
-        run: pnpm bundle-for-release
-        env:
-          SHOPIFY_CLI_BUILD_REPO: ${{ github.repository }}
-
-      # The release's prepack also generates the manifest and copies the README. Its error-reporting
-      # source map upload is left out, and the tarball excludes source maps either way.
-      - name: Pack @shopify/cli
-        id: pack
-        working-directory: packages/cli
-        run: |
-          set -euo pipefail
-          pnpm oclif manifest
-          cp ../../README.md README.md
-          TARBALL=$(npm pack --ignore-scripts | tail -n 1)
-          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
-
-      - name: Upload the tarball
-        uses: actions/upload-artifact@v4
-        with:
-          name: shopify-cli-${{ inputs.sha }}
-          path: packages/cli/${{ steps.pack.outputs.tarball }}
-          if-no-files-found: error
-          # The tarball is already compressed.
-          compression-level: 0
+          artifact-name: shopify-cli-${{ inputs.sha }}
 
       - name: Summarize
         working-directory: packages/cli
         env:
           SHA: ${{ inputs.sha }}
-          TARBALL: ${{ steps.pack.outputs.tarball }}
+          TARBALL: ${{ steps.build.outputs.tarball }}
+          VERSION: ${{ steps.build.outputs.version }}
           ARTIFACT: shopify-cli-${{ inputs.sha }}
         run: |
           set -euo pipefail
           CHECKSUM=$(sha256sum "$TARBALL" | cut -d ' ' -f 1)
-          VERSION=$(tar -xzOf "$TARBALL" package/package.json | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')
           {
             echo "### @shopify/cli $VERSION"
             echo

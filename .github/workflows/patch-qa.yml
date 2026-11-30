@@ -3,8 +3,12 @@ name: Patch QA
 # Tests every pull request into a stable line with the @shopify/cli tarball that a release of its
 # head would publish: installs it on each supported platform, runs the checks that need no Shopify
 # account, and compares its files with the line's last release. Nothing is published.
+#
+# `edited` covers a pull request retargeted to a stable line. It runs on every edit: skipping a job
+# on the others would record a skipped "Patch QA", which counts as passing and replaces the last run.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches:
       - 'stable/**'
 
@@ -24,8 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
-      tarball: ${{ steps.pack.outputs.tarball }}
-      version: ${{ steps.pack.outputs.version }}
+      tarball: ${{ steps.build.outputs.tarball }}
+      version: ${{ steps.build.outputs.version }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -43,49 +47,37 @@ jobs:
             exit 1
           fi
 
-      - name: Setup deps
-        uses: ./.github/actions/setup-cli-deps
+      - name: Build the release tarball
+        id: build
+        uses: ./.github/actions/build-cli-tarball
+        with:
+          artifact-name: shopify-cli-${{ github.event.pull_request.head.sha }}
+
+  # A patch release should ship the same files as the release before it. Bundle chunk names carry a
+  # content hash, which changes with any code change, so they're compared by count, and a different
+  # count alone only warns: a real patch can split the bundle differently.
+  compare:
+    name: Compare the files with the line's last release
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Install Node.js
+        uses: actions/setup-node@v6
         with:
           node-version: 24.22.1
 
-      # The same build the release runs, before it publishes.
-      - name: Bundle
-        run: pnpm bundle-for-release
-        env:
-          SHOPIFY_CLI_BUILD_REPO: ${{ github.repository }}
-
-      # The release's prepack also generates the manifest and copies the README. Its error-reporting
-      # source map upload is left out, and the tarball excludes source maps either way.
-      - name: Pack @shopify/cli
-        id: pack
-        working-directory: packages/cli
-        run: |
-          set -euo pipefail
-          pnpm oclif manifest
-          cp ../../README.md README.md
-          TARBALL=$(npm pack --ignore-scripts | tail -n 1)
-          VERSION=$(tar -xzOf "$TARBALL" package/package.json | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')
-          {
-            echo "tarball=$TARBALL"
-            echo "version=$VERSION"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Upload the tarball
-        uses: actions/upload-artifact@v4
+      - name: Download the tarball
+        uses: actions/download-artifact@v4
         with:
           name: shopify-cli-${{ github.event.pull_request.head.sha }}
-          path: packages/cli/${{ steps.pack.outputs.tarball }}
-          if-no-files-found: error
-          # The tarball is already compressed.
-          compression-level: 0
+          path: tarball
 
-      # A patch release should ship the same files as the release before it. Bundle chunk names carry
-      # a content hash, which changes with any code change, so they're compared by count only.
-      - name: Compare the files with the line's last release
-        working-directory: packages/cli
+      - name: Compare the files
+        working-directory: tarball
         env:
-          TARBALL: ${{ steps.pack.outputs.tarball }}
-          VERSION: ${{ steps.pack.outputs.version }}
+          TARBALL: ${{ needs.package.outputs.tarball }}
+          VERSION: ${{ needs.package.outputs.version }}
         run: |
           set -euo pipefail
           # The highest release of this major.minor that isn't newer than this version. A pull
@@ -160,18 +152,36 @@ jobs:
             echo "$VERSION has the same $CURRENT_COUNT files as $PREVIOUS, apart from chunk hashes."
             exit 0
           fi
-          MESSAGE="$VERSION's files differ from $PREVIOUS's ($CURRENT_COUNT files, was $PREVIOUS_COUNT). A patch release should ship the same files.
+          ONLY_CHUNKS=true
+          while IFS= read -r LINE; do
+            case "$LINE" in
+              "" | *"-[hash].js") ;;
+              *) ONLY_CHUNKS=false ;;
+            esac
+          done <<< "$ADDED
+          $REMOVED"
+          if [ "$ONLY_CHUNKS" = true ]; then
+            LEVEL=warning
+            MESSAGE="$VERSION has $CURRENT_COUNT files and $PREVIOUS had $PREVIOUS_COUNT: only the number of bundle chunks differs.
           Added (count, file):
           ${ADDED:-none}
           Removed (count, file):
           ${REMOVED:-none}"
+          else
+            LEVEL=error
+            MESSAGE="$VERSION's files differ from $PREVIOUS's ($CURRENT_COUNT files, was $PREVIOUS_COUNT). A patch release should ship the same files.
+          Added (count, file):
+          ${ADDED:-none}
+          Removed (count, file):
+          ${REMOVED:-none}"
+          fi
           # Annotations are one line: escape % and encode newlines.
           NEWLINE=$'\n'
           PERCENT=%
           MESSAGE=${MESSAGE//$PERCENT/%25}
           MESSAGE=${MESSAGE//$NEWLINE/%0A}
-          echo "::error::$MESSAGE"
-          exit 1
+          echo "::$LEVEL::$MESSAGE"
+          if [ "$LEVEL" = error ]; then exit 1; fi
 
   install:
     name: Patch QA on ${{ matrix.os }}
@@ -220,11 +230,11 @@ jobs:
 
   gate:
     name: Patch QA
-    needs: [package, install]
+    needs: [package, compare, install]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Verify the tarball and every platform passed
-        if: needs.package.result != 'success' || needs.install.result != 'success'
+      - name: Verify the tarball, its files and every platform passed
+        if: needs.package.result != 'success' || needs.compare.result != 'success' || needs.install.result != 'success'
         run: exit 1
