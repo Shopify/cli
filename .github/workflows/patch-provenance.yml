@@ -377,9 +377,11 @@ jobs:
           }
 
           // A backport: it builds on the line's head, carries only patch changesets for the fixed group,
-          // and every file it changes is, whole, what the main commit that added its changesets does to
-          // that file when applied to the line's head. That commit must have reached main after the line
-          // was cut from it: an older one could carry files the line has since fixed.
+          // and its tree is exactly the main commit that added its changesets, applied to the line's head.
+          // All of that commit, because part of it could ship a fix without its code, or one of several
+          // changes batched in one commit without the changeset that makes it a minor. That commit must
+          // have reached main after the line was cut from it: an older one could carry files the line has
+          // since fixed.
           function checkBackport() {
             for (const depth of [50, 200, 1000, 5000]) {
               if (gitSucceeds('merge-base', '--is-ancestor', lineHead, HEAD_SHA)) break
@@ -427,17 +429,22 @@ jobs:
             if (!cut || api(`repos/${repository}/compare/${cut}...${origin}`).status !== 'ahead') {
               fail(`main's ${origin} isn't newer than ${BASE_REF}'s cut from main ${cut}, so it can't be a fix the line lacks.`)
             }
-            // main's commit applied to the line's head, and the files it changes.
+            // main's commit applied to the line's head.
             const merged = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', `--merge-base=${origin}^1`, lineHead, origin], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024})
             if (merged.status !== 0 && merged.status !== 1) fail(`Couldn't apply main's ${origin} to ${BASE_REF}: ${merged.stderr.trim()}`)
             const [mergedTree, ...conflicted] = merged.stdout.trim().split('\n')
+            if (merged.status === 1) fail(`main's ${origin} doesn't apply cleanly to ${BASE_REF}: ${conflicted.join(', ')}.`)
             const changedByOrigin = new Set(changedFiles(`${origin}^1`, origin).map(({path}) => path))
             for (const {path} of changes) {
               if (!changedByOrigin.has(path)) fail(`It changes ${path}, which main's ${origin} doesn't change.`)
-              if (conflicted.includes(path)) fail(`main's ${origin} doesn't apply cleanly to ${path} on ${BASE_REF}.`)
               if (entryAt(mergedTree, path) !== entryAt(HEAD_SHA, path)) fail(`Its ${path} isn't main's ${origin} applied to ${BASE_REF}.`)
             }
-            pass(`#${PR_NUMBER} backports main's ${origin}: its ${changesets.length} changeset(s) are patch changesets for the fixed group, and each of the ${changes.length} file(s) it changes is that commit's change applied to ${BASE_REF}'s head ${lineHead}.`)
+            const changed = new Set(changes.map(({path}) => path))
+            const leftOut = changedFiles(lineHead, mergedTree).map(({path}) => path).filter((path) => !changed.has(path))
+            if (leftOut.length > 0) {
+              fail(`It leaves out ${leftOut.join(', ')}, which main's ${origin} also changes. A backport brings the whole commit, so a fix that reached main together with other changes needs a maintainer.`)
+            }
+            pass(`#${PR_NUMBER} backports main's ${origin}: its ${changesets.length} changeset(s) are patch changesets for the fixed group, and its tree is that commit applied to ${BASE_REF}'s head ${lineHead}.`)
           }
           SCRIPT
           node check.mjs
