@@ -42,7 +42,9 @@ jobs:
           cd "$RUNNER_TEMP/provenance"
           cat > check.mjs <<'SCRIPT'
           import {execFileSync, spawnSync} from 'node:child_process'
-          import {appendFileSync} from 'node:fs'
+          import {appendFileSync, writeFileSync} from 'node:fs'
+          import {resolve} from 'node:path'
+          import {pathToFileURL} from 'node:url'
 
           const {GITHUB_REPOSITORY: repository, PR_NUMBER, BASE_REF, HEAD_REF, HEAD_SHA, HEAD_REPO} = process.env
           // Paths the public repository keeps for itself and main's mirrored history never changes.
@@ -147,15 +149,19 @@ jobs:
           if (!gitSucceeds('merge-base', lineHead, HEAD_SHA)) fail(`${HEAD_SHA} doesn't share history with ${BASE_REF}.`)
 
           if (HEAD_REF === `changeset-release/${BASE_REF}`) {
-            checkVersionPackages()
+            await checkVersionPackages()
           } else {
             checkBackport()
           }
 
           // The line's Version Packages pull request: one commit on the line's head that only moves every
           // package in the fixed group up one patch version and consumes the line's pending changesets.
-          function checkVersionPackages() {
+          async function checkVersionPackages() {
             if (HEAD_REPO !== repository) fail(`A Version Packages pull request comes from ${repository}, not ${HEAD_REPO}.`)
+            const lineConfig = JSON.parse(fileAt(lineHead, '.changeset/config.json'))
+            if (lineConfig.changelog !== './changelog.cjs') {
+              fail(`This check doesn't support ${BASE_REF}: its .changeset/config.json sets "changelog" to ${JSON.stringify(lineConfig.changelog)}, and the check can only rebuild the changelogs of a line that writes them with its own "./changelog.cjs".`)
+            }
             const parents = git('rev-list', '--parents', '-n', '1', HEAD_SHA).split(' ').slice(1)
             if (parents.length !== 1 || parents[0] !== lineHead) {
               fail(`${HEAD_SHA} isn't one commit on top of ${BASE_REF}'s head ${lineHead}. Let Version Packages version the line's current head.`)
@@ -181,7 +187,14 @@ jobs:
             if (pending.length === 0) fail(`${BASE_REF} has no pending changesets, so there's nothing to release.`)
             const deleted = new Set()
             const changes = changedFiles(lineHead, HEAD_SHA)
-            const entries = changesetEntries(changes.filter(({status, path}) => changesetPath(path) && status === 'D').map(({path}) => path))
+            const changesets = consumedChangesets(changes.filter(({status, path}) => changesetPath(path) && status === 'D').map(({path}) => path))
+            for (const {id, releases} of changesets) {
+              for (const {name} of releases) {
+                if (!after[name] || after[name].version === before[name].version) fail(`.changeset/${id}.md names ${name}, which the bump doesn't release.`)
+              }
+            }
+            const release = {changesets, formatter: await lineFormatter(), prettier: lineConfig.prettier !== false, before, after}
+            const changelogs = new Set()
             for (const {status, path, oldMode, newMode} of changes) {
               const directory = /^packages\/([^/]+)\//.exec(path)?.[1]
               const packageName = Object.keys(after).find((name) => after[name].directory === directory)
@@ -194,7 +207,8 @@ jobs:
               } else if (packageName && path === `packages/${directory}/package.json`) {
                 checkPackageManifest(path, packageName, before, after)
               } else if (packageName && path === `packages/${directory}/CHANGELOG.md`) {
-                checkChangelog(path, after[packageName].version, entries, after)
+                await checkChangelog(path, packageName, release)
+                changelogs.add(packageName)
               } else if (packageName && path === `packages/${directory}/oclif.manifest.json`) {
                 checkOclifManifest(path, after[packageName].version)
               } else if (path === VERSION_FILE) {
@@ -207,6 +221,8 @@ jobs:
             }
             const kept = pending.filter((path) => !deleted.has(path))
             if (kept.length > 0) fail(`The bump leaves changesets pending: ${kept.join(', ')}.`)
+            const withoutSection = Object.keys(after).filter((name) => after[name].version !== before[name].version && !changelogs.has(name))
+            if (withoutSection.length > 0) fail(`The bump doesn't add a changelog section for ${withoutSection.join(', ')}.`)
             pass(`#${PR_NUMBER} releases ${newVersion}: one commit on ${BASE_REF}'s head ${lineHead} that only versions the packages and consumes ${deleted.size} changeset(s).`)
           }
 
@@ -246,21 +262,72 @@ jobs:
             }
           }
 
-          // The changelog lines .changeset/changelog.cjs writes for the consumed changesets.
-          function changesetEntries(paths) {
-            const lines = new Set()
-            for (const path of paths) {
-              const summary = (fileAt(lineHead, path) ?? '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim()
-              const [first, ...others] = summary.split('\n').map((line) => line.trimEnd())
-              lines.add(`- ${first}`)
-              for (const line of others) lines.add(`  ${line}`)
-            }
-            return lines
+          // The consumed changesets as `changeset version` reads them from the line's head.
+          function consumedChangesets(paths) {
+            return paths.map((path) => {
+              const text = fileAt(lineHead, path) ?? ''
+              const bumps = changesetBumps(text)
+              // @changesets/parse's pattern, so the summary is the text changesets passes to the formatter.
+              const summary = /\s*---([^]*?)\n\s*---(\s*(?:\n|$)[^]*)/.exec(text)?.[2]
+              if (!bumps || bumps.length === 0 || bumps.some(([name]) => name === undefined) || summary === undefined) {
+                fail(`${path} has front matter this check can't read.`)
+              }
+              return {id: path.slice('.changeset/'.length, -'.md'.length), summary: summary.trim(), releases: bumps.map(([name, type]) => ({name, type}))}
+            })
           }
 
-          // A changelog only gains a section for the new version at the top, made of the consumed
-          // changesets' entries and the workspace dependencies at their new versions.
-          function checkChangelog(path, version, entries, after) {
+          // The changelog formatter `changeset version` loads from the line's "changelog" setting, read
+          // from the line's head and never from the pull request.
+          async function lineFormatter() {
+            writeFileSync('line-changelog.cjs', fileAt(lineHead, '.changeset/changelog.cjs') ?? '')
+            const {default: formatter} = await import(pathToFileURL(resolve('line-changelog.cjs')).href)
+            if (typeof formatter?.getReleaseLine !== 'function' || typeof formatter?.getDependencyReleaseLine !== 'function') {
+              fail(`${BASE_REF}'s .changeset/changelog.cjs doesn't export getReleaseLine and getDependencyReleaseLine.`)
+            }
+            return formatter
+          }
+
+          // The section `changeset version` adds for a package, assembled as @changesets/apply-release-plan's
+          // getChangelogEntry does: the formatter's line for each consumed changeset that names the package,
+          // grouped by bump type, then the formatter's line for the workspace dependencies it updates. Changesets
+          // orders the changesets as it reads them from disk and the dependencies as it plans their releases,
+          // so both follow the order they have in `actual`, and every other character must match.
+          async function expectedChangelogSection(packageName, {changesets, formatter, prettier, before, after}, actual) {
+            const position = (text) => (actual.includes(text) ? actual.indexOf(text) : actual.length)
+            const releaseLines = []
+            for (const changeset of changesets) {
+              const {type} = changeset.releases.find(({name}) => name === packageName) ?? {}
+              if (type) releaseLines.push({type, line: await formatter.getReleaseLine(changeset, type, null)})
+            }
+            releaseLines.sort((first, second) => position(`\n${first.line}\n`) - position(`\n${second.line}\n`))
+            const manifest = before[packageName].manifest
+            const dependencies = []
+            for (const [name, {version}] of Object.entries(before)) {
+              // Changesets reads the range from dependencies, then peerDependencies, and lists it whenever an
+              // exact range no longer matches.
+              const range = manifest.dependencies?.[name] || manifest.peerDependencies?.[name]
+              if (!range || after[name].version === version) continue
+              if (!/^\d+\.\d+\.\d+$/.test(range)) fail(`${packageName} depends on ${name} at ${range}, and this check only rebuilds changelogs for exact workspace versions.`)
+              const ids = changesets.filter(({releases}) => releases.some((release) => release.name === name)).map(({id}) => id)
+              dependencies.push({name, type: 'patch', oldVersion: version, newVersion: after[name].version, changesets: ids})
+            }
+            dependencies.sort((first, second) => position(`${first.name}@${first.newVersion}`) - position(`${second.name}@${second.newVersion}`))
+            const dependencyChangesets = changesets.filter(({id}) => dependencies.some((dependency) => dependency.changesets.includes(id)))
+            const dependencyLine = await formatter.getDependencyReleaseLine(dependencyChangesets, dependencies, null)
+            const groups = ['major', 'minor', 'patch'].map((type) => {
+              const lines = [...releaseLines.filter((line) => line.type === type).map(({line}) => line), ...(type === 'patch' ? [dependencyLine] : [])].filter(Boolean)
+              return lines.length > 0 ? `### ${type[0].toUpperCase()}${type.slice(1)} Changes\n\n${lines.join('\n')}\n` : undefined
+            })
+            const section = [`## ${after[packageName].version}`, ...groups].filter(Boolean).join('\n').trim()
+            // `changeset version` formats the changelog with Prettier, which puts a blank line after each heading.
+            return `${prettier ? section.replace(/^(#{1,6} .*)\n(?!\n)/gm, '$1\n\n') : section}\n\n`
+          }
+
+          // A changelog only gains, at the top, the section `changeset version` writes for the new version.
+          async function checkChangelog(path, packageName, release) {
+            const {before, after} = release
+            const version = after[packageName].version
+            if (version === before[packageName].version) fail(`${path} changes, and the bump doesn't release ${packageName}.`)
             const old = fileAt(lineHead, path)
             const next = fileAt(HEAD_SHA, path)
             const title = /^# [^\n]*\n\n/.exec(old)?.[0]
@@ -269,15 +336,14 @@ jobs:
             if (!title || !next.startsWith(title) || !next.endsWith(rest) || !added.startsWith(`## ${version}\n`)) {
               fail(`${path} must only gain a "## ${version}" section at the top.`)
             }
-            const headings = new Set(['', '### Patch Changes', '- Updated dependencies'])
-            for (const line of added.split('\n').slice(1)) {
-              // `  - name@version` under "- Updated dependencies", or `- name@version` on older lines.
-              const dependency = /^(?:  )?- (@shopify\/[a-z0-9-]+)@(\S+)$/.exec(line)
-              // Older lines' changelogs prefix each entry with the commit that added its changeset.
-              const entry = line.replace(/^- [0-9a-f]{7,40}: /, '- ')
-              if (headings.has(line) || entries.has(entry) || (dependency && after[dependency[1]]?.version === dependency[2])) continue
-              fail(`${path}'s new section has a line that no consumed changeset or dependency update writes: ${JSON.stringify(line.slice(0, 120))}`)
-            }
+            const expected = await expectedChangelogSection(packageName, release, added)
+            if (added === expected) return
+            const addedLines = added.split('\n')
+            const expectedLines = expected.split('\n')
+            let index = 0
+            while (addedLines[index] === expectedLines[index]) index++
+            const describe = (line) => (line === undefined ? 'the end of the section' : JSON.stringify(line.slice(0, 120)))
+            fail(`${path}'s new section isn't what ${BASE_REF}'s changelog formatter writes for the consumed changesets and dependency updates: line ${index + 3} is ${describe(addedLines[index])}, where it writes ${describe(expectedLines[index])}.`)
           }
 
           // An oclif manifest only changes its version.
