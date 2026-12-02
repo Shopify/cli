@@ -17,7 +17,7 @@ Use server-side sorting only when selecting the oldest or newest matching record
 
 When fewer than --limit records are returned, all matching records available at query time were returned. Sorting isn't needed to establish completeness.
 
-Different filters combine with AND; each accepts one exact value. Type-specific filters exclude records without that field; combining --topic and --operation-name returns no records.
+Different filters combine with AND; each accepts one exact value. Type-specific filters, such as --topic, need a --type they apply to and exclude records without that field; combining --topic and --operation-name returns no records. --store, --status, --request-id and --status-code work without --type.
 
 ${logTypesHelp()}
 
