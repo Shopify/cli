@@ -164,7 +164,8 @@
     "immutable@<4": "3.8.4",
     "follow-redirects": "1.16.2",
     "fast-uri": "3.1.9",
-    "immutable@>=5.0.0 <5.1.8": "5.1.8"
+    "immutable@>=5.0.0 <5.1.8": "5.1.8",
+    "cross-spawn": "7.1.0"
   },
   "knip": {
     "$schema": "https://unpkg.com/knip@5/schema.json",
