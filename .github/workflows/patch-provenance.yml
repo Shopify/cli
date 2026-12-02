@@ -1,14 +1,17 @@
 name: Patch provenance
 
 # Passes only for the two kinds of pull request that bring a stable line nothing main doesn't have:
-# - a backport whose changes main already has: everything it changes matches the main commit that
-#   added its changesets, and it carries only patch changesets for the fixed version group;
+# - a backport of a fix that main has and the line doesn't: its tree is the main commit that added
+#   its changesets, applied whole to the line's head, and it carries only patch changesets for the
+#   fixed version group;
 # - the line's Version Packages pull request: one commit on top of the line's head that only versions
-#   the packages.
+#   the packages, one patch up within the line's X.Y, and consumes only patch changesets.
 # Any other pull request into a stable line fails this check, and a maintainer reviews and merges it.
 #
 # It runs on pull_request, so each stable line runs its own copy of this file. It never checks out
-# or runs the pull request's code: it only reads commits.
+# or runs the pull request's code: it only reads commits. A pull request that changes .github/ runs
+# its own version of the checks there, this one included, so they vouch for nothing on it: a
+# maintainer reviews it, and the release bot never merges a pull request that changes .github/.
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
@@ -110,6 +113,15 @@ jobs:
               fail(`Reading ${path} from GitHub failed: ${error.stderr?.toString().trim() || error.message}`)
             }
           }
+          // The commits, newest first, that changed `path` in the history of `ref`.
+          function commitsChanging(ref, path) {
+            const endpoint = `repos/${repository}/commits?sha=${ref}&path=${encodeURIComponent(path)}&per_page=100`
+            try {
+              return run('gh', ['api', '--paginate', endpoint, '--jq', '.[].sha']).split('\n').filter(Boolean)
+            } catch (error) {
+              fail(`Reading ${endpoint} from GitHub failed: ${error.stderr?.toString().trim() || error.message}`)
+            }
+          }
           // {name: {directory, version, manifest}} for the workspace packages at a commit.
           function packagesAt(commit) {
             const packages = {}
@@ -171,6 +183,13 @@ jobs:
             const after = packagesAt(HEAD_SHA)
             if (Object.keys(before).sort().join() !== Object.keys(after).sort().join()) fail('The set of workspace packages changed.')
             const newVersion = after['@shopify/cli-kit'].version
+            // A line releases only its own X.Y. A new line starts with the previous line's versions, and
+            // its first release, the minor, is a maintainer's.
+            const lineVersion = /^stable\/(\d+)\.(\d+)$/.exec(BASE_REF)
+            if (!lineVersion) fail(`${BASE_REF} isn't named stable/X.Y, so this check can't tell which versions it releases.`)
+            if (!newVersion.startsWith(`${lineVersion[1]}.${lineVersion[2]}.`)) {
+              fail(`The bump releases ${newVersion}, and ${BASE_REF} releases only ${lineVersion[1]}.${lineVersion[2]}.z versions.`)
+            }
             for (const [name, {version}] of Object.entries(before)) {
               if (fixed.has(name)) {
                 if (!isPatchOf(after[name].version, version) || after[name].version !== newVersion) {
@@ -189,7 +208,8 @@ jobs:
             const changes = changedFiles(lineHead, HEAD_SHA)
             const changesets = consumedChangesets(changes.filter(({status, path}) => changesetPath(path) && status === 'D').map(({path}) => path))
             for (const {id, releases} of changesets) {
-              for (const {name} of releases) {
+              for (const {name, type} of releases) {
+                if (type !== 'patch') fail(`.changeset/${id}.md bumps ${name} ${type}, and a patch release consumes only patch changesets.`)
                 if (!after[name] || after[name].version === before[name].version) fail(`.changeset/${id}.md names ${name}, which the bump doesn't release.`)
               }
             }
@@ -219,6 +239,8 @@ jobs:
                 fail(`${path} changed, and a version bump doesn't change it.`)
               }
             }
+            for (const name of Object.keys(after)) checkPins(name, before, after)
+            checkLockfileLinks(after)
             const kept = pending.filter((path) => !deleted.has(path))
             if (kept.length > 0) fail(`The bump leaves changesets pending: ${kept.join(', ')}.`)
             const withoutSection = Object.keys(after).filter((name) => after[name].version !== before[name].version && !changelogs.has(name))
@@ -235,8 +257,7 @@ jobs:
             if (!changed) fail(`${path} changes lines other than versions.`)
           }
 
-          // A package.json may change only its version and its exact dependencies on workspace packages,
-          // each moving from that package's old version to its new one.
+          // A package.json may change only its version and its exact dependencies on workspace packages.
           function checkPackageManifest(path, packageName, before, after) {
             checkChangedLines(path, /^\s*"(version|@shopify\/[a-z0-9-]+)": "\d+\.\d+\.\d+",?$/)
             const old = before[packageName].manifest
@@ -252,11 +273,69 @@ jobs:
               return JSON.stringify(copy)
             }
             if (stripped(old) !== stripped(next)) fail(`${path} changes more than versions.`)
+          }
+
+          // Each workspace package's dependencies on the others, changed or not. `changeset version` moves
+          // every pin of a package it releases to the new version: a pin left behind would publish the
+          // package with the old version of its dependency.
+          function checkPins(packageName, before, after) {
+            const path = `packages/${after[packageName].directory}/package.json`
+            const old = before[packageName].manifest
+            const next = after[packageName].manifest
             for (const field of DEPENDENCY_FIELDS) {
               for (const [name, value] of Object.entries(next[field] ?? {})) {
-                if (!before[name] || value === old[field][name]) continue
-                if (old[field][name] !== before[name].version || value !== after[name].version) {
-                  fail(`${path} moves ${name} from ${old[field][name]} to ${value}, not from ${before[name].version} to ${after[name].version}.`)
+                if (!before[name]) continue
+                const pin = old[field]?.[name]
+                if (after[name].version === before[name].version) {
+                  if (value !== pin) fail(`${path} moves ${name} from ${pin} to ${value}, and the bump doesn't release ${name}.`)
+                } else if (pin !== before[name].version || value !== after[name].version) {
+                  fail(`${path} must move ${name} from ${before[name].version} to ${after[name].version}, as \`changeset version\` does, and it has ${pin} before the bump and ${value} after it.`)
+                }
+              }
+            }
+          }
+
+          // The importers' entries in a pnpm lockfile, as {"<importer>\n<field>\n<package>": {specifier, version}}.
+          function lockfileImporters(text) {
+            const entries = {}
+            const unquote = (key) => key.replace(/^'(.*)'$/, '$1')
+            let inImporters = false
+            let importer
+            let field
+            let entry
+            for (const line of text.split('\n')) {
+              if (/^\S/.test(line)) inImporters = line === 'importers:'
+              if (!inImporters) continue
+              const key = /^( *)(\S.*):$/.exec(line)
+              const value = /^ {8}(specifier|version): (.+)$/.exec(line)
+              if (key?.[1].length === 2) {
+                importer = unquote(key[2])
+                entry = undefined
+              } else if (key?.[1].length === 4) {
+                field = key[2]
+                entry = undefined
+              } else if (key?.[1].length === 6) {
+                entry = {}
+                entries[`${importer}\n${field}\n${unquote(key[2])}`] = entry
+              } else if (value && entry) {
+                entry[value[1]] = value[2]
+              }
+            }
+            return entries
+          }
+
+          // The lockfile links every workspace package as its dependents' package.json files pin it, so
+          // an install of the release resolves what the manifests say.
+          function checkLockfileLinks(after) {
+            const importers = lockfileImporters(fileAt(HEAD_SHA, 'pnpm-lock.yaml') ?? '')
+            for (const {directory, manifest} of Object.values(after)) {
+              for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) {
+                for (const [name, pin] of Object.entries(manifest[field] ?? {})) {
+                  if (!after[name]) continue
+                  const entry = importers[`packages/${directory}\n${field}\n${name}`]
+                  if (entry?.specifier !== pin || entry?.version !== `link:../${after[name].directory}`) {
+                    fail(`pnpm-lock.yaml doesn't link ${name} into packages/${directory}'s ${field} at ${pin}, as its package.json pins it.`)
+                  }
                 }
               }
             }
@@ -381,7 +460,7 @@ jobs:
           // All of that commit, because part of it could ship a fix without its code, or one of several
           // changes batched in one commit without the changeset that makes it a minor. That commit must
           // have reached main after the line was cut from it: an older one could carry files the line has
-          // since fixed.
+          // since fixed. And none of it can be on the line already, so a fix is never released twice.
           function checkBackport() {
             for (const depth of [50, 200, 1000, 5000]) {
               if (gitSucceeds('merge-base', '--is-ancestor', lineHead, HEAD_SHA)) break
@@ -411,10 +490,7 @@ jobs:
             // must all be the same commit.
             const origins = new Set()
             for (const {path} of changesets) {
-              const commits = run('gh', ['api', '--paginate', `repos/${repository}/commits?sha=main&path=${encodeURIComponent(path)}&per_page=100`, '--jq', '.[].sha'])
-                .split('\n')
-                .filter(Boolean)
-                .reverse()
+              const commits = commitsChanging('main', path).reverse()
               const origin = commits.find((commit) => {
                 git('fetch', '--quiet', '--no-tags', '--depth=2', 'origin', commit)
                 return fileAt(commit, path) !== undefined && fileAt(`${commit}^1`, path) === undefined
@@ -429,6 +505,14 @@ jobs:
             if (!cut || api(`repos/${repository}/compare/${cut}...${origin}`).status !== 'ahead') {
               fail(`main's ${origin} isn't newer than ${BASE_REF}'s cut from main ${cut}, so it can't be a fix the line lacks.`)
             }
+            // A changeset the line has had since its cut came with an earlier backport of the fix, and a
+            // release may have consumed it since: a second backport would release the fix again.
+            for (const {path} of changesets) {
+              const sinceCut = commitsChanging(lineHead, path)
+                .reverse()
+                .find((commit) => !['behind', 'identical'].includes(api(`repos/${repository}/compare/${cut}...${commit}`).status))
+              if (sinceCut) fail(`${BASE_REF} has had ${path} since ${sinceCut}, so the line already has this fix, and a release may have shipped it.`)
+            }
             // main's commit applied to the line's head.
             const merged = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', `--merge-base=${origin}^1`, lineHead, origin], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024})
             if (merged.status !== 0 && merged.status !== 1) fail(`Couldn't apply main's ${origin} to ${BASE_REF}: ${merged.stderr.trim()}`)
@@ -440,9 +524,17 @@ jobs:
               if (entryAt(mergedTree, path) !== entryAt(HEAD_SHA, path)) fail(`Its ${path} isn't main's ${origin} applied to ${BASE_REF}.`)
             }
             const changed = new Set(changes.map(({path}) => path))
-            const leftOut = changedFiles(lineHead, mergedTree).map(({path}) => path).filter((path) => !changed.has(path))
+            const changedOnLine = new Set(changedFiles(lineHead, mergedTree).map(({path}) => path))
+            const leftOut = [...changedOnLine].filter((path) => !changed.has(path))
             if (leftOut.length > 0) {
               fail(`It leaves out ${leftOut.join(', ')}, which main's ${origin} also changes. A backport brings the whole commit, so a fix that reached main together with other changes needs a maintainer.`)
+            }
+            // Every change main's commit makes must be new to the line. One the line already has means
+            // the fix, or part of it, is already there, perhaps from a backport by hand under another
+            // changeset, which a release may have shipped.
+            const alreadyOnLine = [...changedByOrigin].filter((path) => !changedOnLine.has(path))
+            if (alreadyOnLine.length > 0) {
+              fail(`${BASE_REF} already has main's ${origin} changes to ${alreadyOnLine.join(', ')}, so the line already has this fix or part of it, perhaps from a backport by hand that a release may have shipped.`)
             }
             pass(`#${PR_NUMBER} backports main's ${origin}: its ${changesets.length} changeset(s) are patch changesets for the fixed group, and its tree is that commit applied to ${BASE_REF}'s head ${lineHead}.`)
           }
