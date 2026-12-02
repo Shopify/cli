@@ -91,6 +91,10 @@ test('connects existing webhook and GraphQL filter flags to their exact API filt
 
   await new Logs(
     [
+      '--type',
+      'webhook',
+      '--type',
+      'graphql',
       '--store',
       'example',
       '--status',
@@ -199,20 +203,16 @@ test.each([
   ])
 })
 
-test('parses Sidekick events with shared target, store, and status filters', async () => {
+test('parses Sidekick events with shared store and status filters', async () => {
   vi.mocked(retrieveLogs).mockResolvedValue(result())
 
-  await new Logs(
-    ['--type', 'sidekick', '--target=extensions/security_scan', '--store', 'example', '--status=failure'],
-    await Config.load(),
-  ).run()
+  await new Logs(['--type', 'sidekick', '--store', 'example', '--status=failure'], await Config.load()).run()
 
   const input = prepareLogInput(vi.mocked(retrieveLogs).mock.calls[0]![0])
   expect(input.types).toEqual([{name: 'sidekick', backend: 'SIDEKICK_EVENT'}])
   expect(input.filters).toEqual([
     {field: 'SHOP_MYSHOPIFY_DOMAIN', operator: 'EQUALS', value: 'example.myshopify.com'},
     {field: 'RESULT_STATUS', operator: 'EQUALS', value: 'FAILURE'},
-    {field: 'TARGET', operator: 'EQUALS', value: 'extensions/security_scan'},
   ])
 })
 

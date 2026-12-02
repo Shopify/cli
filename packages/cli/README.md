@@ -5717,7 +5717,7 @@ FILTER FLAGS
       [env: SHOPIFY_FLAG_STATUS_CODE]
 
   --target=<value>
-      Exact Function execution, Sidekick event, or UI extension target; excludes other record types.
+      Exact Function execution or UI extension target; excludes other record types.
       [env: SHOPIFY_FLAG_TARGET]
 
   --topic=<value>
@@ -5769,10 +5769,12 @@ DESCRIPTION
   When fewer than --limit records are returned, all matching records available at query time were returned. Sorting
   isn't needed to establish completeness.
 
-  Different filters combine with AND; each accepts one exact value. Type-specific filters exclude records without that
-  field; combining --topic and --operation-name returns no records.
+  Different filters combine with AND; each accepts one exact value. Type-specific filters, such as --topic, need a
+  --type they apply to and exclude records without that field; combining --topic and --operation-name returns no
+  records. --store, --status, --request-id and --status-code work without --type.
 
-  Log types and the filters that apply to each. Every type also accepts --store.
+  Log types and the filters that apply to each. Every type also accepts --store. Without --type, only --store, --status,
+  --request-id, --status-code apply.
 
   - webhook: Webhook deliveries. Filters: --status, --topic, --status-code.
   - graphql: GraphQL API requests. Filters: --status, --operation-type, --operation-name, --request-id.
@@ -5780,7 +5782,7 @@ DESCRIPTION
   - app-event: Events the app sent with the App Events API. Filters: --event-handle.
   - app-billing-event: Billing outcomes of app events. Filters: --status, --event-handle.
   - rest: REST API requests. Filters: --status, --status-code, --request-id, --method, --request-path.
-  - sidekick: Sidekick events. Filters: --status, --target.
+  - sidekick: Sidekick events. Filters: --status.
   - ui-extension: UI extension errors. Filters: --status, --target.
 
   Defaults: preceding hour, 20 records. Maximum: 1-day window within the last 7 days, 1000 records. Time inputs accept

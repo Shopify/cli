@@ -20,6 +20,15 @@ type LogFilterFlag = (typeof logFilters)[number]['flag']
 // Filters that every log type records. Each type lists the other filters that apply to it.
 export const commonLogFilters = ['store'] as const satisfies ReadonlyArray<LogFilterFlag>
 
+// Filters that work without --type, because they mean the same for every log type that records them. Each other filter
+// names what one kind of log records, so it needs a --type it applies to; without one, it would quietly narrow the query.
+export const untypedLogFilters = [
+  ...commonLogFilters,
+  'status',
+  'request-id',
+  'status-code',
+] as const satisfies ReadonlyArray<LogFilterFlag>
+
 // App events record no result status, so --status applies to every other type.
 export const logTypes = [
   {
@@ -58,7 +67,7 @@ export const logTypes = [
     description: 'REST API requests.',
     filters: ['status', 'status-code', 'request-id', 'method', 'request-path'],
   },
-  {name: 'sidekick', backend: 'SIDEKICK_EVENT', description: 'Sidekick events.', filters: ['status', 'target']},
+  {name: 'sidekick', backend: 'SIDEKICK_EVENT', description: 'Sidekick events.', filters: ['status']},
   {name: 'ui-extension', backend: 'UI_EXTENSION', description: 'UI extension errors.', filters: ['status', 'target']},
 ] as const satisfies ReadonlyArray<{
   name: string
@@ -69,13 +78,22 @@ export const logTypes = [
 
 export const logTypeNames = logTypes.map(({name}) => name)
 
+export function logTypesForFilter(flag: LogFilterFlag) {
+  return logTypes.filter(({filters}) => filters.some((filter) => filter === flag)).map(({name}) => name)
+}
+
 export function logTypesHelp(): string {
   const rows = logTypes.map(
     ({name, description, filters}) =>
       `- ${name}: ${description} Filters: ${filters.map((flag) => `--${flag}`).join(', ')}.`,
   )
   const common = commonLogFilters.map((flag) => `--${flag}`).join(', ')
-  return [`Log types and the filters that apply to each. Every type also accepts ${common}.`, '', ...rows].join('\n')
+  const untyped = untypedLogFilters.map((flag) => `--${flag}`).join(', ')
+  return [
+    `Log types and the filters that apply to each. Every type also accepts ${common}. Without --type, only ${untyped} apply.`,
+    '',
+    ...rows,
+  ].join('\n')
 }
 
 export const queryLimits = {

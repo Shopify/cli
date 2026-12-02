@@ -1,4 +1,4 @@
-import {logError, logFilters, queryLimits, selectedLogTypes} from './catalog.js'
+import {logError, logFilters, logTypesForFilter, queryLimits, selectedLogTypes, untypedLogFilters} from './catalog.js'
 import {normalizeStoreFqdn} from '@shopify/cli-kit/node/context/fqdn'
 import {AbortError} from '@shopify/cli-kit/node/error'
 import {formatJsonOutputTimestamp} from '@shopify/cli-kit/node/json-output-schema'
@@ -70,6 +70,12 @@ export function prepareLogInput(input: LogInput) {
     throw logError('invalid-argument', '--topic requires an exact slash-form topic, such as orders/create.')
   if (values['status-code'] && !/^[1-5]\d{2}$/.test(values['status-code']))
     throw logError('invalid-argument', '--status-code accepts an exact code from 100 to 599, not a status class.')
+  for (const {flag} of logFilters) {
+    if (input.type !== undefined || values[flag] === undefined || untypedLogFilters.some((untyped) => untyped === flag))
+      continue
+    const types = logTypesForFilter(flag).map((type) => `--type ${type}`)
+    throw logError('invalid-argument', `--${flag} needs a --type it applies to: ${types.join(' or ')}.`)
+  }
 
   const filters: LogFilterInput[] = logFilters.flatMap(({flag, field}) => {
     const value = values[flag]

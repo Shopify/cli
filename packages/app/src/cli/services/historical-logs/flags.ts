@@ -57,7 +57,7 @@ export const historicalLogFlags = {
     env: 'SHOPIFY_FLAG_FUNCTION_HANDLE',
   }),
   target: Flags.string({
-    description: 'Exact Function execution, Sidekick event, or UI extension target; excludes other record types.',
+    description: 'Exact Function execution or UI extension target; excludes other record types.',
     helpGroup: 'FILTER',
     env: 'SHOPIFY_FLAG_TARGET',
   }),
