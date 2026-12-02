@@ -60,9 +60,21 @@ jobs:
             exit 1
           fi
 
+      # The build action comes from this workflow's own commit, so a run from main can build a line
+      # that doesn't have it, such as stable/4.9. It still builds the requested commit, with that
+      # commit's own dependency setup.
+      - name: Check out the build action
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-qa-package
+          persist-credentials: false
+          sparse-checkout: .github/actions/build-cli-tarball
+          sparse-checkout-cone-mode: false
+
       - name: Build the release tarball
         id: build
-        uses: ./.github/actions/build-cli-tarball
+        uses: ./.release-qa-package/.github/actions/build-cli-tarball
         with:
           artifact-name: shopify-cli-${{ inputs.sha }}
 
