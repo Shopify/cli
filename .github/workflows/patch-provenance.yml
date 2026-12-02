@@ -460,7 +460,8 @@ jobs:
           // All of that commit, because part of it could ship a fix without its code, or one of several
           // changes batched in one commit without the changeset that makes it a minor. That commit must
           // have reached main after the line was cut from it: an older one could carry files the line has
-          // since fixed. And none of it can be on the line already, so a fix is never released twice.
+          // since fixed. None of it can be on the line already, so a fix is never released twice, and it
+          // must change more than changesets, since a changeset alone doesn't say which change it describes.
           function checkBackport() {
             for (const depth of [50, 200, 1000, 5000]) {
               if (gitSucceeds('merge-base', '--is-ancestor', lineHead, HEAD_SHA)) break
@@ -535,6 +536,11 @@ jobs:
             const alreadyOnLine = [...changedByOrigin].filter((path) => !changedOnLine.has(path))
             if (alreadyOnLine.length > 0) {
               fail(`${BASE_REF} already has main's ${origin} changes to ${alreadyOnLine.join(', ')}, so the line already has this fix or part of it, perhaps from a backport by hand that a release may have shipped.`)
+            }
+            // A changeset that reached main on its own, such as one added after its fix landed without
+            // it, says nothing about which change it describes or whether the line has that change.
+            if (changes.every(({path}) => changesetPath(path))) {
+              fail("It changes only changesets, so it can't be checked against the change they describe. A maintainer backports the fix together with its changeset.")
             }
             pass(`#${PR_NUMBER} backports main's ${origin}: its ${changesets.length} changeset(s) are patch changesets for the fixed group, and its tree is that commit applied to ${BASE_REF}'s head ${lineHead}.`)
           }
