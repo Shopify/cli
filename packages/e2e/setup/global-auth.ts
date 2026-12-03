@@ -121,7 +121,7 @@ async function authenticateOnce({
   let ptyProcess: IPty
   try {
     const nodePty = await import('node-pty')
-    ptyProcess = nodePty.spawn('node', [executables.cli, 'auth', 'login'], {
+    ptyProcess = nodePty.spawn(process.execPath, [executables.cli, 'auth', 'login'], {
       name: 'xterm-color',
       cols: 120,
       rows: 30,
