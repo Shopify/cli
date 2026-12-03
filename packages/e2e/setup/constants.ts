@@ -6,7 +6,7 @@ export const E2E_STORES = {
   namedConfig: 'no-delete-e2e-reusable-store-5.myshopify.com',
   defaultConfig: 'no-delete-e2e-reusable-store-6.myshopify.com',
   fullConfig: 'no-delete-e2e-reusable-store-7.myshopify.com',
-  spare: 'no-delete-e2e-reusable-store-8.myshopify.com',
+  reactRouterDev: 'no-delete-e2e-reusable-store-8.myshopify.com',
 } as const
 
 // ---------------------------------------------------------------------------
