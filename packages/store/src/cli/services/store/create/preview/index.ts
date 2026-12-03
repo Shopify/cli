@@ -72,7 +72,7 @@ async function persistPreviewStoreSession(
       accessUrl: response.accessUrl,
     },
   })
-  dependencies.setLastSeenUserId(userId)
+  dependencies.setLastSeenUserId(userId, response.placeholderAccountUuid ? 'account' : 'preview_store_shop')
   try {
     await dependencies.recordStoreFqdnMetadata(response.shop.domain, true, response.shop.id)
     // eslint-disable-next-line no-catch-all/no-catch-all

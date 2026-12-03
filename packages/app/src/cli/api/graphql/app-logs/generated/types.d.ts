@@ -78,11 +78,7 @@ export type LogFilterField =
    * a class: 2xx, 3xx, 4xx, 5xx (case-insensitive).
    */
   | 'STATUS_CODE'
-  /**
-   * The Sidekick event target, such as extensions/security_scan, the Function
-   * execution target, or the UI extension target, such as
-   * purchase.checkout.block.render.
-   */
+  /** The Function execution target, or the UI extension target, such as purchase.checkout.block.render. */
   | 'TARGET'
   /** The webhook topic, such as orders/create. */
   | 'TOPIC';

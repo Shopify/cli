@@ -102,6 +102,10 @@ describe('app bulk execute command', () => {
     })
   })
 
+  test('withholds its error messages, which can quote the operation or its variables, from command analytics', () => {
+    expect(BulkExecute.withholdsErrorMessageFromAnalytics).toBe(true)
+  })
+
   test('calls executeBulkOperation with variable-file flag', async () => {
     // When
     await BulkExecute.run([

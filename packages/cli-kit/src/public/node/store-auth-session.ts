@@ -358,12 +358,29 @@ export function getStoreAuthAdminSession(
   const session = getCurrentStoredStoreAppSession(storeFqdn, storage)
   if (!session || isSessionExpired(session)) return undefined
 
-  setLastSeenUserId(session.userId)
+  setLastSeenUserId(session.userId, storedSessionUserIdKind(session))
 
   return {
     token: session.accessToken,
     storeFqdn,
   }
+}
+
+/**
+ * What the user ID of a stored store auth session identifies, for command analytics.
+ *
+ * - A standard session's user ID is the numeric ID of a user of the store's admin.
+ * - A preview store created without an account reports its shop ID as the user ID.
+ * - A preview store created with a placeholder account reports that account's UUID.
+ *
+ * @param session - The stored store auth session.
+ * @returns The kind of the session's user ID.
+ */
+export function storedSessionUserIdKind(
+  session: StoredStoreAppSession,
+): 'account' | 'store_admin_user' | 'preview_store_shop' {
+  if (session.kind !== 'preview') return 'store_admin_user'
+  return session.userId === session.preview?.shopId ? 'preview_store_shop' : 'account'
 }
 
 /**

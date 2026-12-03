@@ -86,7 +86,7 @@ describe('store auth service', () => {
     expect(presenter.success).toHaveBeenCalledWith(result)
     expect(recordStoreFqdnMetadata).toHaveBeenNthCalledWith(1, 'shop.myshopify.com', false)
     expect(recordStoreFqdnMetadata).toHaveBeenNthCalledWith(2, 'shop.myshopify.com', true)
-    expect(setLastSeenUserId).toHaveBeenCalledWith('42')
+    expect(setLastSeenUserId).toHaveBeenCalledWith('42', 'store_admin_user')
 
     const storedSession = vi.mocked(setStoredStoreAppSession).mock.calls[0]![0]
     expect(storedSession.store).toBe('shop.myshopify.com')

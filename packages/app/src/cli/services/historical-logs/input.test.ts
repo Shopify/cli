@@ -1,3 +1,4 @@
+import {logTypesForFilter} from './catalog.js'
 import {prepareLogInput, resolveLogWindow, type LogInput} from './input.js'
 import {afterEach, beforeEach, expect, test, vi} from 'vitest'
 
@@ -144,7 +145,9 @@ test('preserves exact REST filter values without normalizing methods or paths', 
 })
 
 test('preserves all AND filters even when their types do not overlap', () => {
-  expect(prepareLogInput({topic: 'orders/create', 'operation-name': 'MyQuery'}).filters).toEqual([
+  expect(
+    prepareLogInput({type: ['webhook', 'graphql'], topic: 'orders/create', 'operation-name': 'MyQuery'}).filters,
+  ).toEqual([
     {field: 'TOPIC', operator: 'EQUALS', value: 'orders/create'},
     {field: 'OPERATION_NAME', operator: 'EQUALS', value: 'MyQuery'},
   ])
@@ -153,13 +156,38 @@ test('preserves all AND filters even when their types do not overlap', () => {
   ])
 })
 
-test.each(['operation-name', 'function-handle', 'target', 'event-handle', 'method', 'request-path'])(
+test.each(['operation-name', 'function-handle', 'target', 'event-handle', 'method', 'request-path'] as const)(
   'enforces the byte limit without truncating --%s',
   (flag) => {
-    expect(prepareLogInput({[flag]: 'é'.repeat(512)}).filters[0]?.value).toBe('é'.repeat(512))
-    expect(() => prepareLogInput({[flag]: 'é'.repeat(513)})).toThrow('1024 UTF-8 bytes')
+    const type = logTypesForFilter(flag)
+    expect(prepareLogInput({type, [flag]: 'é'.repeat(512)}).filters[0]?.value).toBe('é'.repeat(512))
+    expect(() => prepareLogInput({type, [flag]: 'é'.repeat(513)})).toThrow('1024 UTF-8 bytes')
   },
 )
+
+test.each([
+  ['topic', '--topic needs a --type it applies to: --type webhook.'],
+  ['operation-type', '--operation-type needs a --type it applies to: --type graphql.'],
+  ['operation-name', '--operation-name needs a --type it applies to: --type graphql.'],
+  ['function-handle', '--function-handle needs a --type it applies to: --type function.'],
+  ['target', '--target needs a --type it applies to: --type function or --type ui-extension.'],
+  ['event-handle', '--event-handle needs a --type it applies to: --type app-event or --type app-billing-event.'],
+  ['method', '--method needs a --type it applies to: --type rest.'],
+  ['request-path', '--request-path needs a --type it applies to: --type rest.'],
+])('rejects --%s without --type', (flag, message) => {
+  expect(() => prepareLogInput({[flag]: 'orders/create'})).toThrow(message)
+})
+
+test('accepts the filters that work across types without --type', () => {
+  const input = prepareLogInput({store: 'example', status: 'failure', 'request-id': 'abc', 'status-code': '500'})
+  expect(input.types).toHaveLength(8)
+  expect(input.filters.map(({field}) => field)).toEqual([
+    'SHOP_MYSHOPIFY_DOMAIN',
+    'RESULT_STATUS',
+    'STATUS_CODE',
+    'REQUEST_ID',
+  ])
+})
 
 test('anchors the default hour to the local clock truncated to whole seconds', () => {
   vi.setSystemTime(new Date('2026-10-06T14:02:03.987Z'))

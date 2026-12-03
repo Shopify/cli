@@ -8,6 +8,10 @@ import {prepareExecuteContext} from '../../../utilities/execute-command-helpers.
 import {globalFlags, jsonFlag} from '@shopify/cli-kit/node/cli'
 
 export default class BulkExecute extends AppLinkedCommand {
+  public static get withholdsErrorMessageFromAnalytics(): boolean {
+    return true
+  }
+
   static summary = 'Execute bulk operations.'
 
   static descriptionWithMarkdown = `Executes an Admin API GraphQL query or mutation on the specified store, as a bulk operation. Mutations are only allowed on dev stores.

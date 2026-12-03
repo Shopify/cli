@@ -10,7 +10,11 @@ import {
   fetchOptionalOrganizationShop,
   fetchOrganizationShop,
 } from '../../../utilities/store-lookup/organization-shop.js'
-import {clearStoredStoreAppSession, getCurrentStoredStoreAppSession} from '@shopify/cli-kit/node/store-auth-session'
+import {
+  clearStoredStoreAppSession,
+  getCurrentStoredStoreAppSession,
+  storedSessionUserIdKind,
+} from '@shopify/cli-kit/node/store-auth-session'
 import {AbortError} from '@shopify/cli-kit/node/error'
 import {adminUrl} from '@shopify/cli-kit/node/api/admin'
 import {graphqlRequest} from '@shopify/cli-kit/node/api/graphql'
@@ -72,7 +76,7 @@ export async function getStoreInfo(options: GetStoreInfoOptions): Promise<StoreI
 
   if (isPreviewStoreSession(storedSession)) {
     await recordStoreFqdnMetadata(storedSession.store, true, storedSession.preview.shopId)
-    setLastSeenUserId(storedSession.userId)
+    setLastSeenUserId(storedSession.userId, storedSessionUserIdKind(storedSession))
     const previewStoreUrls = await fetchPreviewStoreUrls(storedSession)
     return buildPreviewStoreResult({
       store,
@@ -98,7 +102,7 @@ export async function getStoreInfo(options: GetStoreInfoOptions): Promise<StoreI
 async function getAdminStoreInfo(store: string): Promise<StoreInfoResult> {
   const session = await loadStoredStoreSession(store)
   await recordStoreFqdnMetadata(session.store, true)
-  setLastSeenUserId(session.userId)
+  setLastSeenUserId(session.userId, storedSessionUserIdKind(session))
   const shop = await fetchAdminShopInfo(session)
 
   return {...buildAdminResult({store: session.store, shop}), authScopes: session.scopes}
