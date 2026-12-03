@@ -13,6 +13,8 @@ on:
     types: [opened, synchronize, reopened, edited]
     branches:
       - 'stable/**'
+      # Draft only: runs the workflow on its own pull request. Removed before review.
+      - main
   workflow_dispatch:
     inputs:
       branch-or-tag:
