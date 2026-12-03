@@ -73,8 +73,9 @@ jobs:
     # Fork pull requests get no secrets. The gate then fails, since a release can't skip these tests.
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ${{ matrix.os }}
-    # Leave room for setup, reports and cleanup after Playwright's global timeout.
-    timeout-minutes: 45
+    # Leave room for setup, the local tests, reports and cleanup around the remote tests' global
+    # timeout.
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -163,7 +164,8 @@ jobs:
           SKIP: ${{ matrix.skip }}
         run: |
           set -euo pipefail
-          ARGS=(--project remote --shard "$SHARD" --retries 1)
+          # Slower systems and one retry need more than the config's 20-minute global timeout.
+          ARGS=(--project remote --shard "$SHARD" --retries 1 --global-timeout 2100000)
           if [ -n "$SKIP" ]; then ARGS+=(--grep-invert "$SKIP"); fi
           pnpm exec playwright test "${ARGS[@]}"
 
