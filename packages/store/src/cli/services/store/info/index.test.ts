@@ -30,7 +30,16 @@ vi.mock('../../../utilities/store-lookup/destinations.js', async () => {
 })
 vi.mock('../../../utilities/store-lookup/organization-shop.js')
 vi.mock('../auth/session-lifecycle.js')
-vi.mock('@shopify/cli-kit/node/store-auth-session')
+vi.mock('@shopify/cli-kit/node/store-auth-session', async () => {
+  const actual = await vi.importActual<typeof import('@shopify/cli-kit/node/store-auth-session')>(
+    '@shopify/cli-kit/node/store-auth-session',
+  )
+  return {
+    clearStoredStoreAppSession: vi.fn(),
+    getCurrentStoredStoreAppSession: vi.fn(),
+    storedSessionUserIdKind: actual.storedSessionUserIdKind,
+  }
+})
 vi.mock('../attribution.js')
 vi.mock('../create/preview/client.js', async () => {
   const actual = await vi.importActual<typeof import('../create/preview/client.js')>('../create/preview/client.js')
@@ -212,7 +221,7 @@ describe('getStoreInfo', () => {
     expect(fetchDestinationsContext).not.toHaveBeenCalled()
     expect(fetchOrganizationShop).not.toHaveBeenCalled()
     expect(recordStoreFqdnMetadata).toHaveBeenCalledWith(SHOP, true, '123')
-    expect(setLastSeenUserId).toHaveBeenCalledWith('placeholder-uuid')
+    expect(setLastSeenUserId).toHaveBeenCalledWith('placeholder-uuid', 'account')
     expect(getPreviewStore).toHaveBeenCalledWith({
       shopId: '123',
       adminApiToken: 'shpat_preview_token',
@@ -399,7 +408,7 @@ describe('getStoreInfo', () => {
     expect(fetchOrganizationShop).not.toHaveBeenCalled()
     expect(loadStoredStoreSession).toHaveBeenCalledWith(SHOP)
     expect(recordStoreFqdnMetadata).toHaveBeenCalledWith(SHOP, true)
-    expect(setLastSeenUserId).toHaveBeenCalledWith('42')
+    expect(setLastSeenUserId).toHaveBeenCalledWith('42', 'store_admin_user')
     expect(adminUrl).toHaveBeenCalledWith(SHOP, 'unstable')
     expect(graphqlRequest).toHaveBeenCalledWith({
       query: expect.stringContaining('query StoreInfoAdminShop'),

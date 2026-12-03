@@ -57,7 +57,6 @@
     "@vitest/coverage-istanbul": "^3.2.7",
     "bugsnag-build-reporter": "^2.0.0",
     "commander": "^9.4.0",
-    "esbuild": "0.28.1",
     "eslint": "^9.39.5",
     "eslint-plugin-jsdoc": "50.8.0",
     "execa": "^7.2.0",
@@ -165,7 +164,8 @@
     "immutable@<4": "3.8.4",
     "follow-redirects": "1.16.2",
     "fast-uri": "3.1.9",
-    "immutable@>=5.0.0 <5.1.8": "5.1.8"
+    "immutable@>=5.0.0 <5.1.8": "5.1.8",
+    "cross-spawn": "7.1.2"
   },
   "knip": {
     "$schema": "https://unpkg.com/knip@5/schema.json",
@@ -218,8 +218,7 @@
         "ignoreDependencies": [
           "@nx/workspace",
           "graphql-tag",
-          "pin-github-action",
-          "esbuild"
+          "pin-github-action"
         ],
         "ignore": [
           "configurations/vite.config.ts"
@@ -310,9 +309,6 @@
           "**/src/*.ts!"
         ],
         "project": "**/*.ts!",
-        "ignoreDependencies": [
-          "@oclif/core"
-        ],
         "vite": {
           "config": [
             "vite.config.ts"

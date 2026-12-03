@@ -57,6 +57,17 @@ abstract class BaseCommand extends Command {
     return false
   }
 
+  /**
+   * Whether the command's error messages are left out of the analytics event sent to the event collector, because they
+   * can quote flag values that hold user data. The value is read before the flags are parsed, so it also covers an
+   * error raised by flag parsing.
+   *
+   * @returns `true` to leave the command's error messages out.
+   */
+  public static get withholdsErrorMessageFromAnalytics(): boolean {
+    return false
+  }
+
   public static nonTTYFlagRequirements(_flags: FlagOutput): NonTTYFlagRequirement[] {
     return []
   }

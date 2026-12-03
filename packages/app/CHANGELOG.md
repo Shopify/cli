@@ -1,5 +1,21 @@
 # @shopify/app
 
+## 5.2.0
+
+### Minor Changes
+
+- Commands that authenticate as the app, such as `app execute`, the bulk operation commands and `app dev`, read the app's client secret from `SHOPIFY_CLI_APP_CLIENT_SECRET` when it's set. Older CLI versions ignore this variable, so upgrade before you set it.
+- Add `shopify app logs` to list historical app logs by type, filter, and time window.
+- Keep app configuration in `app dev` previews after extension changes when the TOML still has the deprecated `include_config_on_deploy = false`
+
+### Patch Changes
+
+- Updated dependencies
+  - @shopify/theme@5.2.0
+  - @shopify/cli-kit@5.2.0
+  - @shopify/organizations@5.2.0
+  - @shopify/plugin-cloudflare@5.2.0
+
 ## 5.1.0
 
 ### Minor Changes

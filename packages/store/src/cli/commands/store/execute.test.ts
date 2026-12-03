@@ -40,6 +40,10 @@ describe('store execute command', () => {
     )
   })
 
+  test('withholds its error messages, which can quote the operation or its variables, from command analytics', () => {
+    expect(StoreExecute.withholdsErrorMessageFromAnalytics).toBe(true)
+  })
+
   test('writes json output when --json is provided', async () => {
     await StoreExecute.run(['--store', 'shop.myshopify.com', '--query', 'query { shop { name } }', '--json'])
 

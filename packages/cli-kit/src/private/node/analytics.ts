@@ -43,6 +43,8 @@ export async function startAnalytics({
       startCommand,
       startArgs: args,
       requiresSyncAnalytics: (commandClass as typeof BaseCommand | undefined)?.requiresSyncAnalytics ?? false,
+      withholdsErrorMessageFromAnalytics:
+        (commandClass as typeof BaseCommand | undefined)?.withholdsErrorMessageFromAnalytics ?? false,
     },
   }))
 

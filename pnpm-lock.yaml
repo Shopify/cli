@@ -49,6 +49,7 @@ overrides:
   follow-redirects: 1.16.2
   fast-uri: 3.1.9
   immutable@>=5.0.0 <5.1.8: 5.1.8
+  cross-spawn: 7.1.2
 
 patchedDependencies:
   when-exit@2.1.5:
@@ -91,7 +92,7 @@ importers:
         version: 22.0.1
       '@shopify/eslint-plugin-cli':
         specifier: file:packages/eslint-plugin-cli
-        version: file:packages/eslint-plugin-cli(@typescript-eslint/utils@8.56.1(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(eslint@9.39.5(jiti@2.6.1))(prettier@3.8.4)(typescript@5.9.3)(vitest@4.1.11)
+        version: file:packages/eslint-plugin-cli(@typescript-eslint/utils@8.56.1(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3)(vitest@4.1.11)
       '@shopify/generate-docs':
         specifier: 1.2.3
         version: 1.2.3
@@ -110,9 +111,6 @@ importers:
       commander:
         specifier: ^9.4.0
         version: 9.5.0
-      esbuild:
-        specifier: 0.28.1
-        version: 0.28.1
       eslint:
         specifier: ^9.39.5
         version: 9.39.5(jiti@2.6.1)
@@ -195,20 +193,20 @@ importers:
         specifier: 4.8.3
         version: 4.8.3
       '@shopify/cli-kit':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../cli-kit
       '@shopify/organizations':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../organizations
       '@shopify/plugin-cloudflare':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../plugin-cloudflare
       '@shopify/theme':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../theme
       '@shopify/theme-check-node':
-        specifier: 4.0.0
-        version: 4.0.0
+        specifier: 4.1.0
+        version: 4.1.0
       '@shopify/toml-patch':
         specifier: 0.3.0
         version: 0.3.0
@@ -302,25 +300,25 @@ importers:
         specifier: 5.4.84
         version: 5.4.84
       '@shopify/app':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../app
       '@shopify/cli-hydrogen':
         specifier: 13.1.0
         version: 13.1.0(@graphql-codegen/cli@6.3.1(@parcel/watcher@2.6.0)(@types/node@22.20.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3))(graphql-config@5.1.6(@types/node@26.1.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3))(graphql@16.14.2)(react-dom@19.2.4(react@18.3.1))(react@18.3.1)(vite@6.4.5(@types/node@26.1.1)(jiti@2.6.1)(sass@1.100.0)(tsx@4.23.1)(yaml@2.9.0))
       '@shopify/cli-kit':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../cli-kit
       '@shopify/plugin-cloudflare':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../plugin-cloudflare
       '@shopify/plugin-did-you-mean':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../plugin-did-you-mean
       '@shopify/store':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../store
       '@shopify/theme':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../theme
       '@types/global-agent':
         specifier: 3.0.0
@@ -556,10 +554,10 @@ importers:
         version: 0.28.1
     devDependencies:
       '@shopify/app':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../app
       '@shopify/cli-kit':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../cli-kit
       '@vitest/coverage-istanbul':
         specifier: ^3.2.7
@@ -624,24 +622,12 @@ importers:
       eslint-plugin-no-catch-all:
         specifier: 1.1.0
         version: 1.1.0(eslint@9.39.5(jiti@2.6.1))
-      eslint-plugin-prettier:
-        specifier: 5.5.6
-        version: 5.5.6(eslint-config-prettier@10.1.8(eslint@9.39.5(jiti@2.6.1)))(eslint@9.39.5(jiti@2.6.1))(prettier@3.8.4)
-      eslint-plugin-react:
-        specifier: 7.37.5
-        version: 7.37.5(eslint@9.39.5(jiti@2.6.1))
-      eslint-plugin-react-hooks:
-        specifier: 5.2.0
-        version: 5.2.0(eslint@9.39.5(jiti@2.6.1))
       eslint-plugin-tsdoc:
         specifier: 0.5.2
         version: 0.5.2(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3)
       eslint-plugin-unused-imports:
         specifier: 4.4.1
         version: 4.4.1(@typescript-eslint/eslint-plugin@8.56.1(@typescript-eslint/parser@8.56.1(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(eslint@9.39.5(jiti@2.6.1))
-      execa:
-        specifier: 7.2.0
-        version: 7.2.0
       globals:
         specifier: 16.5.0
         version: 16.5.0
@@ -656,7 +642,7 @@ importers:
         specifier: 3.2.0
         version: 3.2.0(graphql@16.14.2)
       '@shopify/cli-kit':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../cli-kit
     devDependencies:
       '@vitest/coverage-istanbul':
@@ -665,11 +651,8 @@ importers:
 
   packages/plugin-cloudflare:
     dependencies:
-      '@oclif/core':
-        specifier: 4.8.3
-        version: 4.8.3
       '@shopify/cli-kit':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../cli-kit
     devDependencies:
       '@vitest/coverage-istanbul':
@@ -682,7 +665,7 @@ importers:
         specifier: 4.8.3
         version: 4.8.3
       '@shopify/cli-kit':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../cli-kit
       n-gram:
         specifier: 2.0.2
@@ -701,10 +684,10 @@ importers:
         specifier: 4.8.3
         version: 4.8.3
       '@shopify/cli-kit':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../cli-kit
       '@shopify/organizations':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../organizations
     devDependencies:
       '@vitest/coverage-istanbul':
@@ -717,14 +700,14 @@ importers:
         specifier: 4.8.3
         version: 4.8.3
       '@shopify/cli-kit':
-        specifier: 5.1.0
+        specifier: 5.2.0
         version: link:../cli-kit
       '@shopify/theme-check-node':
-        specifier: 4.0.0
-        version: 4.0.0
+        specifier: 4.1.0
+        version: 4.1.0
       '@shopify/theme-language-server-node':
-        specifier: 3.0.0
-        version: 3.0.0
+        specifier: 3.1.0
+        version: 3.1.0
       chokidar:
         specifier: 3.6.0
         version: 3.6.0
@@ -1660,8 +1643,8 @@ packages:
     resolution: {integrity: sha512-05WQkdpL9COIMz4LjTxGpPNCdlpyimKppYNoJ5Di5EUObifl8t4tuLuUBBZEpoLYOmfvIWrsp9fCl0HoPRVTdA==, tarball: https://registry.npmjs.org/@babel/runtime/-/runtime-7.28.6.tgz}
     engines: {node: '>=6.9.0'}
 
-  '@babel/runtime@7.29.14':
-    resolution: {integrity: sha512-Y5tqevQaUAZhhj82BpYMNC1ssvLQTVAfwKdm8iy8qwmhvC2/CpcAu8OC+QEtjM7pMk7knx83u1Qj8gzkicyelw==, tarball: https://registry.npmjs.org/@babel/runtime/-/runtime-7.29.14.tgz}
+  '@babel/runtime@7.29.16':
+    resolution: {integrity: sha512-LKBjGopxrQE0aFucNL69OyyyF143MOWUULEOftU3oCgyD35Sy84UUpVnt/sNvTb7ZmCyALSt7om+fojlW35zYQ==, tarball: https://registry.npmjs.org/@babel/runtime/-/runtime-7.29.16.tgz}
     engines: {node: '>=6.9.0'}
 
   '@babel/runtime@7.29.7':
@@ -1692,8 +1675,8 @@ packages:
     resolution: {integrity: sha512-4zBIxpPzowiZpusoFkyGVwakdRJUyuH5PxQ/PrqghfdFWWasvnCdPfQXHrenDai+gyLARulZjZowCOj6fjT4pA==, tarball: https://registry.npmjs.org/@babel/types/-/types-7.29.7.tgz}
     engines: {node: '>=6.9.0'}
 
-  '@bramus/specificity@2.4.3':
-    resolution: {integrity: sha512-0GEz8qJWokkUVYQYRukmkSHIFNoBH8QTreeHrAFbvz1XFYc3Y+puhMs8PQ5x8GNugiC2l5jvDBXKLbBIByeSBw==, tarball: https://registry.npmjs.org/@bramus/specificity/-/specificity-2.4.3.tgz}
+  '@bramus/specificity@2.4.5':
+    resolution: {integrity: sha512-TWjoxMCb5z1j19ZAVlGIkRkoq22F9F1+s+sTcJcw3GN+sEj/ZhWD+PPyol0feaRGZyajOA22FTCv95Ow26i6iA==, tarball: https://registry.npmjs.org/@bramus/specificity/-/specificity-2.4.5.tgz}
     hasBin: true
 
   '@bugsnag/browser@8.9.0':
@@ -2910,6 +2893,9 @@ packages:
     resolution: {integrity: sha512-O8jcjabXaleOG9DQ0+ARXWZBTfnP4WNAqzuiJK7ll44AmxGKv/J2M4TPjxjY3znBCfvBXFzucm1twdyFybFqEA==, tarball: https://registry.npmjs.org/@isaacs/cliui/-/cliui-8.0.2.tgz}
     engines: {node: '>=12'}
 
+  '@isaacs/nonrecursive-glob-match@1.1.0':
+    resolution: {integrity: sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw==, tarball: https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.0.tgz}
+
   '@istanbuljs/schema@0.1.6':
     resolution: {integrity: sha512-+Sg6GCR/wy1oSmQDFq4LQDAhm3ETKnorxN+y5nbLULOR3P0c14f2Wurzj3/xqPXtasLFfHd5iRFQ7AJt4KH2cw==, tarball: https://registry.npmjs.org/@istanbuljs/schema/-/schema-0.1.6.tgz}
     engines: {node: '>=8'}
@@ -3767,8 +3753,8 @@ packages:
     resolution: {integrity: sha512-BqeO3RgbE4Qmnz41K2YZCBY7kVPPFrIYt93Wq5HixGyzzIhHZTS/fz3ojNb3/Tw0P2nVq9CkZa42675+CHyn+Q==, tarball: https://registry.npmjs.org/@shopify/generate-docs/-/generate-docs-1.2.3.tgz}
     hasBin: true
 
-  '@shopify/liquid-html-parser@2.12.0':
-    resolution: {integrity: sha512-F0yV3rY5KmGt9J8cD5xc845JjX6H/W05hA5khBpZO3fuUDqZ4HHGkf4sWsu/uWvUBar/K6af1OAH5obJnyC8tw==, tarball: https://registry.npmjs.org/@shopify/liquid-html-parser/-/liquid-html-parser-2.12.0.tgz}
+  '@shopify/liquid-html-parser@2.12.3':
+    resolution: {integrity: sha512-uW0L1X3HJPCWTI/9aexbXs14raMuBFyrXoCdree2ytybqs5vuqmQ8mNDzCLMuWkiJrbOLwQR6aXnPhBmQcBuOQ==, tarball: https://registry.npmjs.org/@shopify/liquid-html-parser/-/liquid-html-parser-2.12.3.tgz}
 
   '@shopify/oxygen-cli@4.6.18':
     resolution: {integrity: sha512-LxJUkHL1Oudxy712XHTBd1se3Gq2w+/FYVyj5rAmyiNSFfbXD3zHWHjB5zbeeFjbRIPhbJW3OgRjJgn7VIo8EA==, tarball: https://registry.npmjs.org/@shopify/oxygen-cli/-/oxygen-cli-4.6.18.tgz}
@@ -3800,28 +3786,28 @@ packages:
       react: ^18.0.0
       react-dom: ^18.0.0
 
-  '@shopify/theme-check-common@4.0.0':
-    resolution: {integrity: sha512-0VK1yzDtdyrfTcRczCNdjB4WyBfh0G/g4zItbn218ru0vwI/A8XOf8Ut0e7/ZxLGRGRrPza//tzYf+mzA1e21w==, tarball: https://registry.npmjs.org/@shopify/theme-check-common/-/theme-check-common-4.0.0.tgz}
+  '@shopify/theme-check-common@4.1.0':
+    resolution: {integrity: sha512-lW+/ERDjYFJ3mGYq+pe3oLyJ2vSiaYQHqlrFFf1R6vTFjEob17sHMDPvwTtDYEG8gdD2ifEY1Uee2ICJEbQUTA==, tarball: https://registry.npmjs.org/@shopify/theme-check-common/-/theme-check-common-4.1.0.tgz}
 
-  '@shopify/theme-check-docs-updater@4.0.0':
-    resolution: {integrity: sha512-nOsEGs7bapVjzBdul5/NPEtcSbWuMqw4zzpIse+yXWkRe2yXj6ODSjV43kqKwlYzKMn31pgl889nkYOfVKxRIA==, tarball: https://registry.npmjs.org/@shopify/theme-check-docs-updater/-/theme-check-docs-updater-4.0.0.tgz}
+  '@shopify/theme-check-docs-updater@4.1.0':
+    resolution: {integrity: sha512-helELVMGjfTT0CdiNUdGVkLGnWwhy97+2hUH9FAt1uN7dskDpFGE5zMJBBrqbrVXom0uB/vRo/FwwTxUs49+5w==, tarball: https://registry.npmjs.org/@shopify/theme-check-docs-updater/-/theme-check-docs-updater-4.1.0.tgz}
     hasBin: true
 
-  '@shopify/theme-check-node@4.0.0':
-    resolution: {integrity: sha512-I5z01kgJE3mC4oW0YjXjt5B05gv3XNKew5MI+KXMq1103W+7BC36DOKeAZ6tX2r0XZRa5yxV21zrrFTDGx4lUg==, tarball: https://registry.npmjs.org/@shopify/theme-check-node/-/theme-check-node-4.0.0.tgz}
+  '@shopify/theme-check-node@4.1.0':
+    resolution: {integrity: sha512-B0HzNBjcIkgRpRgx4k9eyO7I3KH44ojp2InVhJK5FAVabgovS5A7jCZPuaaiadxG83Yiv0KcToe4jnSWoXtPQQ==, tarball: https://registry.npmjs.org/@shopify/theme-check-node/-/theme-check-node-4.1.0.tgz}
 
-  '@shopify/theme-graph@0.3.7':
-    resolution: {integrity: sha512-riQwkRPmtsBn/MKxxvYxzgOWJRsbUwrw+WXScUxLogMsfoRc275AxpJtMpUcd3J+MN7GUrgiCznCGKGYKy0KOg==, tarball: https://registry.npmjs.org/@shopify/theme-graph/-/theme-graph-0.3.7.tgz}
+  '@shopify/theme-graph@0.3.10':
+    resolution: {integrity: sha512-MYgETSgt0TEcc96GVp18GcFVHmsGc6NUf8ZnGSIEssDghG+P6lwiuvr97TPbIwLuheiy0XQsim3DB5ru4RhSWg==, tarball: https://registry.npmjs.org/@shopify/theme-graph/-/theme-graph-0.3.10.tgz}
     hasBin: true
 
   '@shopify/theme-hot-reload@0.0.22':
     resolution: {integrity: sha512-RiaLPqhW3iAJKlO3KRvU4sQJ0cJIwhZ5Zx77wYw+3+oFXHC+vNrB+mjIarxoqCbUdm+E1eUwAs0aGU74YjFWkA==, tarball: https://registry.npmjs.org/@shopify/theme-hot-reload/-/theme-hot-reload-0.0.22.tgz}
 
-  '@shopify/theme-language-server-common@3.0.0':
-    resolution: {integrity: sha512-FUlAksvcMATjrTu3llov+U2CvK9NSDJg/CXSDrKCuF+5HoAS8zJiUnE1IBmWGgE3AFFfp1KOdt+zP4+r5S6YFA==, tarball: https://registry.npmjs.org/@shopify/theme-language-server-common/-/theme-language-server-common-3.0.0.tgz}
+  '@shopify/theme-language-server-common@3.1.0':
+    resolution: {integrity: sha512-66Ul9r/oKZtFnj0ugs/Fd1g8jC2Esb+V+igwTYf1VW0JNdUyv74rnekXZQ1NmL2/qUYaJZ9ZCa810JELrGrk5A==, tarball: https://registry.npmjs.org/@shopify/theme-language-server-common/-/theme-language-server-common-3.1.0.tgz}
 
-  '@shopify/theme-language-server-node@3.0.0':
-    resolution: {integrity: sha512-zckgozTKx2/r2tf+eD2T5cdSJ579h5mOlG/FrLjijFH2sAUNf3ZcNAGKd/cYHYoAlITuwWHxW1pF4b2bKzGmiw==, tarball: https://registry.npmjs.org/@shopify/theme-language-server-node/-/theme-language-server-node-3.0.0.tgz}
+  '@shopify/theme-language-server-node@3.1.0':
+    resolution: {integrity: sha512-lsaBUrRwwDeHqNpCdyNTYrmO+Qq9IEVdJqM9VT0Juzl4yz5y8gJ+4Y/XNXJKd1m37Z81uC5gze7b7FPkRojAoQ==, tarball: https://registry.npmjs.org/@shopify/theme-language-server-node/-/theme-language-server-node-3.1.0.tgz}
 
   '@shopify/toml-patch@0.3.0':
     resolution: {integrity: sha512-ruv2FT17FW3CfWx8jXEyfx3xZDdo22PDaFQ9R7QYOovXQbgQCIKY+5QjGVBA7jsyLm+Wa2ngVANmt7MS0M/g+w==, tarball: https://registry.npmjs.org/@shopify/toml-patch/-/toml-patch-0.3.0.tgz}
@@ -4983,8 +4969,8 @@ packages:
     resolution: {integrity: sha512-Pcw1JTvZLSJH83iiGWt6fRcT+BjZlCDRVwYLbUcHzv/CRpB7r0MlSrGbIyQvVSNyGnbt7G4AXuyCiDR3POvZ1A==, tarball: https://registry.npmjs.org/cross-inspect/-/cross-inspect-1.0.1.tgz}
     engines: {node: '>=16.0.0'}
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==, tarball: https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz}
+  cross-spawn@7.1.2:
+    resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==, tarball: https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz}
     engines: {node: '>= 8'}
 
   crossws@0.3.5:
@@ -6781,8 +6767,8 @@ packages:
     resolution: {integrity: sha512-ESL2CrkS/2wTPfuend7Zhkzo2u0daGJ/A2VucJOgQ/C48S/zB8MMeMHSGKYpXhIjbPxfuezITkaBH1wqv00DDQ==, tarball: https://registry.npmjs.org/lru-cache/-/lru-cache-11.2.6.tgz}
     engines: {node: 20 || >=22}
 
-  lru-cache@11.5.3:
-    resolution: {integrity: sha512-U4N8FgzmWxc8k1VH8Kr6lQg18U7Fjvby6wXHVRX/ZZ7IwWbRMgrRbP0Wrb5q5NVinryp4SQampHKdvtecItxUg==, tarball: https://registry.npmjs.org/lru-cache/-/lru-cache-11.5.3.tgz}
+  lru-cache@11.5.4:
+    resolution: {integrity: sha512-B8nJCTi8JuSaDBg0tBdnImV6j5O2CXaqKfdj24ZTCFbyivN8KZ2Z+RL3aHjwJAfLutD9cNnObG4SIgW4gMufiw==, tarball: https://registry.npmjs.org/lru-cache/-/lru-cache-11.5.4.tgz}
     engines: {node: 20 || >=22}
 
   lru-cache@5.1.1:
@@ -6901,6 +6887,10 @@ packages:
   minimatch@10.2.5:
     resolution: {integrity: sha512-MULkVLfKGYDFYejP07QOurDLLQpcjk7Fw+7jXS2R2czRQzR56yHRveU5NDJEOviH+hETZKSkIk5c+T23GjFUMg==, tarball: https://registry.npmjs.org/minimatch/-/minimatch-10.2.5.tgz}
     engines: {node: 18 || 20 || >=22}
+
+  minimatch@11.0.9:
+    resolution: {integrity: sha512-KCFkfyjqerNlSstjlhIGNXIKZGA/6O4V4RlhZ+Dsr621SPPw0mzlypE9D9ZOoPiVefHID+j7/XuMMlqfD/F60Q==, tarball: https://registry.npmjs.org/minimatch/-/minimatch-11.0.9.tgz}
+    engines: {node: 20 || >=22}
 
   minimatch@3.1.5:
     resolution: {integrity: sha512-VgjWUsnnT6n+NUk6eZq77zeFdpW2LWDzP6zFGrCbHXiYNul5Dzqk2HHQ5uFH2DNW5Xbp8+jVzaeNt94ssEEl4w==, tarball: https://registry.npmjs.org/minimatch/-/minimatch-3.1.5.tgz}
@@ -7976,9 +7966,9 @@ packages:
     resolution: {integrity: sha512-KGj/8Y43x35aZVDtt+J4mK1hoLGHULMYfSkODJNQjNDC3oW1PqPoxMwo0pLUsWM/UEGzON/NxeHywEfNXNP3Vw==, tarball: https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.2.tgz}
     engines: {node: '>=0.10.0'}
 
-  source-map-js@1.2.3:
-    resolution: {integrity: sha512-xj+WrAkyv5Qp+t7r9N5HvCBu7g1qOe6CKRNpq22X1GGcPEQADFU54v5qsPVs3/vrUFQ7XivFrcAVKA2stI0kWA==, tarball: https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.3.tgz}
-    engines: {node: '>=0.10.0'}
+  source-map-js@1.3.0:
+    resolution: {integrity: sha512-pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q==, tarball: https://registry.npmjs.org/source-map-js/-/source-map-js-1.3.0.tgz}
+    engines: {node: '>=6.0.0'}
 
   source-map-support@0.5.19:
     resolution: {integrity: sha512-Wonm7zOCIJzBGQdB+thsPar0kYuCIzYvxZwlBa87yi/Mdjv7Tip2cyVbLj5o0cFPN4EVkuTwb3GDDyUx2DGnGw==, tarball: https://registry.npmjs.org/source-map-support/-/source-map-support-0.5.19.tgz}
@@ -8274,8 +8264,8 @@ packages:
   tldts-core@7.4.9:
     resolution: {integrity: sha512-DxKfPBI52p2msTEu7MPhdpdDTBhhVQg1a/8PjQckeyAvO13eMYElX545grIp6nnTGIMZlRvFZPvFhvI/WIz2Vg==, tarball: https://registry.npmjs.org/tldts-core/-/tldts-core-7.4.9.tgz}
 
-  tldts-core@7.5.4:
-    resolution: {integrity: sha512-9+4zWtKEDZ3V3FoZ1B97rv+5z5oqp7yeXGVze3CxgQ+CJro9do9DCPD00wxstYZDXDMXsurkBerFfiB6GYtPbA==, tarball: https://registry.npmjs.org/tldts-core/-/tldts-core-7.5.4.tgz}
+  tldts-core@7.6.4:
+    resolution: {integrity: sha512-QywQ9lgQyZMuc3NVlqmuxHOhlwirSdvgD/vDLvX8dZYcYgy1cdri5rY/TXDHcF4J3VBSdJLcJNIJI6zGJ7jE+w==, tarball: https://registry.npmjs.org/tldts-core/-/tldts-core-7.6.4.tgz}
 
   tldts@6.1.86:
     resolution: {integrity: sha512-WMi/OQ2axVTf/ykqCQgXiIct+mSQDFdH2fkwhPwgEwvJ1kSzZRiinb0zF2Xb8u4+OqPChmyI6MEu4EezNJz+FQ==, tarball: https://registry.npmjs.org/tldts/-/tldts-6.1.86.tgz}
@@ -8285,8 +8275,8 @@ packages:
     resolution: {integrity: sha512-3kZ8wQQ/k5DrChD4X4FVvr2D7E5uoRgAqkPyLpSCGUvqOvqu+JEdr3mwMUaVWb+vMHZaKhF5fp2PBigKsui7hA==, tarball: https://registry.npmjs.org/tldts/-/tldts-7.4.9.tgz}
     hasBin: true
 
-  tldts@7.5.4:
-    resolution: {integrity: sha512-Rn2ABgjHZrA+jzqom5zhxA0hLohzYrIgfCPyhpTUxqsUrcsBYuab49LseR9waB9Jr8/MxdodvMHA91oRiGLO3Q==, tarball: https://registry.npmjs.org/tldts/-/tldts-7.5.4.tgz}
+  tldts@7.6.3:
+    resolution: {integrity: sha512-x/ocO0PagQVYQHoAk19SsR9j/ylnRLU82sugMUl9eGdHGHgw46NLzopvcYDUCW/kgVFwJe/syU9dMjbrS2e5cQ==, tarball: https://registry.npmjs.org/tldts/-/tldts-7.6.3.tgz}
     hasBin: true
 
   tmp@0.2.7:
@@ -9010,7 +9000,7 @@ snapshots:
       bidi-js: 1.1.0
       css-tree: 3.2.1
       is-potential-custom-element-name: 1.0.1
-      lru-cache: 11.5.3
+      lru-cache: 11.5.4
     optional: true
 
   '@asamuzakjp/generational-cache@1.0.1':
@@ -10083,7 +10073,7 @@ snapshots:
 
   '@babel/runtime@7.28.6': {}
 
-  '@babel/runtime@7.29.14': {}
+  '@babel/runtime@7.29.16': {}
 
   '@babel/runtime@7.29.7': {}
 
@@ -10133,7 +10123,7 @@ snapshots:
       '@babel/helper-string-parser': 7.29.7
       '@babel/helper-validator-identifier': 7.29.7
 
-  '@bramus/specificity@2.4.3':
+  '@bramus/specificity@2.4.5':
     dependencies:
       css-tree: 3.2.1
     optional: true
@@ -11517,6 +11507,8 @@ snapshots:
       wrap-ansi: 8.1.0
       wrap-ansi-cjs: wrap-ansi@7.0.0
 
+  '@isaacs/nonrecursive-glob-match@1.1.0': {}
+
   '@istanbuljs/schema@0.1.6': {}
 
   '@jest/diff-sequences@30.0.1': {}
@@ -12390,7 +12382,7 @@ snapshots:
       - react
       - react-dom
 
-  '@shopify/eslint-plugin-cli@file:packages/eslint-plugin-cli(@typescript-eslint/utils@8.56.1(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(eslint@9.39.5(jiti@2.6.1))(prettier@3.8.4)(typescript@5.9.3)(vitest@4.1.11)':
+  '@shopify/eslint-plugin-cli@file:packages/eslint-plugin-cli(@typescript-eslint/utils@8.56.1(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3)(vitest@4.1.11)':
     dependencies:
       '@shopify/eslint-plugin': 50.0.0(@typescript-eslint/eslint-plugin@8.56.1(@typescript-eslint/parser@8.56.1(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(@typescript-eslint/parser@8.56.1(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(@typescript-eslint/utils@8.56.1(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(eslint@9.39.5(jiti@2.6.1))(prettier@3.8.4)(typescript@5.9.3)
       '@typescript-eslint/eslint-plugin': 8.56.1(@typescript-eslint/parser@8.56.1(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3)
@@ -12399,12 +12391,8 @@ snapshots:
       eslint: 9.39.5(jiti@2.6.1)
       eslint-config-prettier: 10.1.8(eslint@9.39.5(jiti@2.6.1))
       eslint-plugin-no-catch-all: 1.1.0(eslint@9.39.5(jiti@2.6.1))
-      eslint-plugin-prettier: 5.5.6(eslint-config-prettier@10.1.8(eslint@9.39.5(jiti@2.6.1)))(eslint@9.39.5(jiti@2.6.1))(prettier@3.8.4)
-      eslint-plugin-react: 7.37.5(eslint@9.39.5(jiti@2.6.1))
-      eslint-plugin-react-hooks: 5.2.0(eslint@9.39.5(jiti@2.6.1))
       eslint-plugin-tsdoc: 0.5.2(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3)
       eslint-plugin-unused-imports: 4.4.1(@typescript-eslint/eslint-plugin@8.56.1(@typescript-eslint/parser@8.56.1(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(eslint@9.39.5(jiti@2.6.1))(typescript@5.9.3))(eslint@9.39.5(jiti@2.6.1))
-      execa: 7.2.0
       globals: 16.5.0
     transitivePeerDependencies:
       - '@types/eslint'
@@ -12462,7 +12450,7 @@ snapshots:
       globby: 11.1.0
       typescript: 5.9.3
 
-  '@shopify/liquid-html-parser@2.12.0':
+  '@shopify/liquid-html-parser@2.12.3':
     dependencies:
       line-column: 1.0.2
 
@@ -12498,14 +12486,14 @@ snapshots:
       react-fast-compare: 3.2.2
       react-transition-group: 4.4.5(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
 
-  '@shopify/theme-check-common@4.0.0':
+  '@shopify/theme-check-common@4.1.0':
     dependencies:
-      '@shopify/liquid-html-parser': 2.12.0
+      '@shopify/liquid-html-parser': 2.12.3
       cross-fetch: 4.1.0
       jsonc-parser: 3.3.1
       line-column: 1.0.2
       lodash: 4.18.1
-      minimatch: 10.2.5
+      minimatch: 11.0.9
       postcss: 8.5.26
       postcss-safe-parser: 7.0.1(postcss@8.5.26)
       postcss-selector-parser: 7.1.6
@@ -12514,30 +12502,30 @@ snapshots:
     transitivePeerDependencies:
       - encoding
 
-  '@shopify/theme-check-docs-updater@4.0.0':
+  '@shopify/theme-check-docs-updater@4.1.0':
     dependencies:
-      '@shopify/theme-check-common': 4.0.0
+      '@shopify/theme-check-common': 4.1.0
       env-paths: 2.2.1
       node-fetch: 2.7.0
     transitivePeerDependencies:
       - encoding
 
-  '@shopify/theme-check-node@4.0.0':
+  '@shopify/theme-check-node@4.1.0':
     dependencies:
-      '@shopify/liquid-html-parser': 2.12.0
-      '@shopify/theme-check-common': 4.0.0
-      '@shopify/theme-check-docs-updater': 4.0.0
-      '@shopify/theme-graph': 0.3.7
+      '@shopify/liquid-html-parser': 2.12.3
+      '@shopify/theme-check-common': 4.1.0
+      '@shopify/theme-check-docs-updater': 4.1.0
+      '@shopify/theme-graph': 0.3.10
       glob: 8.1.0
       vscode-uri: 3.1.0
       yaml: 2.9.0
     transitivePeerDependencies:
       - encoding
 
-  '@shopify/theme-graph@0.3.7':
+  '@shopify/theme-graph@0.3.10':
     dependencies:
-      '@shopify/liquid-html-parser': 2.12.0
-      '@shopify/theme-check-common': 4.0.0
+      '@shopify/liquid-html-parser': 2.12.3
+      '@shopify/theme-check-common': 4.1.0
       acorn: 8.17.0
       acorn-walk: 8.3.5
       vscode-uri: 3.1.0
@@ -12546,11 +12534,11 @@ snapshots:
 
   '@shopify/theme-hot-reload@0.0.22': {}
 
-  '@shopify/theme-language-server-common@3.0.0':
+  '@shopify/theme-language-server-common@3.1.0':
     dependencies:
-      '@shopify/liquid-html-parser': 2.12.0
-      '@shopify/theme-check-common': 4.0.0
-      '@shopify/theme-graph': 0.3.7
+      '@shopify/liquid-html-parser': 2.12.3
+      '@shopify/theme-check-common': 4.1.0
+      '@shopify/theme-graph': 0.3.10
       '@vscode/web-custom-data': 0.4.13
       vscode-css-languageservice: 6.3.2
       vscode-json-languageservice: 5.7.2
@@ -12561,11 +12549,11 @@ snapshots:
     transitivePeerDependencies:
       - encoding
 
-  '@shopify/theme-language-server-node@3.0.0':
+  '@shopify/theme-language-server-node@3.1.0':
     dependencies:
-      '@shopify/theme-check-docs-updater': 4.0.0
-      '@shopify/theme-check-node': 4.0.0
-      '@shopify/theme-language-server-common': 3.0.0
+      '@shopify/theme-check-docs-updater': 4.1.0
+      '@shopify/theme-check-node': 4.1.0
+      '@shopify/theme-language-server-common': 3.1.0
       glob: 8.1.0
       node-fetch: 2.7.0
       vscode-languageserver: 8.1.0
@@ -12681,7 +12669,7 @@ snapshots:
   '@testing-library/dom@10.4.1':
     dependencies:
       '@babel/code-frame': 7.29.7
-      '@babel/runtime': 7.29.14
+      '@babel/runtime': 7.29.16
       '@types/aria-query': 5.0.4
       aria-query: 5.3.0
       dom-accessibility-api: 0.5.16
@@ -13890,7 +13878,7 @@ snapshots:
     dependencies:
       tslib: 2.8.1
 
-  cross-spawn@7.0.6:
+  cross-spawn@7.1.2:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
@@ -13907,7 +13895,7 @@ snapshots:
   css-tree@3.2.1:
     dependencies:
       mdn-data: 2.27.1
-      source-map-js: 1.2.3
+      source-map-js: 1.3.0
     optional: true
 
   cssesc@3.0.0: {}
@@ -13922,7 +13910,7 @@ snapshots:
       '@asamuzakjp/css-color': 5.1.11
       '@csstools/css-syntax-patches-for-csstree': 1.1.17(css-tree@3.2.1)
       css-tree: 3.2.1
-      lru-cache: 11.5.3
+      lru-cache: 11.5.4
     optional: true
 
   csstype@3.2.3: {}
@@ -14515,15 +14503,6 @@ snapshots:
     dependencies:
       eslint: 9.39.5(jiti@2.6.1)
 
-  eslint-plugin-prettier@5.5.6(eslint-config-prettier@10.1.8(eslint@9.39.5(jiti@2.6.1)))(eslint@9.39.5(jiti@2.6.1))(prettier@3.8.4):
-    dependencies:
-      eslint: 9.39.5(jiti@2.6.1)
-      prettier: 3.8.4
-      prettier-linter-helpers: 1.0.1
-      synckit: 0.11.13
-    optionalDependencies:
-      eslint-config-prettier: 10.1.8(eslint@9.39.5(jiti@2.6.1))
-
   eslint-plugin-prettier@5.5.6(eslint-config-prettier@9.1.2(eslint@9.39.5(jiti@2.6.1)))(eslint@9.39.5(jiti@2.6.1))(prettier@3.8.4):
     dependencies:
       eslint: 9.39.5(jiti@2.6.1)
@@ -14611,7 +14590,7 @@ snapshots:
       '@types/estree': 1.0.9
       ajv: 6.15.0
       chalk: 4.1.2
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       debug: 4.4.3(supports-color@7.2.0)
       escape-string-regexp: 4.0.0
       eslint-scope: 8.4.0
@@ -14672,7 +14651,7 @@ snapshots:
 
   execa@7.2.0:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       get-stream: 6.0.1
       human-signals: 4.3.1
       is-stream: 3.0.0
@@ -14684,7 +14663,7 @@ snapshots:
 
   execa@8.0.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       get-stream: 8.0.1
       human-signals: 5.0.0
       is-stream: 3.0.0
@@ -14842,7 +14821,7 @@ snapshots:
 
   foreground-child@3.3.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       signal-exit: 4.1.0
 
   form-data-encoder@2.1.4: {}
@@ -15758,7 +15737,7 @@ snapshots:
     dependencies:
       '@acemir/cssom': 0.9.33
       '@asamuzakjp/dom-selector': 6.8.1
-      '@bramus/specificity': 2.4.3
+      '@bramus/specificity': 2.4.5
       '@exodus/bytes': 1.16.0
       cssstyle: 6.2.0
       data-urls: 7.0.0
@@ -15989,7 +15968,7 @@ snapshots:
 
   lru-cache@11.2.6: {}
 
-  lru-cache@11.5.3:
+  lru-cache@11.5.4:
     optional: true
 
   lru-cache@5.1.1:
@@ -16098,6 +16077,11 @@ snapshots:
 
   minimatch@10.2.5:
     dependencies:
+      brace-expansion: 5.0.12
+
+  minimatch@11.0.9:
+    dependencies:
+      '@isaacs/nonrecursive-glob-match': 1.1.0
       brace-expansion: 5.0.12
 
   minimatch@3.1.5:
@@ -16469,7 +16453,7 @@ snapshots:
       ansis: 3.17.0
       async-retry: 1.3.3
       change-case: 4.1.2
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       debug: 4.4.3(supports-color@7.2.0)
       ejs: 3.1.10
       find-yarn-workspace-root: 2.0.0
@@ -17196,7 +17180,7 @@ snapshots:
     dependencies:
       chokidar: 5.0.0
       immutable: 5.1.8
-      source-map-js: 1.2.3
+      source-map-js: 1.3.0
     optionalDependencies:
       '@parcel/watcher': 2.6.0
     optional: true
@@ -17349,7 +17333,7 @@ snapshots:
 
   source-map-js@1.2.2: {}
 
-  source-map-js@1.2.3:
+  source-map-js@1.3.0:
     optional: true
 
   source-map-support@0.5.19:
@@ -17368,7 +17352,7 @@ snapshots:
 
   spawndamnit@3.0.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       signal-exit: 4.1.0
 
   spdx-correct@3.2.0:
@@ -17672,7 +17656,7 @@ snapshots:
 
   tldts-core@7.4.9: {}
 
-  tldts-core@7.5.4:
+  tldts-core@7.6.4:
     optional: true
 
   tldts@6.1.86:
@@ -17683,9 +17667,9 @@ snapshots:
     dependencies:
       tldts-core: 7.4.9
 
-  tldts@7.5.4:
+  tldts@7.6.3:
     dependencies:
-      tldts-core: 7.5.4
+      tldts-core: 7.6.4
     optional: true
 
   tmp@0.2.7: {}
@@ -17704,7 +17688,7 @@ snapshots:
 
   tough-cookie@6.1.0:
     dependencies:
-      tldts: 7.5.4
+      tldts: 7.6.3
     optional: true
 
   tr46@5.1.1:

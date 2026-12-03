@@ -30,7 +30,7 @@ describe('prepareBulkAdminContext', () => {
 
     expect(loadStoredStoreSession).toHaveBeenCalledWith(store)
     expect(recordStoreFqdnMetadata).toHaveBeenCalledWith(store, true)
-    expect(setLastSeenUserId).toHaveBeenCalledWith('42')
+    expect(setLastSeenUserId).toHaveBeenCalledWith('42', 'store_admin_user')
     expect(result).toEqual({token: 'token', storeFqdn: store})
   })
 

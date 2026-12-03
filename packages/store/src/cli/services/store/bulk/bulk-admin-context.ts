@@ -1,6 +1,7 @@
 import {loadStoredStoreSession} from '../auth/session-lifecycle.js'
 import {recordStoreFqdnMetadata} from '../attribution.js'
 import {ensureNoServiceAccountToken, setLastSeenUserId} from '@shopify/cli-kit/node/session'
+import {storedSessionUserIdKind} from '@shopify/cli-kit/node/store-auth-session'
 import type {AdminSession} from '@shopify/cli-kit/node/session'
 
 /**
@@ -15,7 +16,7 @@ export async function prepareBulkAdminContext(store: string): Promise<AdminSessi
   ensureNoServiceAccountToken()
   const session = await loadStoredStoreSession(store)
   await recordStoreFqdnMetadata(session.store, true)
-  setLastSeenUserId(session.userId)
+  setLastSeenUserId(session.userId, storedSessionUserIdKind(session))
 
   return {
     token: session.accessToken,
