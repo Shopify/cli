@@ -134,7 +134,7 @@ export const cliFixture = envFixture.extend<{cli: CLIProcess}>({
         cliLog.log(env, `spawn: node ${executables.cli}`)
         cliLog.log(env, args.join(' '))
 
-        const ptyProcess = nodePty.spawn(process.execPath, [executables.cli, ...args], {
+        const ptyProcess = nodePty.spawn('node', [executables.cli, ...args], {
           name: 'xterm-color',
           cols: 120,
           rows: 30,

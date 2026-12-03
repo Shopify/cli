@@ -9,7 +9,7 @@ import {stripAnsi} from '../helpers/strip-ansi.js'
 import type {CLIProcess} from './cli.js'
 
 /** Admin API version for harness-side GraphQL requests. */
-export const ADMIN_API_VERSION = '2026-04'
+const ADMIN_API_VERSION = '2026-04'
 
 interface AdminApiUninstallCtx {
   cli: Pick<CLIProcess, 'exec'>

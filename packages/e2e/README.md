@@ -12,7 +12,7 @@ App tests reuse existing stores. They never create or delete a store. Each test 
 
 Create dedicated development stores once in the E2E organization and give the E2E account access. Use the `no-delete-e2e-` name prefix: the store cleanup script refuses to delete these stores, including in `--force` mode.
 
-The store domains are defined in `E2E_STORES` in `setup/constants.ts`. Each of the eight dev cases selects a named store directly; none is spare. Adding a test requires an explicit assignment, with no worker or shard allocation.
+The store domains are defined in `E2E_STORES` in `setup/constants.ts`. Each of the seven dev cases selects a named store directly; store 8 is spare. Adding a test requires an explicit assignment, with no worker or shard allocation.
 
 Copy `.env.example` to `.env` and supply the account, organization, and load-test header. Set `E2E_STORE_FQDN` to override the fixed assignments for local development. The test account must have access to the selected store.
 

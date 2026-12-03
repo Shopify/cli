@@ -226,13 +226,11 @@ export async function functionBuild(ctx: CLIContext): Promise<ExecResult> {
 export async function functionRun(
   ctx: CLIContext & {
     inputPath: string
-    /** The Function export to run, for Functions with more than one target. */
-    exportName?: string
   },
 ): Promise<ExecResult> {
-  const args = ['app', 'function', 'run', '--input', ctx.inputPath, '--path', ctx.appDir]
-  if (ctx.exportName) args.push('--export', ctx.exportName)
-  return ctx.cli.exec(args, {timeout: CLI_TIMEOUT.short})
+  return ctx.cli.exec(['app', 'function', 'run', '--input', ctx.inputPath, '--path', ctx.appDir], {
+    timeout: CLI_TIMEOUT.short,
+  })
 }
 
 export async function versionsList(
