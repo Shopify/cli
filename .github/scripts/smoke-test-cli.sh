@@ -35,6 +35,12 @@ fail() {
   exit 1
 }
 
+# A command's JSON output schema names its own result type beside the shared error and event types.
+check_schema() {
+  node -e 'const schema = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (!schema.definitions?.Result) process.exit(1)' "$1" ||
+    fail "$1 isn't the command's JSON output schema"
+}
+
 start_case "shopify version is $EXPECTED_VERSION"
 VERSION_OUTPUT=$(shopify version)
 echo "$VERSION_OUTPUT"
@@ -50,11 +56,20 @@ start_case "shopify commands"
 COMMANDS_OUTPUT=$(shopify commands)
 echo "Listed $(wc -l <<< "$COMMANDS_OUTPUT" | tr -d ' ') lines of commands"
 
-# Each topic's help loads the plugin that provides it.
 for TOPIC in app theme hydrogen; do
   start_case "shopify $TOPIC --help"
   shopify "$TOPIC" --help
 done
+
+# Help comes from the oclif manifest, so it doesn't load a command's code. --json-schema does, from
+# the plugin that provides the command, and needs no Shopify account or project.
+start_case "shopify hydrogen check --json-schema"
+shopify hydrogen check --json-schema > hydrogen-check-schema.json
+check_schema hydrogen-check-schema.json
+
+start_case "shopify app info --json-schema"
+shopify app info --json-schema > app-info-schema.json
+check_schema app-info-schema.json
 
 # A pinned Skeleton release, so a newer one can't fail an older line's theme check. A URL with a
 # tag takes the Git-only path: the default Skeleton URL looks up its release through the GitHub
