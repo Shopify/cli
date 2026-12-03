@@ -1,9 +1,9 @@
 name: Release E2E
 
-# Runs the remote E2E tests on Linux, Windows and macOS against every pull request into a stable
-# line, so a release is tested on each system before it ships. The PR workflow runs the same tests
-# on Linux only. The tests use real Shopify accounts and stores, through the same secrets as that
-# workflow's E2E tests.
+# Runs the E2E tests on Linux, Windows and macOS against every pull request into a stable line, so a
+# release is tested on each system before it ships. The PR workflow runs them on Linux only. The
+# remote tests use real Shopify accounts and stores, through the same secrets as that workflow's
+# E2E tests.
 #
 # `edited` covers a pull request retargeted to a stable line. It runs on every edit: skipping the
 # gate on the others would record a skipped "Release E2E", which counts as passing and replaces the
