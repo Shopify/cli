@@ -200,7 +200,7 @@ async function exchangeAppAutomationTokenForAccessToken(
 
     const accessToken = newToken[appId]!.accessToken
     const userId = nonRandomUUID(token)
-    setLastSeenUserIdAfterAuth(userId)
+    setLastSeenUserIdAfterAuth(userId, 'credential')
     setLastSeenAuthMethod(automationTokenAuthMethod())
     return {accessToken, userId}
   } catch (error) {

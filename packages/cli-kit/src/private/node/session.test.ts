@@ -2,6 +2,7 @@ import {
   ensureAuthenticated,
   getLastSeenAuthMethod,
   getLastSeenUserIdAfterAuth,
+  getLastSeenUserIdWithKindAfterAuth,
   OAuthApplications,
   OAuthSession,
   setCommandSessionId,
@@ -160,7 +161,7 @@ beforeEach(() => {
     }
     return operation(store)
   })
-  setLastSeenUserIdAfterAuth(undefined as any)
+  setLastSeenUserIdAfterAuth(undefined as any, undefined)
   setLastSeenAuthMethod('none')
   setCommandSessionId(undefined)
 
@@ -236,6 +237,7 @@ describe('ensureAuthenticated when previous session is invalid', () => {
     await expect(getLastSeenUserIdAfterAuth()).resolves.toBe('1234-5678')
     await expect(getLastSeenAuthMethod()).resolves.toEqual('device_auth')
     expect(fetchSessions).toHaveBeenCalledOnce()
+    await expect(getLastSeenUserIdWithKindAfterAuth()).resolves.toEqual({id: '1234-5678', kind: 'account'})
   })
 
   test('throws an error if there is no session and prompting is disabled', async () => {
@@ -373,6 +375,23 @@ describe('when existing session is valid', () => {
     await expect(getLastSeenUserIdAfterAuth()).resolves.toBe('1234-5678')
     await expect(getLastSeenAuthMethod()).resolves.toEqual('device_auth')
     expect(fetchSessions).toHaveBeenCalledOnce()
+  })
+
+  test('reports the token pseudonym as a credential when an automation token variable is set', async () => {
+    // Given
+    vi.mocked(validateSession).mockResolvedValueOnce('ok')
+    vi.mocked(fetchSessions).mockResolvedValue(validSessions)
+    vi.mocked(getAppAutomationToken).mockReturnValue('custom_cli_token')
+
+    // When
+    await ensureAuthenticated(defaultApplications)
+
+    // Then
+    await expect(getLastSeenUserIdWithKindAfterAuth()).resolves.toEqual({
+      id: nonRandomUUID('custom_cli_token'),
+      kind: 'credential',
+    })
+    await expect(getLastSeenUserIdAfterAuth()).resolves.toBe(nonRandomUUID('custom_cli_token'))
   })
 
   test('uses the command selected session without changing the current session ID', async () => {
@@ -637,7 +656,7 @@ The CLI is currently unable to prompt for reauthentication.`,
 describe('getLastSeenUserIdAfterAuth', () => {
   test('returns cached userId if available', async () => {
     // Given
-    setLastSeenUserIdAfterAuth('cached-in-memory-user-id')
+    setLastSeenUserIdAfterAuth('cached-in-memory-user-id', 'account')
 
     // When
     const userId = await getLastSeenUserIdAfterAuth()
@@ -695,10 +714,82 @@ describe('getLastSeenUserIdAfterAuth', () => {
   })
 })
 
+describe('getLastSeenUserIdWithKindAfterAuth', () => {
+  test('returns the ID recorded after authentication with the kind recorded with it', async () => {
+    // Given
+    setLastSeenUserIdAfterAuth('42', 'store_admin_user')
+
+    // When
+    const user = await getLastSeenUserIdWithKindAfterAuth()
+
+    // Then
+    expect(user).toEqual({id: '42', kind: 'store_admin_user'})
+  })
+
+  test('returns no kind for an ID recorded with no kind', async () => {
+    // Given
+    setLastSeenUserIdAfterAuth('42', undefined)
+
+    // When
+    const user = await getLastSeenUserIdWithKindAfterAuth()
+
+    // Then
+    expect(user).toEqual({id: '42', kind: undefined})
+  })
+
+  test('returns the theme token pseudonym as a credential over a recorded store user ID', async () => {
+    // Given
+    setLastSeenUserIdAfterAuth('42', 'store_admin_user')
+    vi.mocked(themeToken).mockReturnValue('theme-token-123')
+
+    // When
+    const user = await getLastSeenUserIdWithKindAfterAuth()
+
+    // Then
+    expect(user).toEqual({id: nonRandomUUID('theme-token-123'), kind: 'credential'})
+  })
+
+  test('returns the automation token pseudonym as a credential over a recorded account ID', async () => {
+    // Given
+    setLastSeenUserIdAfterAuth('cached-in-memory-user-id', 'account')
+    vi.mocked(getAppAutomationToken).mockReturnValue('partners-token-456')
+
+    // When
+    const user = await getLastSeenUserIdWithKindAfterAuth()
+
+    // Then
+    expect(user).toEqual({id: nonRandomUUID('partners-token-456'), kind: 'credential'})
+  })
+
+  test('returns the persisted session ID as an account when no ID was recorded', async () => {
+    // Given
+    setLastSeenUserIdAfterAuth(undefined as any, undefined)
+    vi.mocked(getCurrentSessionId).mockReturnValue('stored-user-id')
+
+    // When
+    const user = await getLastSeenUserIdWithKindAfterAuth()
+
+    // Then
+    expect(user).toEqual({id: 'stored-user-id', kind: 'account'})
+  })
+
+  test('returns "unknown" with no kind when no ID applies', async () => {
+    // Given
+    setLastSeenUserIdAfterAuth(undefined as any, undefined)
+    vi.mocked(getCurrentSessionId).mockReturnValue(undefined)
+
+    // When
+    const user = await getLastSeenUserIdWithKindAfterAuth()
+
+    // Then
+    expect(user).toEqual({id: 'unknown', kind: undefined})
+  })
+})
+
 describe('setLastSeenUserIdAfterAuth', () => {
   beforeEach(() => {
     // Reset the userId before each test
-    setLastSeenUserIdAfterAuth(undefined as any)
+    setLastSeenUserIdAfterAuth(undefined as any, undefined)
   })
 
   test('sets the userId correctly', async () => {
@@ -706,7 +797,7 @@ describe('setLastSeenUserIdAfterAuth', () => {
     const testUserId = 'test-user-id-123'
 
     // When
-    setLastSeenUserIdAfterAuth(testUserId)
+    setLastSeenUserIdAfterAuth(testUserId, 'account')
 
     // Then
     const retrievedUserId = await getLastSeenUserIdAfterAuth()
@@ -719,11 +810,11 @@ describe('setLastSeenUserIdAfterAuth', () => {
     const secondUserId = 'second-user-id'
 
     // When
-    setLastSeenUserIdAfterAuth(firstUserId)
+    setLastSeenUserIdAfterAuth(firstUserId, 'account')
     let retrievedUserId = await getLastSeenUserIdAfterAuth()
     expect(retrievedUserId).toBe(firstUserId)
 
-    setLastSeenUserIdAfterAuth(secondUserId)
+    setLastSeenUserIdAfterAuth(secondUserId, 'account')
     retrievedUserId = await getLastSeenUserIdAfterAuth()
 
     // Then
@@ -735,7 +826,7 @@ describe('setLastSeenUserIdAfterAuth', () => {
     const emptyUserId = ''
 
     // When
-    setLastSeenUserIdAfterAuth(emptyUserId)
+    setLastSeenUserIdAfterAuth(emptyUserId, 'account')
 
     // Then
     const retrievedUserId = await getLastSeenUserIdAfterAuth()
@@ -745,7 +836,7 @@ describe('setLastSeenUserIdAfterAuth', () => {
 
   test('handles undefined userId', async () => {
     // Given & When
-    setLastSeenUserIdAfterAuth(undefined as any)
+    setLastSeenUserIdAfterAuth(undefined as any, undefined)
 
     // Then
     const retrievedUserId = await getLastSeenUserIdAfterAuth()
@@ -756,7 +847,7 @@ describe('setLastSeenUserIdAfterAuth', () => {
   test('persists userId across multiple getLastSeenUserIdAfterAuth calls', async () => {
     // Given
     const testUserId = 'persistent-user-id'
-    setLastSeenUserIdAfterAuth(testUserId)
+    setLastSeenUserIdAfterAuth(testUserId, 'account')
 
     // When - Call getLastSeenUserIdAfterAuth multiple times
     const firstCall = await getLastSeenUserIdAfterAuth()

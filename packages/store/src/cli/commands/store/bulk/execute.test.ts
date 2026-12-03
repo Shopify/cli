@@ -38,6 +38,10 @@ describe('store bulk execute command', () => {
     )
   })
 
+  test('withholds its error messages, which can quote the operation or its variables, from command analytics', () => {
+    expect(StoreBulkExecute.withholdsErrorMessageFromAnalytics).toBe(true)
+  })
+
   test('forwards watch, output-file, and allow-mutations flags', async () => {
     await StoreBulkExecute.run([
       '--store',

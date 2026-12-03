@@ -182,7 +182,8 @@ async function buildPayload({
   errorMessage,
   exitMode,
 }: ReportAnalyticsEventOptions): Promise<AnalyticsPayload | undefined> {
-  const {commandStartOptions, environmentFlags, ...sensitiveMetadata} = metadata.getAllSensitiveMetadata()
+  const {commandStartOptions, environmentFlags, graphqlExecute, ...sensitiveMetadata} =
+    metadata.getAllSensitiveMetadata()
   if (commandStartOptions === undefined) {
     outputDebug('Unable to log analytics event - no information on executed command')
     return

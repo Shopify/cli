@@ -52,9 +52,15 @@ export type AccountInfo = UserAccountInfo | ServiceAccountInfo | UnknownAccountI
  * Records the user ID that should be attached to command analytics for this process.
  *
  * @param userId - User identifier to report on the command analytics event.
+ * @param kind - What the user ID identifies: a Shopify account UUID (`account`), the numeric ID of a user of a store's
+ * admin (`store_admin_user`), the shop ID that a preview store created without an account reports
+ * (`preview_store_shop`), or a pseudonym derived from a token or a password (`credential`). Omit it when it is not known.
  */
-export function setLastSeenUserId(userId: string): void {
-  setLastSeenUserIdAfterAuth(userId)
+export function setLastSeenUserId(
+  userId: string,
+  kind?: 'account' | 'store_admin_user' | 'preview_store_shop' | 'credential',
+): void {
+  setLastSeenUserIdAfterAuth(userId, kind)
 }
 
 /**
@@ -235,7 +241,7 @@ export async function ensureAuthenticatedStorefront(
     const session = {token: password, storeFqdn: ''}
     const authMethod = isThemeAccessSession(session) ? 'theme_access_token' : 'custom_app_token'
     setLastSeenAuthMethod(authMethod)
-    setLastSeenUserIdAfterAuth(nonRandomUUID(password))
+    setLastSeenUserIdAfterAuth(nonRandomUUID(password), 'credential')
     return password
   }
 
@@ -305,7 +311,7 @@ ${outputToken.json(scopes)}
     const session = {token: password, storeFqdn: store}
     const themeAccess = isThemeAccessSession(session)
     setLastSeenAuthMethod(themeAccess ? 'theme_access_token' : 'custom_app_token')
-    setLastSeenUserIdAfterAuth(nonRandomUUID(password))
+    setLastSeenUserIdAfterAuth(nonRandomUUID(password), 'credential')
     if (themeAccess) session.storeFqdn = await resolvePermanentStoreFqdn(store)
     return session
   }

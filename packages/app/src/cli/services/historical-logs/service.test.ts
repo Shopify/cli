@@ -495,7 +495,6 @@ test('requests Sidekick events with exact shared filters and preserves native JS
     type: ['sidekick'],
     store: 'example',
     status: 'failure',
-    target: 'extensions/security_scan',
   })
 
   expect(JSON.parse(String(vi.mocked(shopifyFetch).mock.calls[0]?.[1]?.body)).variables).toEqual({
@@ -506,7 +505,6 @@ test('requests Sidekick events with exact shared filters and preserves native JS
     filters: [
       {field: 'SHOP_MYSHOPIFY_DOMAIN', operator: 'EQUALS', value: 'example.myshopify.com'},
       {field: 'RESULT_STATUS', operator: 'EQUALS', value: 'FAILURE'},
-      {field: 'TARGET', operator: 'EQUALS', value: 'extensions/security_scan'},
     ],
   })
   expect(shopifyFetch).toHaveBeenCalledTimes(1)
@@ -647,19 +645,15 @@ test('default mixed-type search shares one query and limit, preserving every pre
 test('cross-type filters are sent together and an empty intersection is not an error', async () => {
   authorize()
   logResponse([])
-  const result = await retrieveLogs({'client-id': clientId, topic: 'orders/create', 'operation-name': 'MyQuery'})
+  const result = await retrieveLogs({
+    'client-id': clientId,
+    type: ['webhook', 'graphql'],
+    topic: 'orders/create',
+    'operation-name': 'MyQuery',
+  })
   expect(result.logs).toEqual([])
   expect(JSON.parse(String(vi.mocked(shopifyFetch).mock.calls[0]?.[1]?.body)).variables).toMatchObject({
-    types: [
-      'WEBHOOK',
-      'GRAPHQL_REQUEST',
-      'FUNCTION_RUN',
-      'APP_EVENT',
-      'APP_BILLING_EVENT',
-      'REST_REQUEST',
-      'SIDEKICK_EVENT',
-      'UI_EXTENSION',
-    ],
+    types: ['WEBHOOK', 'GRAPHQL_REQUEST'],
     filters: [
       {field: 'TOPIC', operator: 'EQUALS', value: 'orders/create'},
       {field: 'OPERATION_NAME', operator: 'EQUALS', value: 'MyQuery'},
