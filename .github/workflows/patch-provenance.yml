@@ -1,9 +1,9 @@
 name: Patch provenance
 
 # Passes only for the two kinds of pull request that bring a stable line nothing main doesn't have:
-# - a backport of a fix that main has and the line doesn't: its tree is the main commit that added
-#   its changesets, applied whole to the line's head, and it carries only patch changesets for the
-#   fixed version group;
+# - a backport of a fix that main has and the line doesn't: its tree is the landing on main that
+#   added its changesets, applied whole to the line's head, and it carries only patch changesets for
+#   the fixed version group, which main still has as patches unless a release consumed them;
 # - the line's Version Packages pull request: one commit on top of the line's head that only versions
 #   the packages, one patch up within the line's X.Y, and consumes only patch changesets.
 # Any other pull request into a stable line fails this check, and a maintainer reviews and merges it.
@@ -91,6 +91,16 @@ jobs:
               git('fetch', '--quiet', '--no-tags', `--depth=${depth}`, 'origin', ref)
               if (base === undefined || gitSucceeds('merge-base', base, ref)) return
             }
+          }
+          // Fetches main until its first-parent chain reaches `cut`, and returns main's head. A merge base
+          // alone isn't enough: a branch based before the cut and merged later reaches it sooner.
+          function fetchMainSince(cut) {
+            const main = 'refs/remotes/origin/main'
+            for (const depth of [50, 200, 1000, 5000]) {
+              git('fetch', '--quiet', '--no-tags', `--depth=${depth}`, 'origin', `+refs/heads/main:${main}`)
+              if (git('rev-list', '--first-parent', main).split('\n').includes(cut)) return git('rev-parse', main)
+            }
+            fail(`${BASE_REF}'s cut ${cut} isn't in the last 5000 commits of main's first-parent history, so this check can't tell which commits reached main after it.`)
           }
           const changesetPath = (path) => /^\.changeset\/[^/]+\.md$/.test(path) && path !== '.changeset/README.md'
           // [{status, path, oldMode, newMode}] for base..head, without rename detection, and with paths
@@ -239,6 +249,7 @@ jobs:
                 fail(`${path} changed, and a version bump doesn't change it.`)
               }
             }
+            checkReportedVersions(newVersion, after)
             for (const name of Object.keys(after)) checkPins(name, before, after)
             checkLockfileLinks(after)
             const kept = pending.filter((path) => !deleted.has(path))
@@ -425,6 +436,22 @@ jobs:
             fail(`${path}'s new section isn't what ${BASE_REF}'s changelog formatter writes for the consumed changesets and dependency updates: line ${index + 3} is ${describe(addedLines[index])}, where it writes ${describe(expectedLines[index])}.`)
           }
 
+          // The versions the release reports at run time, whether or not the bump changed their files:
+          // cli-kit's CLI_KIT_VERSION and each package's oclif manifest. A file the bump leaves behind
+          // would publish the release reporting the previous version.
+          function checkReportedVersions(newVersion, after) {
+            if (fileAt(HEAD_SHA, VERSION_FILE) !== `export const CLI_KIT_VERSION = '${newVersion}'\n`) {
+              fail(`${VERSION_FILE} must be exactly "export const CLI_KIT_VERSION = '${newVersion}'", the version the bump releases.`)
+            }
+            for (const {directory, version} of Object.values(after)) {
+              const path = `packages/${directory}/oclif.manifest.json`
+              const text = fileAt(HEAD_SHA, path)
+              if (text === undefined) continue
+              const manifestVersion = JSON.parse(text).version
+              if (manifestVersion !== version) fail(`${path} has version ${manifestVersion}, and the bump releases its package at ${version}.`)
+            }
+          }
+
           // An oclif manifest only changes its version.
           function checkOclifManifest(path, version) {
             checkChangedLines(path, /^\s*"version": "\d+\.\d+\.\d+",?$/)
@@ -456,12 +483,13 @@ jobs:
           }
 
           // A backport: it builds on the line's head, carries only patch changesets for the fixed group,
-          // and its tree is exactly the main commit that added its changesets, applied to the line's head.
-          // All of that commit, because part of it could ship a fix without its code, or one of several
-          // changes batched in one commit without the changeset that makes it a minor. That commit must
-          // have reached main after the line was cut from it: an older one could carry files the line has
-          // since fixed. None of it can be on the line already, so a fix is never released twice, and it
-          // must change more than changesets, since a changeset alone doesn't say which change it describes.
+          // and its tree is exactly the landing on main that added its changesets, applied to the line's
+          // head. All of that landing, because part of it could ship a fix without its code, or one of
+          // several changes batched in one commit without the changeset that makes it a minor. That
+          // landing must have reached main after the line was cut from it: an older one could carry files
+          // the line has since fixed. None of it can be on the line already, so a fix is never released
+          // twice, and it must change more than changesets, since a changeset alone doesn't say which
+          // change it describes.
           function checkBackport() {
             for (const depth of [50, 200, 1000, 5000]) {
               if (gitSucceeds('merge-base', '--is-ancestor', lineHead, HEAD_SHA)) break
@@ -487,25 +515,26 @@ jobs:
                 if (bump !== 'patch' || !fixed.has(name)) fail(`${path} bumps ${name} ${bump}; a backport carries only patch changesets for the fixed group.`)
               }
             }
-            // The first commit on main that added each changeset. One backport brings one change, so they
+            const cut = api(`repos/${repository}/compare/main...${encodeURIComponent(BASE_REF)}`).merge_base_commit?.sha
+            if (!cut) fail(`Couldn't find where ${BASE_REF} was cut from main.`)
+            const mainHead = fetchMainSince(cut)
+            // The commit on main's first-parent chain since the cut that added each changeset: a landing,
+            // compared with main before it. A merged pull request's own commits never count, because one
+            // of them can carry a changeset its merge changed. One backport brings one change, so they
             // must all be the same commit.
+            const additions = new Map()
             const origins = new Set()
             for (const {path} of changesets) {
-              const commits = commitsChanging('main', path).reverse()
-              const origin = commits.find((commit) => {
-                git('fetch', '--quiet', '--no-tags', '--depth=2', 'origin', commit)
-                return fileAt(commit, path) !== undefined && fileAt(`${commit}^1`, path) === undefined
-              })
-              if (!origin) fail(`main has never added ${path}, so this isn't a backport of a change main already has.`)
+              const added = git('log', '--first-parent', '--reverse', '--format=%H', `${cut}..${mainHead}`, '--', path)
+                .split('\n')
+                .filter((commit) => commit !== '' && fileAt(commit, path) !== undefined && fileAt(`${commit}^1`, path) === undefined)
+              const [origin] = added
+              if (!origin) fail(`main hasn't added ${path} since ${BASE_REF} was cut from it at ${cut}, so this isn't a backport of a fix main has and the line lacks.`)
+              additions.set(path, added)
               origins.add(origin)
             }
             if (origins.size !== 1) fail(`Its changesets came to main in different commits: ${[...origins].join(', ')}. Backport them one at a time.`)
             const [origin] = origins
-            if (git('rev-list', '--parents', '-n', '1', origin).split(' ').length !== 2) fail(`main's ${origin} isn't a single-parent commit.`)
-            const cut = api(`repos/${repository}/compare/main...${encodeURIComponent(BASE_REF)}`).merge_base_commit?.sha
-            if (!cut || api(`repos/${repository}/compare/${cut}...${origin}`).status !== 'ahead') {
-              fail(`main's ${origin} isn't newer than ${BASE_REF}'s cut from main ${cut}, so it can't be a fix the line lacks.`)
-            }
             // A changeset the line has had since its cut came with an earlier backport of the fix, and a
             // release may have consumed it since: a second backport would release the fix again.
             for (const {path} of changesets) {
@@ -542,7 +571,41 @@ jobs:
             if (changes.every(({path}) => changesetPath(path))) {
               fail("It changes only changesets, so it can't be checked against the change they describe. A maintainer backports the fix together with its changeset.")
             }
+            // main must still have the fix as a patch. A changeset main has since removed, as a revert
+            // does, or raised above a patch would ship a change main no longer has, or a feature as a
+            // fix. Only the bumps count, so an edited summary doesn't hold a backport.
+            for (const {path} of changesets) {
+              const text = fileAt(mainHead, path)
+              if (text === undefined) {
+                checkConsumedByRelease(path, origin, mainHead)
+                continue
+              }
+              const bumps = changesetBumps(text)
+              if (!bumps || bumps.length === 0 || bumps.some(([name]) => name === undefined)) fail(`main's ${path} has front matter this check can't read.`)
+              for (const [name, bump] of bumps) {
+                if (bump !== 'patch' || !fixed.has(name)) fail(`main's copy of ${path} now bumps ${name} ${bump}; a backport carries only patch changesets for the fixed group.`)
+              }
+            }
+            // A changeset main added more than once since the cut was reverted and relanded, and history
+            // can't tell which landing the backport should be.
+            for (const [path, added] of additions) {
+              if (added.length > 1) fail(`main added ${path} more than once since ${BASE_REF}'s cut, in ${added.join(', ')}: it reverted and relanded it, so this check can't tell which landing the backport should be.`)
+            }
             pass(`#${PR_NUMBER} backports main's ${origin}: its ${changesets.length} changeset(s) are patch changesets for the fixed group, and its tree is that commit applied to ${BASE_REF}'s head ${lineHead}.`)
+          }
+
+          // A changeset main no longer has is still a fix main has when a release consumed it: the landing
+          // that deleted it also moves cli-kit's version, as a release's catch-up to main does. Any other
+          // deletion, a revert's or a drop of changesets without a release, fails, and a maintainer
+          // backports such a fix to an older line.
+          function checkConsumedByRelease(path, origin, mainHead) {
+            const deletion = git('log', '--first-parent', '--reverse', '--format=%H', `${origin}..${mainHead}`, '--', path)
+              .split('\n')
+              .find((commit) => commit !== '' && fileAt(commit, path) === undefined)
+            const cliKitVersion = (commit) => JSON.parse(fileAt(commit, 'packages/cli-kit/package.json') ?? '{}').version
+            if (!deletion || cliKitVersion(deletion) === cliKitVersion(`${deletion}^1`)) {
+              fail(`main removed ${path} in ${deletion} without a release, so this isn't a fix main still has.`)
+            }
           }
           SCRIPT
           node check.mjs
