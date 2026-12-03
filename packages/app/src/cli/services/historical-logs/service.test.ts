@@ -9,6 +9,7 @@ import {getAppAutomationToken} from '@shopify/cli-kit/node/environment'
 import {inTemporaryDirectory, writeFile} from '@shopify/cli-kit/node/fs'
 import {joinPath} from '@shopify/cli-kit/node/path'
 import {handler} from '@shopify/cli-kit/node/error'
+import {unstyled} from '@shopify/cli-kit/node/output'
 import {withCapturedStandardStreams} from '@shopify/cli-kit/node/testing/output'
 import {afterEach, beforeEach, expect, test, vi} from 'vitest'
 
@@ -46,6 +47,7 @@ const record = {
   shopId: 'gid://shopify/Shop/123',
   futureField: {nested: [null, false, 'unchanged']},
 }
+const throttleStatus = {maximumAvailable: 20, currentlyAvailable: 12.5, restoreRate: 1 / 60}
 
 beforeEach(() => {
   vi.useFakeTimers({toFake: ['Date'], now: new Date('2026-10-06T14:00:00Z')})
@@ -132,12 +134,17 @@ test.each(['client_id = ""', 'name = "unlinked-app"', 'client_id = ['])(
 
 test('submits one bounded search and preserves the native record JSON exactly', async () => {
   authorize()
-  logResponse()
+  respond({
+    data: {app: {logs: {records: [{json: record}]}}},
+    extensions: {cost: {requestedQueryCost: 1, actualQueryCost: 1, throttleStatus: {...throttleStatus, future: 1}}},
+  })
   const result = await retrieveLogs({...scope, status: 'failure', topic: 'orders/create'})
   expect(result.logs).toEqual([record])
+  expect(result.throttleStatus).toEqual(throttleStatus)
   await withCapturedStandardStreams(async ({stdout}) => {
     renderHistoricalLogs(result, true, 20)
     expect(JSON.parse(stdout()).logs).toEqual([record])
+    expect(JSON.parse(stdout()).throttleStatus).toEqual(throttleStatus)
     expect(JSON.parse(stdout())).not.toHaveProperty('query')
     expect(JSON.parse(stdout())).not.toHaveProperty('pageInfo')
     expect(stdout()).not.toContain('test-identity-token')
@@ -684,13 +691,15 @@ test.each([
   const failure = await retrieveLogs(scope).catch((error: unknown) => error)
   expect(failure).toMatchObject({code: 'rate-limited', details: {errors, extensions}})
   expect(failure).not.toHaveProperty('details.data')
+  expect(failure).not.toHaveProperty('details.retryAfterSeconds')
+  expect(failure).not.toHaveProperty('details.throttleStatus')
   vi.stubEnv('SHOPIFY_FLAG_JSON', '1')
   await withCapturedStandardStreams(async ({stdout, stderr}) => {
     await handler(failure)
     expect(JSON.parse(stdout())).toEqual({
       error: {
         type: 'abort',
-        message: 'Timed out',
+        message: 'App Logs throttled this query. Try again shortly.',
         code: 'rate-limited',
         details: {errors, extensions},
       },
@@ -766,17 +775,66 @@ test.each([
   expect(shopifyFetch).toHaveBeenCalledTimes(1)
 })
 
-test('preserves the supplied retry header for HTTP-200 GraphQL throttling', async () => {
-  const errors = [{message: 'Throttled', extensions: {code: 'THROTTLED'}}]
-  authorize()
-  respond({errors}, 200, {'retry-after': '60'})
+test.each([
+  {
+    source: 'the retry header before the errors',
+    headers: {'retry-after': '60'},
+    input: {},
+    seconds: 60,
+    message: 'App Logs throttled this query. Try again in about 60 seconds.',
+  },
+  {
+    source: 'the longest wait in the errors',
+    headers: {},
+    input: {sort: 'timestamp'},
+    seconds: 42,
+    message:
+      'App Logs throttled this query. Try again in about 42 seconds. Omit --sort to spend 1 credit instead of 2.',
+  },
+  {
+    source: 'the app lookup, which --sort does not change',
+    headers: {},
+    input: {sort: 'timestamp'},
+    lookupOnly: true,
+    seconds: 7,
+    message: 'The App Management API throttled the app lookup. Try again in about 7 seconds.',
+  },
+])(
+  'reports the wait of an HTTP-200 GraphQL throttle from $source',
+  async ({headers, input, lookupOnly, seconds, message}) => {
+    const lookupError = {
+      message: 'App lookup throttled',
+      path: ['app'],
+      extensions: {code: 'THROTTLED', retryAfterSeconds: 7},
+    }
+    const searchError = {
+      message: 'Search throttled',
+      path: ['app', 'logs'],
+      extensions: {code: 'THROTTLED', retryAfterSeconds: 42},
+    }
+    // Two aliased searches can each be throttled; a throttled lookup leaves no search to run.
+    const errors = lookupOnly
+      ? [lookupError]
+      : [{...searchError, extensions: {code: 'THROTTLED', retryAfterSeconds: 7}}, searchError]
+    const extensions = {cost: {requestedQueryCost: 2, actualQueryCost: 0, throttleStatus}}
+    authorize()
+    respond({data: {app: lookupOnly ? null : {logs: null}}, errors, extensions}, 200, headers)
 
-  await expect(retrieveLogs(scope)).rejects.toMatchObject({
-    code: 'rate-limited',
-    details: {errors, retryAfterSeconds: 60},
-  })
-  expect(shopifyFetch).toHaveBeenCalledTimes(1)
-})
+    const failure = await retrieveLogs({...scope, ...input}).catch((error: unknown) => error)
+
+    expect(failure).toMatchObject({
+      code: 'rate-limited',
+      message,
+      details: {errors, extensions, throttleStatus, retryAfterSeconds: seconds},
+    })
+    await withCapturedStandardStreams(async ({stdout, stderr}) => {
+      await handler(failure)
+      expect(stdout()).toBe('')
+      expect(unstyled(stderr()).replace(/[\s│]+/g, ' ')).toContain(message)
+    })
+    expect(shopifyFetch).toHaveBeenCalledTimes(1)
+  },
+)
 
 test.each([
   [401, 'authentication-required'],
@@ -789,6 +847,14 @@ test.each([
   respond({}, status, {'retry-after': '60'})
   await expect(retrieveLogs(scope)).rejects.toMatchObject({code, details: {retryAfterSeconds: 60}})
   expect(shopifyFetch).toHaveBeenCalledTimes(1)
+})
+
+test('an HTTP 429 keeps its status and gives no --sort advice', async () => {
+  authorize()
+  respond({}, 429, {'retry-after': '5'})
+  await expect(retrieveLogs({...scope, sort: 'timestamp'})).rejects.toMatchObject({
+    message: 'App Logs request failed (HTTP 429). Try again in about 5 seconds.',
+  })
 })
 
 test.each([

@@ -1,4 +1,5 @@
 import {logError} from './catalog.js'
+import {throttleStatus} from './types.js'
 import {LogApp} from '../../api/graphql/app-management/generated/log-app.js'
 import {TypedDocumentNode} from '@graphql-typed-document-node/core'
 import {numericIdFromGid} from '@shopify/cli-kit/common/gid'
@@ -20,6 +21,7 @@ const responseSchema = zod.object({
   errors: zod.array(graphqlError.passthrough()).optional(),
   extensions: zod.record(zod.unknown()).optional(),
 })
+const costExtensions = zod.object({cost: zod.object({throttleStatus})})
 
 const queryErrorCodes = new Map([
   ['THROTTLED', 'rate-limited'],
@@ -78,6 +80,7 @@ export async function logsRequest<TResult, TVariables extends Record<string, unk
   connection: LogsConnection,
   query: TypedDocumentNode<TResult, TVariables>,
   variables: NoInfer<TVariables>,
+  {throttledHint}: {throttledHint?: string} = {},
 ) {
   const response = await shopifyFetch(
     `${connection.origin}/app_logs/unstable/organizations/${connection.organizationId}/graphql`,
@@ -100,6 +103,8 @@ export async function logsRequest<TResult, TVariables extends Record<string, unk
   })
   const result = responseSchema.safeParse(body)
   const errors = result.success ? result.data.errors : undefined
+  const cost = costExtensions.safeParse(result.success ? result.data.extensions : undefined)
+  const currentThrottleStatus = cost.success ? cost.data.cost.throttleStatus : undefined
   if (!response.ok || errors?.length) {
     const graphqlCode = errors?.[0]?.extensions?.code
     const queryCode =
@@ -114,24 +119,36 @@ export async function logsRequest<TResult, TVariables extends Record<string, unk
             string
           >
         )[response.status] ?? 'logs-api-unavailable')
+    const retryAfter = response.headers.get('retry-after')
+    const retryAfterSeconds =
+      retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : longestRequestedWait(errors ?? [])
     const message = errors?.length
       ? errors.map(({message}) => message).join('\n')
       : 'Check API availability, access, and authentication.'
-    const error = logError(
-      code,
-      response.ok ? message : `App Logs request failed (HTTP ${response.status}). ${message}`,
-      requestId,
-    )
-    const retryAfter = response.headers.get('retry-after')
+    let displayedMessage = response.ok ? message : `App Logs request failed (HTTP ${response.status}). ${message}`
+    if (code === 'rate-limited') {
+      // The app lookup (path ["app"]) has its own App Management API rate limit, and an HTTP 429 comes from before the
+      // logs budget: --sort changes neither.
+      const appLookup = errors?.length ? errors.every(({path}) => path?.length === 1 && path[0] === 'app') : false
+      if (!response.ok) {
+        displayedMessage = throttledMessage(`App Logs request failed (HTTP ${response.status}).`, retryAfterSeconds)
+      } else if (appLookup) {
+        displayedMessage = throttledMessage('The App Management API throttled the app lookup.', retryAfterSeconds)
+      } else {
+        displayedMessage = throttledMessage('App Logs throttled this query.', retryAfterSeconds, throttledHint)
+      }
+    }
+    const error = logError(code, displayedMessage, requestId)
     const details = {
       ...(requestId ? {requestId} : {}),
       ...(result.success && errors?.length
         ? {
             errors,
             ...(result.data.extensions === undefined ? {} : {extensions: result.data.extensions}),
+            ...(currentThrottleStatus ? {throttleStatus: currentThrottleStatus} : {}),
           }
         : {}),
-      ...(retryAfter && /^\d+$/.test(retryAfter) ? {retryAfterSeconds: Number(retryAfter)} : {}),
+      ...(retryAfterSeconds === undefined ? {} : {retryAfterSeconds}),
     }
     if (Object.keys(details).length) error.details = details
     throw error
@@ -139,7 +156,21 @@ export async function logsRequest<TResult, TVariables extends Record<string, unk
   if (!result.success || (result.data.data === undefined && result.data.errors === undefined)) {
     throw logError('invalid-response', 'App Logs returned an invalid GraphQL response.', requestId)
   }
-  return {...result.data, requestId}
+  return {...result.data, requestId, throttleStatus: currentThrottleStatus}
+}
+
+function longestRequestedWait(errors: {extensions?: Record<string, unknown>}[]): number | undefined {
+  const waits = errors
+    .map(({extensions}) => extensions?.retryAfterSeconds)
+    .filter((wait): wait is number => typeof wait === 'number' && Number.isInteger(wait) && wait > 0)
+  return waits.length ? Math.max(...waits) : undefined
+}
+
+function throttledMessage(summary: string, retryAfterSeconds: number | undefined, hint?: string): string {
+  const wait = retryAfterSeconds
+    ? `Try again in about ${retryAfterSeconds} ${retryAfterSeconds === 1 ? 'second' : 'seconds'}.`
+    : 'Try again shortly.'
+  return [summary, wait, hint].filter(Boolean).join(' ')
 }
 
 function throwIfRequestFailed(error: unknown, requestId?: string | null): void {

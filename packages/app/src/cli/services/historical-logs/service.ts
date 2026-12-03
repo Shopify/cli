@@ -19,14 +19,19 @@ export async function retrieveLogs(options: LogScopeOptions & LogInput): Promise
   const clientId = await resolveLogApp(options)
   const connection = await connectLogs(clientId, options['no-input'] ?? false)
   const window = resolveLogWindow(prepared.window)
-  const {data, requestId} = await logsRequest(connection, HistoricalLogs, {
-    clientId,
-    types: prepared.types.map(({backend}) => backend),
-    timestamp: {gte: window.since, lt: window.until},
-    limit: prepared.limit,
-    filters: prepared.filters,
-    ...(prepared.ordering === 'none' ? {} : {sortKey: 'TIMESTAMP', reverse: prepared.ordering === 'timestamp-desc'}),
-  })
+  const {data, requestId, throttleStatus} = await logsRequest(
+    connection,
+    HistoricalLogs,
+    {
+      clientId,
+      types: prepared.types.map(({backend}) => backend),
+      timestamp: {gte: window.since, lt: window.until},
+      limit: prepared.limit,
+      filters: prepared.filters,
+      ...(prepared.ordering === 'none' ? {} : {sortKey: 'TIMESTAMP', reverse: prepared.ordering === 'timestamp-desc'}),
+    },
+    prepared.ordering === 'none' ? {} : {throttledHint: 'Omit --sort to spend 1 credit instead of 2.'},
+  )
   const response = historicalLogsSchema.safeParse(data)
   if (!response.success || !response.data.app?.logs)
     throw logError('invalid-response', 'App Logs returned no valid log result.', requestId)
@@ -61,6 +66,7 @@ export async function retrieveLogs(options: LogScopeOptions & LogInput): Promise
             }`,
           ]
         : [],
+    throttleStatus,
   })
 }
 

@@ -5739,7 +5739,7 @@ QUERY FLAGS
       [env: SHOPIFY_FLAG_SINCE]
 
   --sort=<option>
-      Select the oldest/newest matches using server-side sorting. Omit for faster, less-throttled retrieval.
+      Select the oldest/newest matches using server-side sorting. Costs 2 credits per search instead of 1.
       [env: SHOPIFY_FLAG_SORT]
       <options: timestamp>
 
@@ -5758,13 +5758,17 @@ DESCRIPTION
   Returns a list of historical app logs and exits. Defaults to all supported log types. Use --type to select a type;
   repeat it to select multiple.
 
-  Fast retrieval is the default: leave out --sort. Prefer this mode with a narrow time window and selective filters to
-  consume less throttle capacity. The CLI orders the returned records oldest first, but when the limit is reached they
-  aren't necessarily the oldest or newest matches.
+  Fast retrieval is the default: leave out --sort. The CLI orders the returned records oldest first, but when the limit
+  is reached they aren't necessarily the oldest or newest matches.
 
   Use server-side sorting only when selecting the oldest or newest matching records matters: --sort timestamp selects
   oldest first; add --order desc for newest first. This sorts before the result limit and is subject to API query
   limits.
+
+  Each search spends credits from your throttle budget for the organization, which all your apps and CLI sessions there
+  share. A search without --sort costs 1 credit; a search with --sort costs 2. The time window and --limit don't change
+  the cost, and a throttled search costs nothing. With --json, a throttled search fails with the error code
+  rate-limited, and error.details.retryAfterSeconds gives the seconds to wait when the API returns it.
 
   When fewer than --limit records are returned, all matching records available at query time were returned. Sorting
   isn't needed to establish completeness.
@@ -5820,6 +5824,30 @@ DESCRIPTION
           "type": "string"
         },
         "description": "Empty when fewer than the requested limit are returned."
+      },
+      "throttleStatus": {
+        "type": "object",
+        "properties": {
+          "maximumAvailable": {
+            "type": "number",
+            "description": "Credits in the throttle budget when it is full."
+          },
+          "currentlyAvailable": {
+            "type": "number",
+            "description": "Credits available when the API answered."
+          },
+          "restoreRate": {
+            "type": "number",
+            "description": "Credits restored per second."
+          }
+        },
+        "required": [
+          "maximumAvailable",
+          "currentlyAvailable",
+          "restoreRate"
+        ],
+        "additionalProperties": false,
+        "description": "The throttle budget that your apps in the organization share. Included when the API returns it, so scripts can pace their searches."
       }
     },
     "required": [
