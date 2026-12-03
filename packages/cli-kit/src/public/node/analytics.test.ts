@@ -251,7 +251,7 @@ describe('event tracking', () => {
       const commandContent = {command: 'dev', topic: 'app', alias: 'alias'}
       await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
       setLastSeenAuthMethod('partners_token')
-      setLastSeenUserIdAfterAuth('cached-user-id')
+      setLastSeenUserIdAfterAuth('cached-user-id', 'account')
 
       // Log some timings from the command, confirm that submitted timings are always rounded down
       await addPublicMetadata(() => ({
@@ -346,7 +346,7 @@ describe('event tracking', () => {
       // Given
       const commandContent = {command: 'dev', topic: 'app'}
       await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
-      setLastSeenUserIdAfterAuth('cached-user-id')
+      setLastSeenUserIdAfterAuth('cached-user-id', 'account')
 
       // When
       const config = {

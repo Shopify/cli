@@ -194,6 +194,13 @@ const coreData = createRuntimeMetadataContainer<
       startTopic?: string
       startArgs: string[]
       requiresSyncAnalytics?: boolean
+      withholdsErrorMessageFromAnalytics?: boolean
+    }
+    graphqlExecute: {
+      operation_type?: 'query' | 'mutation' | 'unknown'
+      query_source?: 'inline' | 'file'
+      allow_mutations_flag_used?: boolean
+      variables_used?: boolean
     }
   } & {environmentFlags: string} & PickByPrefix<MonorailEventSensitive, 'store_'>
 >({cmd_all_timing_network_ms: 0, cmd_all_timing_prompts_ms: 0})

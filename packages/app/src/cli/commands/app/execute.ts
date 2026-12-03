@@ -7,6 +7,10 @@ import {prepareExecuteContext} from '../../utilities/execute-command-helpers.js'
 import {globalFlags, jsonFlag} from '@shopify/cli-kit/node/cli'
 
 export default class Execute extends AppLinkedCommand {
+  public static get withholdsErrorMessageFromAnalytics(): boolean {
+    return true
+  }
+
   static summary = 'Execute GraphQL queries and mutations.'
 
   static descriptionWithMarkdown = `Executes an Admin API GraphQL query or mutation on the specified store. Mutations are only allowed on dev stores.

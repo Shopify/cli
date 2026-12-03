@@ -59,7 +59,13 @@ describe('store command analytics session helpers', () => {
   test('sets last seen user id through the public session helper', () => {
     setLastSeenUserId('store-user-id')
 
-    expect(setLastSeenUserIdAfterAuth).toHaveBeenCalledWith('store-user-id')
+    expect(setLastSeenUserIdAfterAuth).toHaveBeenCalledWith('store-user-id', undefined)
+  })
+
+  test('passes what the user ID identifies through the public session helper', () => {
+    setLastSeenUserId('42', 'store_admin_user')
+
+    expect(setLastSeenUserIdAfterAuth).toHaveBeenCalledWith('42', 'store_admin_user')
   })
 })
 
@@ -162,7 +168,7 @@ describe('ensureAuthenticatedStorefront', () => {
     // Then
     expect(got).toEqual('theme_access_password')
     expect(setLastSeenAuthMethod).toBeCalledWith('custom_app_token')
-    expect(setLastSeenUserIdAfterAuth).toBeCalledWith(nonRandomUUID('theme_access_password'))
+    expect(setLastSeenUserIdAfterAuth).toBeCalledWith(nonRandomUUID('theme_access_password'), 'credential')
   })
 
   test('returns the password if provided, and auth method is theme_access_token', async () => {
@@ -172,7 +178,7 @@ describe('ensureAuthenticatedStorefront', () => {
     // Then
     expect(got).toEqual('shptka_theme_access_password')
     expect(setLastSeenAuthMethod).toBeCalledWith('theme_access_token')
-    expect(setLastSeenUserIdAfterAuth).toBeCalledWith(nonRandomUUID('shptka_theme_access_password'))
+    expect(setLastSeenUserIdAfterAuth).toBeCalledWith(nonRandomUUID('shptka_theme_access_password'), 'credential')
   })
 
   test('throws error if there is no storefront token', async () => {
@@ -306,7 +312,7 @@ describe('ensureAuthenticatedTheme', () => {
     // Then
     expect(got).toEqual({token: 'password', storeFqdn: 'mystore.myshopify.com'})
     expect(setLastSeenAuthMethod).toBeCalledWith('custom_app_token')
-    expect(setLastSeenUserIdAfterAuth).toBeCalledWith(nonRandomUUID('password'))
+    expect(setLastSeenUserIdAfterAuth).toBeCalledWith(nonRandomUUID('password'), 'credential')
     expect(resolvePermanentStoreFqdn).not.toHaveBeenCalled()
   })
 
@@ -320,7 +326,7 @@ describe('ensureAuthenticatedTheme', () => {
     // Then
     expect(got).toEqual({token: 'shptka_password', storeFqdn: 'mystore.myshopify.com'})
     expect(setLastSeenAuthMethod).toBeCalledWith('theme_access_token')
-    expect(setLastSeenUserIdAfterAuth).toBeCalledWith(nonRandomUUID('shptka_password'))
+    expect(setLastSeenUserIdAfterAuth).toBeCalledWith(nonRandomUUID('shptka_password'), 'credential')
   })
 
   test("uses the store's permanent domain with a theme_access_token", async () => {
