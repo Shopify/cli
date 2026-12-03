@@ -1,5 +1,13 @@
 # @shopify/theme
 
+## 5.2.0
+
+### Patch Changes
+
+- Update Theme Check to 4.1.0 and the Shopify Liquid language server to 3.1.0
+- Updated dependencies
+  - @shopify/cli-kit@5.2.0
+
 ## 5.1.0
 
 ### Patch Changes

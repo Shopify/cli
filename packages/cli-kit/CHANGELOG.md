@@ -1,5 +1,12 @@
 # @shopify/cli-kit
 
+## 5.2.0
+
+### Patch Changes
+
+- Tell users to log in again with a secure sign-in method when their organization requires it, instead of showing a raw 401 error.
+- `shopify auth logout` now revokes your CLI tokens at Shopify before removing them from this machine.
+
 ## 5.1.0
 
 ### Patch Changes
