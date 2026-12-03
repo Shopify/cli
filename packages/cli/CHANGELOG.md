@@ -1,5 +1,16 @@
 # @shopify/cli
 
+## 5.2.0
+
+### Minor Changes
+
+- Commands that authenticate as the app, such as `app execute`, the bulk operation commands and `app dev`, read the app's client secret from `SHOPIFY_CLI_APP_CLIENT_SECRET` when it's set. Older CLI versions ignore this variable, so upgrade before you set it.
+- Add `shopify app logs` to list historical app logs by type, filter, and time window.
+
+### Patch Changes
+
+- `shopify auth logout` now revokes your CLI tokens at Shopify before removing them from this machine.
+
 ## 5.1.0
 
 ### Minor Changes
