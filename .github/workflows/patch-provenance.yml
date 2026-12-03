@@ -576,14 +576,11 @@ jobs:
             // fix. Only the bumps count, so an edited summary doesn't hold a backport.
             for (const {path} of changesets) {
               const text = fileAt(mainHead, path)
-              if (text === undefined) {
-                checkConsumedByRelease(path, origin, mainHead)
-                continue
-              }
-              const bumps = changesetBumps(text)
-              if (!bumps || bumps.length === 0 || bumps.some(([name]) => name === undefined)) fail(`main's ${path} has front matter this check can't read.`)
-              for (const [name, bump] of bumps) {
-                if (bump !== 'patch' || !fixed.has(name)) fail(`main's copy of ${path} now bumps ${name} ${bump}; a backport carries only patch changesets for the fixed group.`)
+              if (text !== undefined) {
+                checkPatchOnly(text, `main's copy of ${path}`, fixed)
+              } else {
+                const release = releaseConsuming(path, origin, mainHead)
+                checkPatchOnly(fileAt(`${release}^1`, path), `main's last copy of ${path}, before the release in ${release} consumed it,`, fixed)
               }
             }
             // A changeset main added more than once since the cut was reverted and relanded, and history
@@ -591,20 +588,48 @@ jobs:
             for (const [path, added] of additions) {
               if (added.length > 1) fail(`main added ${path} more than once since ${BASE_REF}'s cut, in ${added.join(', ')}: it reverted and relanded it, so this check can't tell which landing the backport should be.`)
             }
+            checkMainStillHas(origin, mainHead)
             pass(`#${PR_NUMBER} backports main's ${origin}: its ${changesets.length} changeset(s) are patch changesets for the fixed group, and its tree is that commit applied to ${BASE_REF}'s head ${lineHead}.`)
           }
 
-          // A changeset main no longer has is still a fix main has when a release consumed it: the landing
-          // that deleted it also moves cli-kit's version, as a release's catch-up to main does. Any other
-          // deletion, a revert's or a drop of changesets without a release, fails, and a maintainer
-          // backports such a fix to an older line.
-          function checkConsumedByRelease(path, origin, mainHead) {
+          // A changeset's bumps, read from main, must still be patches for the fixed group.
+          function checkPatchOnly(text, copy, fixed) {
+            const bumps = changesetBumps(text ?? '')
+            if (!bumps || bumps.length === 0 || bumps.some(([name]) => name === undefined)) fail(`${copy} has front matter this check can't read.`)
+            for (const [name, bump] of bumps) {
+              if (bump !== 'patch' || !fixed.has(name)) fail(`${copy} bumps ${name} ${bump}; a backport carries only patch changesets for the fixed group.`)
+            }
+          }
+
+          // The landing that removed a changeset main no longer has. The fix is still one main has only
+          // when a release consumed it: that landing also moves cli-kit's version, as a release's catch-up
+          // to main does. Any other deletion, a revert's or a drop of changesets without a release, fails,
+          // and a maintainer backports such a fix to an older line.
+          function releaseConsuming(path, origin, mainHead) {
             const deletion = git('log', '--first-parent', '--reverse', '--format=%H', `${origin}..${mainHead}`, '--', path)
               .split('\n')
               .find((commit) => commit !== '' && fileAt(commit, path) === undefined)
             const cliKitVersion = (commit) => JSON.parse(fileAt(commit, 'packages/cli-kit/package.json') ?? '{}').version
             if (!deletion || cliKitVersion(deletion) === cliKitVersion(`${deletion}^1`)) {
               fail(`main removed ${path} in ${deletion} without a release, so this isn't a fix main still has.`)
+            }
+            return deletion
+          }
+
+          // main's head still has the origin's change: applying the origin to it changes nothing outside
+          // its changesets, and every file the origin added is still there, whatever main has since done
+          // to it. A revert, or a later change to the same lines, leaves it unclear whether the line
+          // should take the fix, so a maintainer decides.
+          function checkMainStillHas(origin, mainHead) {
+            const merged = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', `--merge-base=${origin}^1`, mainHead, origin], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024})
+            if (merged.status !== 0 && merged.status !== 1) fail(`Couldn't apply main's ${origin} to main's head ${mainHead}: ${merged.stderr.trim()}`)
+            const [mergedTree, ...conflicted] = merged.stdout.trim().split('\n')
+            const notOnMain = changedFiles(`${origin}^1`, origin)
+              .filter(({path}) => !changesetPath(path))
+              .filter(({status, path}) => (status === 'A' ? entryAt(mainHead, path) === '' : conflicted.includes(path) || entryAt(mergedTree, path) !== entryAt(mainHead, path)))
+              .map(({path}) => path)
+            if (notOnMain.length > 0) {
+              fail(`main's head ${mainHead} doesn't have all of main's ${origin}: ${notOnMain.join(', ')} were reverted or changed in the same lines since, so a maintainer decides whether ${BASE_REF} takes this fix.`)
             }
           }
           SCRIPT
