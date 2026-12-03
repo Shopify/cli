@@ -82,6 +82,8 @@ export type Scalars = {
   ShopID: { input: any; output: any; }
   /** The ID for a ShopTransferRequest. */
   ShopTransferRequestID: { input: any; output: any; }
+  /** The Shopify global ID of a Core app, such as `gid://shopify/App/123`. */
+  ShopifyAppID: { input: any; output: any; }
   /** The ID for a ShopifyShop. */
   ShopifyShopID: { input: any; output: any; }
   /** The ID for a StoreAdditionRequest. */
