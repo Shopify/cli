@@ -1,5 +1,15 @@
 # @shopify/app
 
+## 5.2.1
+
+### Patch Changes
+
+- Updated dependencies
+  - @shopify/organizations@5.2.1
+  - @shopify/cli-kit@5.2.1
+  - @shopify/theme@5.2.1
+  - @shopify/plugin-cloudflare@5.2.1
+
 ## 5.2.0
 
 ### Minor Changes
