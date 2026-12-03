@@ -135,6 +135,13 @@ jobs:
       - name: Rebuild node-pty
         run: pnpm rebuild node-pty
 
+      # node-pty's published macOS prebuilds ship spawn-helper without the execute bit, so every
+      # pseudo-terminal would fail to start with "posix_spawnp failed".
+      - name: Make node-pty's spawn helper executable
+        if: runner.os == 'macOS'
+        working-directory: packages/e2e
+        run: chmod +x "$(node -p "require('path').dirname(require.resolve('node-pty/package.json'))")"/prebuilds/darwin-*/spawn-helper
+
       # One retry, so a passing retry shows as flaky in the report instead of failing the release.
       - name: Run E2E tests
         id: e2e
