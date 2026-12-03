@@ -101,6 +101,10 @@ jobs:
       E2E_LOADTEST_HEADER: ${{ secrets.E2E_LOADTEST_HEADER }}
       E2E_SHARD: ${{ matrix.leg }}/6
       E2E_PACKAGE_MANAGER: ${{ matrix.package-manager }}
+      # A failed login fails every test in the job, so a release run retries it longer than the PR
+      # workflow does.
+      E2E_AUTH_ATTEMPTS: '4'
+      E2E_AUTH_RETRY_DELAY_MS: '30000'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -143,10 +147,17 @@ jobs:
         run: chmod +x "$(node -p "require('path').dirname(require.resolve('node-pty/package.json'))")"/prebuilds/darwin-*/spawn-helper
 
       # The local project needs no account. It checks the harness and the CLI's basics, such as
-      # starting a pseudo-terminal, on each system. One retry, so a passing retry shows as flaky in
-      # the report instead of failing the release.
-      - name: Run E2E tests
+      # starting a pseudo-terminal, on each system. It runs whole, once per system, so the remote
+      # shards stay even. One retry for both, so a passing retry shows as flaky in the report
+      # instead of failing the release.
+      - name: Run local E2E tests
+        if: matrix.shard == '1/2'
+        working-directory: packages/e2e
+        run: pnpm exec playwright test --project local --retries 1
+
+      - name: Run remote E2E tests
         id: e2e
+        if: ${{ !cancelled() }}
         shell: bash
         working-directory: packages/e2e
         env:
@@ -154,7 +165,7 @@ jobs:
           SKIP: ${{ matrix.skip }}
         run: |
           set -euo pipefail
-          ARGS=(--project local --project remote --shard "$SHARD" --retries 1)
+          ARGS=(--project remote --shard "$SHARD" --retries 1)
           if [ -n "$SKIP" ]; then ARGS+=(--grep-invert "$SKIP"); fi
           pnpm exec playwright test "${ARGS[@]}"
 

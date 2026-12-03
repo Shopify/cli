@@ -2,6 +2,7 @@ import {
   AuthSetupError,
   isExpectedAuthDestination,
   readAuthConfig,
+  readAuthRetryOptions,
   requireExpectedAuthDestination,
   requireSuccessfulNavigation,
   retryAuthOperation,
@@ -47,11 +48,12 @@ test.describe('auth diagnostics', () => {
     expect(attempts).toBe(2)
   })
 
-  test('marks only device login and page-load failures as retryable', () => {
+  test('marks only device login, page-load and login form failures as retryable', () => {
     expect(new AuthSetupError('device-code-generation', 'timeout').retryable).toBe(true)
     expect(new AuthSetupError('browser-login', 'page-load').retryable).toBe(true)
+    expect(new AuthSetupError('browser-login', 'login-form').retryable).toBe(true)
     expect(new AuthSetupError('session-prewarm', 'admin-page-load').retryable).toBe(true)
-    expect(new AuthSetupError('browser-login', 'login-form').retryable).toBe(false)
+    expect(new AuthSetupError('browser-login', 'webauthn-setup').retryable).toBe(false)
   })
 
   test('does not retry deterministic authentication failures', async () => {
@@ -61,12 +63,51 @@ test.describe('auth diagnostics', () => {
       retryAuthOperation(
         async () => {
           attempts++
-          throw new AuthSetupError('browser-login', 'login-form')
+          throw new AuthSetupError('browser-login', 'webauthn-setup')
         },
         {delayMs: 0},
       ),
-    ).rejects.toThrow('stage=browser-login reason=login-form')
+    ).rejects.toThrow('stage=browser-login reason=webauthn-setup')
     expect(attempts).toBe(1)
+  })
+
+  test('reads the attempts and delay from the environment, with defaults', () => {
+    expect(readAuthRetryOptions({})).toEqual({maxAttempts: 2, delayMs: 1_000})
+    expect(readAuthRetryOptions({E2E_AUTH_ATTEMPTS: '4', E2E_AUTH_RETRY_DELAY_MS: '30000'})).toEqual({
+      maxAttempts: 4,
+      delayMs: 30_000,
+    })
+    expect(() => readAuthRetryOptions({E2E_AUTH_ATTEMPTS: '0'})).toThrow('E2E_AUTH_ATTEMPTS')
+    expect(() => readAuthRetryOptions({E2E_AUTH_RETRY_DELAY_MS: 'soon'})).toThrow('E2E_AUTH_RETRY_DELAY_MS')
+  })
+
+  test('retries a stage as many times as configured', async () => {
+    let attempts = 0
+
+    await expect(
+      retryAuthOperation(
+        async () => {
+          attempts++
+          throw new AuthSetupError('browser-login', 'login-form')
+        },
+        {maxAttempts: 4, delayMs: 0},
+      ),
+    ).rejects.toThrow('stage=browser-login reason=login-form')
+    expect(attempts).toBe(4)
+  })
+
+  test('reports only the HTTP status of a failed page load', async () => {
+    const failure = await requireSuccessfulNavigation(
+      async () => ({ok: () => false, status: () => 429, text: () => 'token=secret'}),
+      'browser-login',
+      'page-load',
+    ).catch((error: unknown) => error)
+
+    expect(failure).toBeInstanceOf(AuthSetupError)
+    expect((failure as AuthSetupError).status).toBe(429)
+    expect((failure as AuthSetupError).message).toBe(
+      '[e2e][auth] failed stage=browser-login reason=page-load status=429',
+    )
   })
 
   test('retries one HTTP prewarm failure without restarting authentication', async () => {

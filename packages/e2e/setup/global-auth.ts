@@ -12,6 +12,7 @@ import {
   AuthSetupError,
   isExpectedAuthDestination,
   readAuthConfig,
+  readAuthRetryOptions,
   requireExpectedAuthDestination,
   requireSuccessfulNavigation,
   runAuthStages,
@@ -45,6 +46,7 @@ interface AuthenticatedBrowserSession {
 export async function prepareGlobalAuth() {
   const {authDir, storageStatePath, xdgEnv} = authStatePaths()
   const authConfig = readAuthConfig()
+  const retryOptions = readAuthRetryOptions()
   globalLog('auth', 'starting')
 
   const processEnv: NodeJS.ProcessEnv = {
@@ -76,17 +78,22 @@ export async function prepareGlobalAuth() {
       dispose: async ({browser}) => browser.close(),
       onRetry: (failure, nextAttempt) => {
         process.stdout.write(
-          `[e2e][auth] retry stage=${failure.stage} reason=${failure.reason} next_attempt=${nextAttempt}\n`,
+          `[e2e][auth] retry stage=${failure.stage} reason=${failure.reason}${statusSuffix(failure)} next_attempt=${nextAttempt}\n`,
         )
       },
+      ...retryOptions,
     })
   } catch (error) {
     const failure = error instanceof AuthSetupError ? error : new AuthSetupError('browser-login', 'unexpected-error')
-    process.stderr.write(`[e2e][auth] failed stage=${failure.stage} reason=${failure.reason}\n`)
+    process.stderr.write(`[e2e][auth] failed stage=${failure.stage} reason=${failure.reason}${statusSuffix(failure)}\n`)
     throw failure
   }
 
   globalLog('auth', 'complete')
+}
+
+function statusSuffix(failure: AuthSetupError): string {
+  return failure.status === undefined ? '' : ` status=${failure.status}`
 }
 
 function resetAuthDirectories(authDir: string, xdgEnv: Record<string, string>): void {
