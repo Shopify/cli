@@ -46,6 +46,76 @@ describe('hookStart', () => {
     expect(result).toEqual({url: 'https://example.trycloudflare.com', status: 'connected'})
   })
 
+  test('starts cloudflared with post-quantum key agreement enforced', async () => {
+    // Given
+    vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+      const writable = options?.stdout as Writable
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Connection registered`))
+    })
+
+    // When
+    await hookStart(port)
+
+    // Then
+    expect(exec).toHaveBeenLastCalledWith(
+      expect.any(String),
+      ['tunnel', '--url', `http://localhost:${port}`, '--no-autoupdate', '--post-quantum'],
+      expect.anything(),
+    )
+  })
+
+  test.each(['0', 'false'])(
+    'does not enforce post-quantum key agreement when SHOPIFY_CLI_CLOUDFLARED_ENFORCE_POST_QUANTUM is %s',
+    async (value) => {
+      // Given
+      vi.stubEnv('SHOPIFY_CLI_CLOUDFLARED_ENFORCE_POST_QUANTUM', value)
+      vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+        const writable = options?.stdout as Writable
+        writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+        writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Connection registered`))
+      })
+
+      try {
+        // When
+        await hookStart(port)
+
+        // Then
+        expect(exec).toHaveBeenLastCalledWith(
+          expect.any(String),
+          ['tunnel', '--url', `http://localhost:${port}`, '--no-autoupdate'],
+          expect.anything(),
+        )
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    },
+  )
+
+  test('keeps enforcing post-quantum key agreement when SHOPIFY_CLI_CLOUDFLARED_ENFORCE_POST_QUANTUM is not a falsy value', async () => {
+    // Given
+    vi.stubEnv('SHOPIFY_CLI_CLOUDFLARED_ENFORCE_POST_QUANTUM', 'disabled')
+    vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+      const writable = options?.stdout as Writable
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Connection registered`))
+    })
+
+    try {
+      // When
+      await hookStart(port)
+
+      // Then
+      expect(exec).toHaveBeenLastCalledWith(
+        expect.any(String),
+        ['tunnel', '--url', `http://localhost:${port}`, '--no-autoupdate', '--post-quantum'],
+        expect.anything(),
+      )
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   test('throws if a connection is stablished but we didnt find a URL', async () => {
     // Given
     vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
