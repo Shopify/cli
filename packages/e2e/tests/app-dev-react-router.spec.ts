@@ -30,13 +30,15 @@ test.describe('App dev with a React Router app', () => {
     let appDir: string | undefined
 
     try {
-      // The TypeScript template's web commands use npx and npm, whichever package manager the app uses.
+      // The TypeScript template's web commands use npx and npm whatever installed the app, so pnpm
+      // installs it: with npm, creating the app could take over 5 minutes on Windows and macOS.
       const initResult = await createApp({
         cli,
         parentDir,
         name: appName,
         template: 'reactRouter',
         flavor: 'typescript',
+        packageManager: 'pnpm',
         orgId: env.orgId,
       })
       expect(initResult.exitCode, `createApp failed:\nstdout: ${initResult.stdout}\nstderr: ${initResult.stderr}`).toBe(
