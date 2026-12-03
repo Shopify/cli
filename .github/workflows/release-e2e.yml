@@ -142,7 +142,9 @@ jobs:
         working-directory: packages/e2e
         run: chmod +x "$(node -p "require('path').dirname(require.resolve('node-pty/package.json'))")"/prebuilds/darwin-*/spawn-helper
 
-      # One retry, so a passing retry shows as flaky in the report instead of failing the release.
+      # The local project needs no account. It checks the harness and the CLI's basics, such as
+      # starting a pseudo-terminal, on each system. One retry, so a passing retry shows as flaky in
+      # the report instead of failing the release.
       - name: Run E2E tests
         id: e2e
         shell: bash
@@ -152,7 +154,7 @@ jobs:
           SKIP: ${{ matrix.skip }}
         run: |
           set -euo pipefail
-          ARGS=(--project remote --shard "$SHARD" --retries 1)
+          ARGS=(--project local --project remote --shard "$SHARD" --retries 1)
           if [ -n "$SKIP" ]; then ARGS+=(--grep-invert "$SKIP"); fi
           pnpm exec playwright test "${ARGS[@]}"
 

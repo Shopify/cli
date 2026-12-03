@@ -30,7 +30,7 @@ test.describe('App dev with a React Router app', () => {
     let appDir: string | undefined
 
     try {
-      // The TypeScript template runs its web commands with npx and npm, which app dev starts.
+      // The TypeScript template's web commands use npx and npm, whichever package manager the app uses.
       const initResult = await createApp({
         cli,
         parentDir,
@@ -50,8 +50,11 @@ test.describe('App dev with a React Router app', () => {
       })
 
       try {
-        // `prisma generate` is the template's predev command.
-        await dev.waitForOutput('Generated Prisma Client', CLI_TIMEOUT.long)
+        // The web dev command, `npx prisma migrate deploy && npm exec react-router dev`, gets as far as
+        // the dev server only if app dev can start npx and npm.
+        await dev.waitForOutput('Running pre-dev command', CLI_TIMEOUT.long)
+        await dev.waitForOutput('All migrations have been successfully applied', CLI_TIMEOUT.long)
+        await dev.waitForOutput('Local:   http://localhost:', CLI_TIMEOUT.long)
         await dev.waitForOutput('Ready, watching for changes in your app', CLI_TIMEOUT.long)
 
         const executeResult = await cli.exec([
@@ -114,7 +117,8 @@ test.describe('App dev with a React Router app', () => {
           storeFqdn,
           workerIndex: env.workerIndex,
         })
-        fs.rmSync(parentDir, {recursive: true, force: true})
+        // Windows can hold files for a moment after dev's web processes exit.
+        fs.rmSync(parentDir, {recursive: true, force: true, maxRetries: 10, retryDelay: 500})
       }
     }
   })

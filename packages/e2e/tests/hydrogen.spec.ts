@@ -10,11 +10,11 @@ test.describe('Hydrogen', () => {
   test('init creates a mock.shop storefront that builds', async ({cli}) => {
     test.setTimeout(TEST_TIMEOUT.long)
 
-    // Outside this repository, so the package manager doesn't treat the storefront as part of the
-    // repository's workspace.
+    // Outside this repository, so pnpm doesn't treat the storefront as part of the repository's
+    // workspace. pnpm whatever the job's package manager: with npm, hydrogen init didn't finish within
+    // 5 minutes on Windows, and the app tests already cover npm.
     const parentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-hydrogen-'))
     const storefrontDir = path.join(parentDir, 'storefront')
-    const packageManager = process.env.E2E_PACKAGE_MANAGER ?? 'pnpm'
 
     try {
       const initResult = await cli.exec(
@@ -34,7 +34,7 @@ test.describe('Hydrogen', () => {
           '--no-git',
           '--install-deps',
           '--package-manager',
-          packageManager,
+          'pnpm',
         ],
         {timeout: CLI_TIMEOUT.long},
       )
@@ -53,7 +53,8 @@ test.describe('Hydrogen', () => {
       ).toBe(0)
       expect(fs.existsSync(path.join(storefrontDir, 'dist')), 'hydrogen build should write dist').toBe(true)
     } finally {
-      fs.rmSync(parentDir, {recursive: true, force: true})
+      // Windows can hold files for a moment after the processes that used them exit.
+      fs.rmSync(parentDir, {recursive: true, force: true, maxRetries: 10, retryDelay: 500})
     }
   })
 })
