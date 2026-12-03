@@ -1,5 +1,7 @@
 # @shopify/cli-kit
 
+## 5.2.1
+
 ## 5.2.0
 
 ### Patch Changes

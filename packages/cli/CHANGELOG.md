@@ -1,5 +1,11 @@
 # @shopify/cli
 
+## 5.2.1
+
+### Patch Changes
+
+- Fix `npx` and `npm` web commands, such as `predev`, failing with MODULE_NOT_FOUND on Windows
+
 ## 5.2.0
 
 ### Minor Changes
