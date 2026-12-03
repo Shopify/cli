@@ -46,7 +46,7 @@ describe('preview store create service', () => {
     })
     expect(recordStoreFqdnMetadata).toHaveBeenCalledOnce()
     expect(recordStoreFqdnMetadata).toHaveBeenCalledWith('x12y45z.myshopify.com', true, '123')
-    expect(setLastSeenUserId).toHaveBeenCalledWith('placeholder-uuid')
+    expect(setLastSeenUserId).toHaveBeenCalledWith('placeholder-uuid', 'account')
     expect(result).toEqual({
       status: 'success',
       message:
@@ -90,7 +90,7 @@ describe('preview store create service', () => {
     )
 
     expect(setStoredStoreAppSession).toHaveBeenCalledWith(expect.objectContaining({userId: '123', scopes: []}))
-    expect(setLastSeenUserId).toHaveBeenCalledWith('123')
+    expect(setLastSeenUserId).toHaveBeenCalledWith('123', 'preview_store_shop')
     expect(JSON.parse(createPreviewStoreJsonOutputSchema.encode(result)).store).toMatchObject({
       type: 'preview',
       authScopes: [],
@@ -144,7 +144,7 @@ describe('preview store create service', () => {
     )
 
     expect(setStoredStoreAppSession).toHaveBeenCalledOnce()
-    expect(setLastSeenUserId).toHaveBeenCalledWith('123')
+    expect(setLastSeenUserId).toHaveBeenCalledWith('123', 'preview_store_shop')
     expect(recordStoreFqdnMetadata).toHaveBeenCalledOnce()
     expect(recordStoreFqdnMetadata).toHaveBeenCalledWith('x12y45z.myshopify.com', true, '123')
     expect(result.status).toBe('success')

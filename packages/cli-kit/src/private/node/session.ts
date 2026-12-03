@@ -115,6 +115,22 @@ export interface OAuthSession {
   userId: string
 }
 
+/**
+ * What a command analytics user ID identifies:
+ *
+ * - `account`: a Shopify account UUID.
+ * - `store_admin_user`: the numeric ID of a user of a store's admin.
+ * - `preview_store_shop`: the shop ID that a preview store created without an account reports.
+ * - `credential`: a pseudonym derived from a token or a password.
+ */
+export type UserIdKind = 'account' | 'store_admin_user' | 'preview_store_shop' | 'credential'
+
+/** A command analytics user ID and what it identifies. `kind` is `undefined` when that is not known. */
+interface AnalyticsUserId {
+  id: string
+  kind: UserIdKind | undefined
+}
+
 type AuthMethod =
   | 'partners_token'
   | 'service_account_token'
@@ -124,35 +140,58 @@ type AuthMethod =
   | 'none'
 
 let userId: undefined | string
+let userIdKind: UserIdKind | undefined
 let authMethod: AuthMethod = 'none'
 let commandSessionId: string | undefined
 
 /**
- * Retrieves a stable user identifier for analytics, or `'unknown'` if none applies.
+ * Retrieves a stable user identifier for analytics, and what it identifies, from one decision, so that the kind always
+ * describes the ID that is returned.
  *
  * Evaluation order:
- * 1. If an app automation token or theme token is used, returns a deterministic UUID
- *    derived from that secret.
- * 2. Otherwise, if `setLastSeenUserIdAfterAuth` was called (e.g. after OAuth), returns that value.
- * 3. Otherwise, if a persisted CLI session id is available, returns it.
- * 4. Otherwise returns `'unknown'`.
+ * 1. If an automation token or theme token variable is set, returns a deterministic UUID derived from that secret, of
+ *    kind `credential`.
+ * 2. Otherwise, if `setLastSeenUserIdAfterAuth` was called (e.g. after OAuth), returns that ID and the kind recorded
+ *    with it.
+ * 3. Otherwise, if a persisted CLI session ID is available, returns it, of kind `account`.
+ * 4. Otherwise returns `'unknown'`, of no kind.
+ *
+ * @returns A Promise that resolves to the user ID and its kind.
+ */
+export async function getLastSeenUserIdWithKindAfterAuth(): Promise<AnalyticsUserId> {
+  const customToken = getAppAutomationToken() ?? themeToken()
+  if (customToken) return {id: nonRandomUUID(customToken), kind: 'credential'}
+
+  if (userId) return {id: userId, kind: userIdKind}
+
+  const currentSessionId = getCurrentSessionId()
+  if (currentSessionId) return {id: currentSessionId, kind: 'account'}
+
+  return {id: 'unknown', kind: undefined}
+}
+
+/**
+ * Retrieves a stable user identifier for analytics, or `'unknown'` if none applies. The ID is the one that
+ * `getLastSeenUserIdWithKindAfterAuth` returns, in the same evaluation order.
  *
  * @returns A Promise that resolves to the user ID as a string.
  */
 export async function getLastSeenUserIdAfterAuth(): Promise<string> {
-  const customToken = getAppAutomationToken() ?? themeToken()
-  if (customToken) return nonRandomUUID(customToken)
-
-  if (userId) return userId
-
-  const currentSessionId = getCurrentSessionId()
-  if (currentSessionId) return currentSessionId
-
-  return 'unknown'
+  return (await getLastSeenUserIdWithKindAfterAuth()).id
 }
 
-export function setLastSeenUserIdAfterAuth(id: string) {
+/**
+ * Records the user ID of the command analytics event and what that ID identifies.
+ *
+ * `getLastSeenUserIdWithKindAfterAuth` returns the kind only together with this ID. A token variable takes precedence
+ * over both, so that the kind never describes an ID that the event does not report.
+ *
+ * @param id - The user ID.
+ * @param kind - What the user ID identifies. `undefined` records that it is not known.
+ */
+export function setLastSeenUserIdAfterAuth(id: string, kind: UserIdKind | undefined) {
   userId = id
+  userIdKind = kind
 }
 
 /**
@@ -291,7 +330,7 @@ ${outputToken.json(applications)}
   }
 
   setLastSeenAuthMethod(envToken ? 'partners_token' : 'device_auth')
-  setLastSeenUserIdAfterAuth(tokens.userId)
+  setLastSeenUserIdAfterAuth(tokens.userId, 'account')
   return tokens
 }
 

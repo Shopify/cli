@@ -377,6 +377,12 @@ describe('command events', () => {
   })
 })
 
+describe('command analytics', () => {
+  test('keeps error messages in command analytics unless a command withholds them', () => {
+    expect(MockCommand.withholdsErrorMessageFromAnalytics).toBe(false)
+  })
+})
+
 describe('command descriptions', () => {
   test('preserves schema patterns that resemble Markdown links', () => {
     class CommandWithPattern extends Command {

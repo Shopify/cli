@@ -14,7 +14,7 @@ describe('loadAdminSessionFromStoreAuth', () => {
     const storedSession = {
       store: 'preview.myshopify.com',
       clientId: 'client-id',
-      userId: 'preview:123',
+      userId: '123',
       accessToken: 'shpat_token',
       scopes: [],
       acquiredAt: '2026-06-08T12:00:00.000Z',
@@ -31,7 +31,7 @@ describe('loadAdminSessionFromStoreAuth', () => {
 
     expect(loadStoredStoreSession).toHaveBeenCalledWith('preview.myshopify.com')
     expect(recordStoreFqdnMetadata).toHaveBeenCalledWith('preview.myshopify.com', true)
-    expect(setLastSeenUserId).toHaveBeenCalledWith('preview:123')
+    expect(setLastSeenUserId).toHaveBeenCalledWith('123', 'preview_store_shop')
     expect(got).toEqual({
       adminSession: {token: 'shpat_token', storeFqdn: 'preview.myshopify.com'},
       session: storedSession,

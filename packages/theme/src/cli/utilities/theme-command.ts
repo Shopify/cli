@@ -11,6 +11,7 @@ import {
   getCurrentStoredStoreAppSession,
   isSessionExpired,
   listCurrentStoredStoreAppSessions,
+  storedSessionUserIdKind,
   type StoredStoreAppSession,
 } from '@shopify/cli-kit/node/store-auth-session'
 import {loadEnvironment} from '@shopify/cli-kit/node/environments'
@@ -650,7 +651,7 @@ export default abstract class ThemeCommand extends Command {
 
     outputDebug(`Using stored store auth session for ${storeFqdn} (scopes: ${storedSession.scopes.join(', ')}).`)
 
-    setLastSeenUserId(storedSession.userId)
+    setLastSeenUserId(storedSession.userId, storedSessionUserIdKind(storedSession))
 
     return {
       token: storedSession.accessToken,

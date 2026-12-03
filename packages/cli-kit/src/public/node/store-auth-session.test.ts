@@ -4,6 +4,7 @@ import {
   getStoreAuthAdminSession,
   setStoredStoreAppSession,
   storeAuthSessionKey,
+  storedSessionUserIdKind,
   type StoredStoreAppSession,
 } from './store-auth-session.js'
 import {STORE_AUTH_APP_CLIENT_ID} from './constants.js'
@@ -80,7 +81,35 @@ describe('store auth session storage', () => {
         token: 'shpat_token',
         storeFqdn: 'preview.myshopify.com',
       })
-      expect(setLastSeenUserId).toHaveBeenCalledWith('preview:123')
+      expect(setLastSeenUserId).toHaveBeenCalledWith('preview:123', 'store_admin_user')
+    })
+  })
+
+  test.each([
+    ['its shop ID', '123', 'preview_store_shop'],
+    ['a placeholder account UUID', '6ba7b810-9dad-11d1-80b4-00c04fd430c8', 'account'],
+  ])('records the user ID of a preview store session that reports %s', async (_, userId, kind) => {
+    await inTemporaryDirectory((cwd) => {
+      const storage = new LocalStorage<Record<string, unknown>>({cwd})
+      storage.set(storeAuthSessionKey('preview.myshopify.com'), {
+        currentUserId: userId,
+        sessionsByUserId: {
+          [userId]: {
+            store: 'preview.myshopify.com',
+            clientId: STORE_AUTH_APP_CLIENT_ID,
+            userId,
+            accessToken: 'shpat_token',
+            scopes: [],
+            acquiredAt: '2026-06-08T11:00:00.000Z',
+            kind: 'preview',
+            preview: {shopId: '123', name: 'Preview Store', createdAt: '2026-06-08T11:00:00.000Z'},
+          },
+        },
+      })
+
+      getStoreAuthAdminSession('preview.myshopify.com', storage as any)
+
+      expect(setLastSeenUserId).toHaveBeenCalledWith(userId, kind)
     })
   })
 
@@ -280,5 +309,29 @@ describe('store auth session storage', () => {
 
     expect(() => clearStoredStoreAppSession('shop.myshopify.com', '42', storage as any)).not.toThrow()
     expect(storage.get(storeAuthSessionKey('shop.myshopify.com'))).toBeUndefined()
+  })
+})
+
+describe('storedSessionUserIdKind', () => {
+  const preview = {shopId: '7', name: 'Preview', createdAt: '2026-01-01T00:00:00.000Z'}
+
+  test('reads the user ID of a standard session as a store admin user', () => {
+    expect(storedSessionUserIdKind(buildSession())).toBe('store_admin_user')
+    expect(storedSessionUserIdKind(buildSession({kind: 'standard'}))).toBe('store_admin_user')
+  })
+
+  test('reads the user ID of a preview store created without an account as its shop ID', () => {
+    expect(storedSessionUserIdKind(buildSession({userId: '7', kind: 'preview', preview}))).toBe('preview_store_shop')
+  })
+
+  test('reads the user ID of a preview store created with a placeholder account as an account', () => {
+    const placeholderAccountUuid = '6ba7b810-9dad-11d1-80b4-00c04fd430c8'
+    const previewSession = buildSession({
+      userId: placeholderAccountUuid,
+      kind: 'preview',
+      preview: {...preview, placeholderAccountUuid},
+    })
+
+    expect(storedSessionUserIdKind(previewSession)).toBe('account')
   })
 })

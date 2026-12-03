@@ -65,6 +65,10 @@ async function runCommand(flags: string[]) {
   }
 }
 
+test('withholds its error messages, which can quote the operation or its variables, from command analytics', () => {
+  expect(Execute.withholdsErrorMessageFromAnalytics).toBe(true)
+})
+
 test('preserves native GraphQL aliases, order, and UTF-8 on stdout and in output files', async () => {
   const response = await graphql({
     schema: buildSchema('type Query { name: String! nested: Query }'),
