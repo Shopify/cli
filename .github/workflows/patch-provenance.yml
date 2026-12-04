@@ -616,20 +616,16 @@ jobs:
             return deletion
           }
 
-          // main's head still has the origin's change: applying the origin to it changes nothing outside
-          // its changesets, and every file the origin added is still there, whatever main has since done
-          // to it. A revert, or a later change to the same lines, leaves it unclear whether the line
-          // should take the fix, so a maintainer decides.
+          // Reapplying the fix must leave main's tree unchanged outside changesets. Git can apply
+          // the fix at a new path after a rename or report a conflict in a file the fix added.
           function checkMainStillHas(origin, mainHead) {
-            const merged = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', `--merge-base=${origin}^1`, mainHead, origin], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024})
+            const merged = spawnSync('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', `--merge-base=${origin}^1`, mainHead, origin], {encoding: 'utf8', maxBuffer: 64 * 1024 * 1024})
             if (merged.status !== 0 && merged.status !== 1) fail(`Couldn't apply main's ${origin} to main's head ${mainHead}: ${merged.stderr.trim()}`)
-            const [mergedTree, ...conflicted] = merged.stdout.trim().split('\n')
-            const notOnMain = changedFiles(`${origin}^1`, origin)
-              .filter(({path}) => !changesetPath(path))
-              .filter(({status, path}) => (status === 'A' ? entryAt(mainHead, path) === '' : conflicted.includes(path) || entryAt(mergedTree, path) !== entryAt(mainHead, path)))
-              .map(({path}) => path)
+            const [mergedTree, ...conflicted] = merged.stdout.split('\0').filter(Boolean)
+            const changedPaths = changedFiles(mainHead, mergedTree).map(({path}) => path)
+            const notOnMain = [...new Set([...changedPaths, ...conflicted])].filter((path) => !changesetPath(path))
             if (notOnMain.length > 0) {
-              fail(`main's head ${mainHead} doesn't have all of main's ${origin}: ${notOnMain.join(', ')} were reverted or changed in the same lines since, so a maintainer decides whether ${BASE_REF} takes this fix.`)
+              fail(`Reapplying main's ${origin} to ${mainHead} changes or conflicts with ${notOnMain.join(', ')}. A maintainer decides whether ${BASE_REF} takes this fix.`)
             }
           }
           SCRIPT
