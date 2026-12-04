@@ -35,6 +35,7 @@ import {
   checkForCLIVersions,
   getCachedCurrentMajorCLIVersion,
   getCachedLatestCLINodeRange,
+  hasCachedLatestCLINodeRange,
 } from '../../private/node/cli-version-check.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {SemVer} from 'semver'
@@ -506,6 +507,57 @@ describe('runCLIUpgrade', () => {
     expect(exec).toHaveBeenCalledWith('npm', ['install', '-g', '@shopify/cli@latest'], {stdio: 'inherit'})
   })
 
+  test('looks the versions up again before a manual upgrade, since a release can ship after the cached lookup', async () => {
+    // Given
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+    vi.mocked(exec).mockResolvedValue()
+    vi.mocked(globalCLIVersion).mockResolvedValue(CLI_KIT_VERSION)
+
+    // When
+    await runCLIUpgrade()
+
+    // Then
+    expect(checkForCLIVersions).toHaveBeenCalledWith({refresh: true})
+  })
+
+  test('falls back to the cached lookup when the registry gives the refresh no answer', async () => {
+    // Given
+    const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    const supportedVersion = new SemVer(CLI_KIT_VERSION).inc('patch').version
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+    vi.mocked(exec).mockResolvedValue()
+    vi.mocked(checkForCLIVersions)
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({latest, currentMajor: supportedVersion, latestNodeRange: `>${process.versions.node}`})
+    vi.mocked(globalCLIVersion).mockResolvedValue(supportedVersion)
+
+    // When
+    await runCLIUpgrade()
+
+    // Then
+    expect(checkForCLIVersions).toHaveBeenNthCalledWith(1, {refresh: true})
+    expect(checkForCLIVersions).toHaveBeenNthCalledWith(2, {includeCurrentMajor: false})
+    expect(exec).toHaveBeenCalledWith('npm', ['install', '-g', `@shopify/cli@${supportedVersion}`], {stdio: 'inherit'})
+  })
+
+  test('stops when the registry gives the refresh no answer and the cached lookup has no release for this Node', async () => {
+    // Given
+    const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+    vi.mocked(checkForCLIVersions)
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({latest, latestNodeRange: `>${process.versions.node}`})
+
+    // When/Then
+    await expect(runCLIUpgrade()).rejects.toThrow(
+      `Version ${latest} needs Node >${process.versions.node}, and this is Node ${process.versions.node}.`,
+    )
+    expect(exec).not.toHaveBeenCalled()
+  })
+
   test('throws when the installed version cannot be verified', async () => {
     // Given
     vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
@@ -599,6 +651,7 @@ describe('warnIfUpgradeAvailable', () => {
     vi.mocked(isCI).mockReturnValue(false)
     vi.mocked(getAutoUpgradeEnabled).mockReturnValue(true)
     vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+    vi.mocked(hasCachedLatestCLINodeRange).mockReturnValue(true)
     vi.mocked(runAtMinimumInterval).mockImplementation(async (_key, _timeout, task) => {
       await task()
       return true
@@ -673,6 +726,21 @@ describe('warnIfUpgradeAvailable', () => {
     expect(warning).toContain(`Version ${nextMinor} needs Node >${process.versions.node}`)
     expect(warning).not.toContain(`@shopify/cli@${nextMinor}`)
   })
+
+  test.each([true, false])(
+    'waits for the Node range of a latest release that another lookup cached, auto-upgrade enabled: %s',
+    async (enabled) => {
+      const nextMajor = new SemVer(CLI_KIT_VERSION).inc('major').version
+      vi.mocked(getAutoUpgradeEnabled).mockReturnValue(enabled)
+      vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
+      vi.mocked(hasCachedLatestCLINodeRange).mockReturnValue(false)
+
+      await warnIfUpgradeAvailable()
+
+      expect(mockAndCaptureOutput().warn()).toBe('')
+      expect(runAtMinimumInterval).not.toHaveBeenCalled()
+    },
+  )
 
   test('keeps the Homebrew notice when the latest release needs a newer Node', async () => {
     const nextMajor = new SemVer(CLI_KIT_VERSION).inc('major').version

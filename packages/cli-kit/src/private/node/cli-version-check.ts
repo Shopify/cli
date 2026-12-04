@@ -4,7 +4,9 @@ import {
   getCachedCLINodeRange,
   getCachedCLIVersion,
   getCLINodeRangeCacheKey,
+  getCLIUpgradeTargetCacheKey,
   getCLIVersionCacheKey,
+  hasCachedCLINodeRange,
   resolveCLIRegistry,
   supportsRunningNode,
 } from './cli-version-cache.js'
@@ -43,21 +45,32 @@ export function getCachedLatestCLINodeRange(): string | undefined {
   return latest ? getCachedCLINodeRange(latest) : undefined
 }
 
-export async function checkForCLIVersions({includeCurrentMajor = true} = {}): Promise<CLIVersions> {
+/**
+ * Whether the version lookup cached the Node range of the cached latest release, including that it declares none, so
+ * its `engines` can be checked against the running Node.
+ */
+export function hasCachedLatestCLINodeRange(): boolean {
+  const latest = getCachedCLIVersion()
+  return latest ? hasCachedCLINodeRange(latest) : false
+}
+
+export async function checkForCLIVersions({includeCurrentMajor = true, refresh = false} = {}): Promise<CLIVersions> {
   try {
     const registry = await resolveCLIRegistry()
-    const lookupKey = getCLIVersionCacheKey(registry, currentMajorRange)
+    const lookupKey = getCLIUpgradeTargetCacheKey(registry, currentMajorRange)
     const pendingLookup = pendingLookups.get(lookupKey)
     if (pendingLookup) return pendingLookup
 
     const latest = getCachedCLIVersion(undefined, registry)
     const currentMajor = getCachedCLIVersion(currentMajorRange, registry)
-    if (latest && (!includeCurrentMajor || currentMajor)) {
+    // A refresh, for a command about to install the result, skips the cache and the failure backoff. A latest version
+    // that another lookup cached comes without its Node range, which a manual upgrade needs.
+    if (!refresh && latest && hasCachedCLINodeRange(latest, registry) && (!includeCurrentMajor || currentMajor)) {
       return {latest, currentMajor, latestNodeRange: getCachedCLINodeRange(latest, registry)}
     }
 
     const failure = cacheRetrieve(`${lookupKey}-lookup-failure`)
-    if (failure && Date.now() - failure.timestamp < failureBackoffMs) return {}
+    if (!refresh && failure && Date.now() - failure.timestamp < failureBackoffMs) return {}
 
     const lookup = fetchAndCacheVersions(registry)
       .catch(() => ({}))
@@ -75,7 +88,7 @@ export async function checkForCLIVersions({includeCurrentMajor = true} = {}): Pr
 
 async function fetchAndCacheVersions(registry: string): Promise<CLIVersions> {
   const latestCacheKey = getCLIVersionCacheKey(registry)
-  const currentMajorCacheKey = getCLIVersionCacheKey(registry, currentMajorRange)
+  const currentMajorCacheKey = getCLIUpgradeTargetCacheKey(registry, currentMajorRange)
   const failureCacheKey = `${currentMajorCacheKey}-lookup-failure` as const
   try {
     const [{fetch}, {default: registryAuthToken}] = await Promise.all([
