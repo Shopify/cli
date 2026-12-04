@@ -14,11 +14,7 @@ export type Scalars = {
   Boolean: { input: boolean; output: boolean; }
   Int: { input: number; output: number; }
   Float: { input: number; output: number; }
-  DestinationID: { input: any; output: any; }
-  DestinationPublicID: { input: any; output: any; }
   GlobalID: { input: string; output: string; }
-  /** An ISO 8601-encoded datetime */
-  ISO8601DateTime: { input: any; output: any; }
   /** The ID for a Organization. */
   OrganizationID: { input: any; output: any; }
 };

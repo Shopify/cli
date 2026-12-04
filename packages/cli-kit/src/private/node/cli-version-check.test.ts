@@ -1,3 +1,4 @@
+import * as cliVersionCheck from './cli-version-check.js'
 import {checkForCLIVersions, getCachedCurrentMajorCLIVersion} from './cli-version-check.js'
 import {getCLIVersionCacheKey, resolveCLIRegistry} from './cli-version-cache.js'
 import * as confStore from './conf-store.js'
@@ -64,9 +65,20 @@ async function withCache(run: (storage: LocalStorage<confStore.ConfSchema>) => P
     const repopulateSpy = vi
       .spyOn(confStore, 'cacheRetrieveOrRepopulate')
       .mockImplementation((key, populate, timeout) => repopulate(key, populate, timeout, storage))
+    // Prerun starts a lookup without waiting for it. One that outlived its test would read the real cache, fetch from
+    // the real registry, and hand its result to a later test that joins it while it is in flight.
+    const lookups: Promise<unknown>[] = []
+    const startLookup = cliVersionCheck.checkForCLIVersions
+    const lookupSpy = vi.spyOn(cliVersionCheck, 'checkForCLIVersions').mockImplementation((options) => {
+      const lookup = startLookup(options)
+      lookups.push(lookup)
+      return lookup
+    })
     try {
       await run(storage)
     } finally {
+      await Promise.all(lookups)
+      lookupSpy.mockRestore()
       retrieveSpy.mockRestore()
       storeSpy.mockRestore()
       repopulateSpy.mockRestore()

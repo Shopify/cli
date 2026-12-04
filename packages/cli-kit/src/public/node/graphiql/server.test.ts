@@ -1,8 +1,9 @@
 import {deriveGraphiQLKey, resolveGraphiQLKey, setupGraphiQLServer, TokenProvider} from './server.js'
-import {getAvailableTCPPort} from '../tcp.js'
 import {supportedApiVersions} from '../api/admin.js'
 import {afterEach, describe, expect, test, vi} from 'vitest'
+import {once} from 'events'
 import {Server} from 'http'
+import {AddressInfo} from 'net'
 import {Writable} from 'stream'
 
 vi.mock('../api/admin.js', async (importOriginal) => {
@@ -66,8 +67,9 @@ describe('setupGraphiQLServer', () => {
   })
 
   /**
-   * Starts the GraphiQL server with the given options on an available port and
-   * returns its base URL. Server is auto-closed by the afterEach hook.
+   * Starts the GraphiQL server with the given options and returns its base URL. Server is auto-closed by the
+   * afterEach hook. Port 0 lets the system pick a free port as the server binds: a port picked before binding can be
+   * taken by another test process in between.
    */
   async function startServer(options: {
     tokenProvider: TokenProvider
@@ -76,11 +78,10 @@ describe('setupGraphiQLServer', () => {
     protectMutations?: boolean
     appContext?: {appName: string; appUrl: string; apiSecret: string}
   }) {
-    const port = await getAvailableTCPPort()
     const noopStdout = new Writable({write: (_chunk, _enc, cb) => cb()})
     const server = setupGraphiQLServer({
       stdout: noopStdout,
-      port,
+      port: 0,
       storeFqdn: options.storeFqdn ?? 'store.myshopify.com',
       tokenProvider: options.tokenProvider,
       key: options.key,
@@ -88,7 +89,9 @@ describe('setupGraphiQLServer', () => {
       appContext: options.appContext,
     })
     servers.push(server)
-    await new Promise<void>((resolve) => server.on('listening', () => resolve()))
+    // Rejects when the server can't bind, rather than waiting for the test's timeout.
+    await once(server, 'listening')
+    const {port} = server.address() as AddressInfo
     return {url: `http://localhost:${port}`}
   }
 
