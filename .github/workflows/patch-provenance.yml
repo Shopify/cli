@@ -139,8 +139,13 @@ jobs:
           git('config', 'maintenance.auto', 'false')
           git('config', 'gc.auto', '0')
           git('remote', 'add', 'origin', `https://github.com/${repository}`)
-          const lineHead = git('ls-remote', 'origin', `refs/heads/${BASE_REF}`).split('\t')[0]
-          if (!/^[0-9a-f]{40}$/.test(lineHead)) fail(`Couldn't read the head of ${BASE_REF}.`)
+          // ls-remote matches the end of ref names, so a branch such as a/refs/heads/<line> matches too:
+          // only the exact ref is the line's head.
+          const lineHead = git('ls-remote', 'origin', `refs/heads/${BASE_REF}`)
+            .split('\n')
+            .map((line) => line.split('\t'))
+            .find(([, ref]) => ref === `refs/heads/${BASE_REF}`)?.[0]
+          if (!/^[0-9a-f]{40}$/.test(lineHead ?? '')) fail(`Couldn't read the head of ${BASE_REF}.`)
           // Every commit and tree of the line, the pull request and main, without file contents, so
           // merge bases and histories are exact.
           git('fetch', '--quiet', '--no-tags', '--filter=blob:none', 'origin', lineHead, HEAD_SHA, '+refs/heads/main:refs/remotes/origin/main')
