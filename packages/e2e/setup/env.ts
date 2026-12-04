@@ -72,6 +72,9 @@ export const directories = {
 }
 
 export const executables = {
+  // Pseudo-terminals start this Node. On Windows, node-pty looks for a relative command on PATH by its
+  // exact file name, without adding .exe, so it can't find `node`.
+  node: process.execPath,
   cli: path.resolve(__dirname, '../../../packages/cli/bin/run.js'),
   createApp: path.resolve(__dirname, '../../../packages/create-app/bin/run.js'),
 }
@@ -141,10 +144,15 @@ export function e2eRunSegment(env: NodeJS.ProcessEnv = process.env): string {
   return runId ? `r${BigInt(runId).toString(36)}a${runAttempt}s${shardNumber}` : 'local'
 }
 
-export function e2eAppName(prefix: string): string {
-  const timestampSegment = Date.now().toString(36)
+/**
+ * App names must fit in 30 characters, the limit of an app configuration's `name`. The time segment
+ * keeps the last 7 base-36 digits of the time in milliseconds, which repeat only every 2.5 years, so
+ * names still fit once GitHub run IDs need 8 base-36 digits.
+ */
+export function e2eAppName(prefix: string, env: NodeJS.ProcessEnv = process.env): string {
+  const timestampSegment = Date.now().toString(36).slice(-7)
 
-  return `E2E-${E2E_APP_PREFIXES[prefix] ?? prefix}-${e2eRunSegment()}-${timestampSegment}`
+  return `E2E-${E2E_APP_PREFIXES[prefix] ?? prefix}-${e2eRunSegment(env)}-${timestampSegment}`
 }
 
 /**
