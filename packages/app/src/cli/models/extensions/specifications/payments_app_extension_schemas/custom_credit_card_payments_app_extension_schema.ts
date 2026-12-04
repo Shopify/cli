@@ -28,6 +28,7 @@ export const CustomCreditCardPaymentsAppExtensionSchema = BasePaymentsAppExtensi
     targeting: zod.array(zod.object({target: zod.literal(CUSTOM_CREDIT_CARD_TARGET)})).length(1),
     api_version: zod.string(),
     multiple_capture: zod.boolean(),
+    enforce_authorization_expiry: zod.boolean().optional(),
     checkout_hosted_fields: zod.array(zod.string()).optional(),
     ui_extension_handle: zod.string().optional(),
     encryption_certificate_fingerprint: zod.string(),
@@ -60,6 +61,7 @@ export interface CustomCreditCardPaymentsAppExtensionDeployConfigType extends Ba
   supports_3ds: boolean
 
   multiple_capture: boolean
+  enforce_authorization_expiry?: boolean
   checkout_hosted_fields?: string[]
   ui_extension_registration_uuid?: string
   ui_extension_handle?: string
@@ -97,6 +99,7 @@ export function customCreditCardDeployConfigToCLIConfig(
     encryption_certificate_fingerprint: config.encryption_certificate.fingerprint,
     test_mode_available: config.test_mode_available,
     multiple_capture: config.multiple_capture,
+    enforce_authorization_expiry: config.enforce_authorization_expiry,
     checkout_payment_method_fields: config.checkout_payment_method_fields,
     checkout_hosted_fields: config.checkout_hosted_fields,
     ui_extension_handle: uiExtensionHandle,
@@ -123,6 +126,7 @@ export async function customCreditCardPaymentsAppExtensionDeployConfig(
     supported_payment_methods: config.supported_payment_methods,
     test_mode_available: config.test_mode_available,
     multiple_capture: config.multiple_capture,
+    enforce_authorization_expiry: config.enforce_authorization_expiry,
     checkout_payment_method_fields: config.checkout_payment_method_fields,
     checkout_hosted_fields: config.checkout_hosted_fields,
     ui_extension_handle: config.ui_extension_handle,

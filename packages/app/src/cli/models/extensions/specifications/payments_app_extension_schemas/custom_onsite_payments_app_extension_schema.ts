@@ -24,6 +24,7 @@ export const CustomOnsitePaymentsAppExtensionSchema = BasePaymentsAppExtensionSc
     supports_3ds: zod.boolean().optional(),
     update_payment_session_url: zod.string().url().optional(),
     multiple_capture: zod.boolean().optional(),
+    enforce_authorization_expiry: zod.boolean().optional(),
     supports_oversell_protection: zod.boolean().optional(),
     modal_payment_method_fields: zod.array(zod.object({})).optional(),
     ui_extension_handle: zod.string().optional(),
@@ -63,6 +64,7 @@ export interface CustomOnsitePaymentsAppExtensionDeployConfigType extends BasePa
   start_verification_session_url?: string
   update_payment_session_url?: string
   multiple_capture?: boolean
+  enforce_authorization_expiry?: boolean
   supports_oversell_protection?: boolean
   modal_payment_method_fields?: {[key: string]: unknown}[]
   ui_extension_registration_uuid?: string
@@ -99,6 +101,7 @@ export function customOnsiteDeployConfigToCLIConfig(
     supported_buyer_contexts: config.supported_buyer_contexts,
     test_mode_available: config.test_mode_available,
     multiple_capture: config.multiple_capture,
+    enforce_authorization_expiry: config.enforce_authorization_expiry,
     buyer_label: config.default_buyer_label,
     buyer_label_translations: config.buyer_label_to_locale,
     checkout_payment_method_fields: config.checkout_payment_method_fields,
@@ -129,6 +132,7 @@ export async function customOnsitePaymentsAppExtensionDeployConfig(
     supported_buyer_contexts: config.supported_buyer_contexts,
     test_mode_available: config.test_mode_available,
     multiple_capture: config.multiple_capture,
+    enforce_authorization_expiry: config.enforce_authorization_expiry,
     default_buyer_label: config.buyer_label,
     buyer_label_to_locale: config.buyer_label_translations,
     checkout_payment_method_fields: config.checkout_payment_method_fields,

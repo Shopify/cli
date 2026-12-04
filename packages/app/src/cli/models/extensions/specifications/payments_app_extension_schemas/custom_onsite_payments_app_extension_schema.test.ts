@@ -28,6 +28,7 @@ const config: CustomOnsitePaymentsAppExtensionConfigType = {
   supports_deferred_payments: true,
   test_mode_available: true,
   multiple_capture: true,
+  enforce_authorization_expiry: true,
   api_version: '2022-07',
   checkout_payment_method_fields: [],
   modal_payment_method_fields: [],
@@ -44,10 +45,11 @@ const config: CustomOnsitePaymentsAppExtensionConfigType = {
 describe('CustomOnsitePaymentsAppExtensionSchema', () => {
   test('validates a configuration with valid fields', async () => {
     // When
-    const {success} = CustomOnsitePaymentsAppExtensionSchema.safeParse(config)
+    const {success, data} = CustomOnsitePaymentsAppExtensionSchema.safeParse(config)
 
     // Then
     expect(success).toBe(true)
+    expect(data?.enforce_authorization_expiry).toBe(true)
   })
 
   test('returns an error if no target is provided', async () => {
@@ -222,6 +224,7 @@ describe('customOnsitePaymentsAppExtensionDeployConfig', () => {
       supported_buyer_contexts: config.supported_buyer_contexts,
       test_mode_available: config.test_mode_available,
       multiple_capture: config.multiple_capture,
+      enforce_authorization_expiry: config.enforce_authorization_expiry,
       default_buyer_label: config.buyer_label,
       buyer_label_to_locale: config.buyer_label_translations,
       checkout_payment_method_fields: config.checkout_payment_method_fields,
@@ -260,5 +263,19 @@ describe('customOnsitePaymentsAppExtensionDeployConfig', () => {
     expect(result).toMatchObject({
       start_verification_session_url: undefined,
     })
+  })
+
+  test('maps enforce_authorization_expiry as undefined when not provided in extension configuration', async () => {
+    // Given
+    const configWithoutEnforceAuthorizationExpiry = {
+      ...config,
+      enforce_authorization_expiry: undefined,
+    }
+
+    // When
+    const result = await customOnsitePaymentsAppExtensionDeployConfig(configWithoutEnforceAuthorizationExpiry)
+
+    // Then
+    expect(result?.enforce_authorization_expiry).toBeUndefined()
   })
 })

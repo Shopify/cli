@@ -26,6 +26,7 @@ const config: CreditCardPaymentsAppExtensionConfigType = {
   test_mode_available: true,
   supports_deferred_payments: false,
   multiple_capture: false,
+  enforce_authorization_expiry: true,
   supports_installments: false,
   targeting: [{target: 'payments.credit-card.render'}],
   api_version: '2022-07',
@@ -44,10 +45,11 @@ const config: CreditCardPaymentsAppExtensionConfigType = {
 describe('CreditCardPaymentsAppExtensionSchema', () => {
   test('validates a configuration with valid fields', async () => {
     // When
-    const {success} = CreditCardPaymentsAppExtensionSchema.safeParse(config)
+    const {success, data} = CreditCardPaymentsAppExtensionSchema.safeParse(config)
 
     // Then
     expect(success).toBe(true)
+    expect(data?.enforce_authorization_expiry).toBe(true)
   })
 
   test('returns an error if no target is provided', async () => {
@@ -208,6 +210,7 @@ describe('creditCardPaymentsAppExtensionDeployConfig', () => {
       confirmation_callback_url: config.confirmation_callback_url,
       merchant_label: config.merchant_label,
       multiple_capture: config.multiple_capture,
+      enforce_authorization_expiry: config.enforce_authorization_expiry,
       supported_countries: config.supported_countries,
       supported_payment_methods: config.supported_payment_methods,
       supported_buyer_contexts: config.supported_buyer_contexts,
@@ -220,5 +223,19 @@ describe('creditCardPaymentsAppExtensionDeployConfig', () => {
       ui_extension_handle: config.ui_extension_handle,
       encryption_certificate_fingerprint: config.encryption_certificate_fingerprint,
     })
+  })
+
+  test('maps enforce_authorization_expiry as undefined when not provided in extension configuration', async () => {
+    // Given
+    const configWithoutEnforceAuthorizationExpiry = {
+      ...config,
+      enforce_authorization_expiry: undefined,
+    }
+
+    // When
+    const result = await creditCardPaymentsAppExtensionDeployConfig(configWithoutEnforceAuthorizationExpiry)
+
+    // Then
+    expect(result?.enforce_authorization_expiry).toBeUndefined()
   })
 })

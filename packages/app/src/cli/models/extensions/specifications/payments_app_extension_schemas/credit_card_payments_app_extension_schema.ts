@@ -4,6 +4,7 @@ import {
   ConfirmationSchema,
   DeferredPaymentsSchema,
   MultipleCaptureSchema,
+  EnforceAuthorizationExpirySchema,
   SupportedBuyerContextsSchema,
 } from './base_payments_app_extension_schema.js'
 import {ExtensionRegistration} from '../../../../api/graphql/all_app_extension_registrations.js'
@@ -19,6 +20,7 @@ export const MAX_CHECKOUT_PAYMENT_METHOD_FIELDS = 7
 export const CreditCardPaymentsAppExtensionSchema = BasePaymentsAppExtensionSchema.merge(DeferredPaymentsSchema)
   .merge(ConfirmationSchema)
   .merge(MultipleCaptureSchema)
+  .merge(EnforceAuthorizationExpirySchema)
   .merge(SupportedBuyerContextsSchema)
   .required({
     refund_session_url: true,
@@ -65,6 +67,9 @@ export interface CreditCardPaymentsAppExtensionDeployConfigType extends BasePaym
   // MultipleCaptureSchema
   multiple_capture?: boolean
 
+  // EnforceAuthorizationExpirySchema
+  enforce_authorization_expiry?: boolean
+
   // DeferredPaymentsSchema
   supports_deferred_payments: boolean
   supports_installments: boolean
@@ -103,6 +108,7 @@ export function creditCardDeployConfigToCLIConfig(
     void_session_url: config.start_void_session_url,
     confirmation_callback_url: config.confirmation_callback_url,
     multiple_capture: config.multiple_capture,
+    enforce_authorization_expiry: config.enforce_authorization_expiry,
     merchant_label: config.merchant_label,
     supported_countries: config.supported_countries,
     supported_payment_methods: config.supported_payment_methods,
@@ -130,6 +136,7 @@ export async function creditCardPaymentsAppExtensionDeployConfig(
     start_void_session_url: config.void_session_url,
     confirmation_callback_url: config.confirmation_callback_url,
     multiple_capture: config.multiple_capture,
+    enforce_authorization_expiry: config.enforce_authorization_expiry,
     merchant_label: config.merchant_label,
     supported_countries: config.supported_countries,
     supported_payment_methods: config.supported_payment_methods,
