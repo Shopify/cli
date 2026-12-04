@@ -1,5 +1,13 @@
 import {cacheRetrieve, cacheStore} from './conf-store.js'
-import {getCachedCLIVersion, getCLIVersionCacheKey, resolveCLIRegistry} from './cli-version-cache.js'
+import {
+  cliNodeRangeCacheValue,
+  getCachedCLINodeRange,
+  getCachedCLIVersion,
+  getCLINodeRangeCacheKey,
+  getCLIVersionCacheKey,
+  resolveCLIRegistry,
+  supportsRunningNode,
+} from './cli-version-cache.js'
 import {CLI_KIT_VERSION} from '../../public/common/version.js'
 import {outputDebug} from '../../public/node/output.js'
 import {maxSatisfying, satisfies, SemVer, valid} from 'semver'
@@ -12,6 +20,8 @@ const currentMajorRange = `${new SemVer(CLI_KIT_VERSION).major}.x`
 interface CLIVersions {
   latest?: string
   currentMajor?: string
+  /** The Node range in the latest release's `engines`, when it declares one. */
+  latestNodeRange?: string
 }
 
 interface PackageMetadata {
@@ -25,6 +35,14 @@ export function getCachedCurrentMajorCLIVersion(): string | undefined {
   return getCachedCLIVersion(currentMajorRange)
 }
 
+/**
+ * The Node range in the `engines` of the cached latest release, when the version lookup cached one for it.
+ */
+export function getCachedLatestCLINodeRange(): string | undefined {
+  const latest = getCachedCLIVersion()
+  return latest ? getCachedCLINodeRange(latest) : undefined
+}
+
 export async function checkForCLIVersions({includeCurrentMajor = true} = {}): Promise<CLIVersions> {
   try {
     const registry = await resolveCLIRegistry()
@@ -34,7 +52,9 @@ export async function checkForCLIVersions({includeCurrentMajor = true} = {}): Pr
 
     const latest = getCachedCLIVersion(undefined, registry)
     const currentMajor = getCachedCLIVersion(currentMajorRange, registry)
-    if (latest && (!includeCurrentMajor || currentMajor)) return {latest, currentMajor}
+    if (latest && (!includeCurrentMajor || currentMajor)) {
+      return {latest, currentMajor, latestNodeRange: getCachedCLINodeRange(latest, registry)}
+    }
 
     const failure = cacheRetrieve(`${lookupKey}-lookup-failure`)
     if (failure && Date.now() - failure.timestamp < failureBackoffMs) return {}
@@ -85,6 +105,8 @@ async function fetchAndCacheVersions(registry: string): Promise<CLIVersions> {
     if (!latest || !valid(latest) || !metadata.versions[latest]) {
       throw new Error('The npm registry did not return a stable latest CLI version.')
     }
+    // A release whose engines exclude the running Node installs with a warning under npm and fails to install under
+    // Yarn 1, so auto-upgrade leaves the CLI on the newest release that supports this Node.
     const eligibleVersions = Object.keys(metadata.versions).filter((version) => {
       const release = metadata.versions[version]
       return !release?.deprecated && supportsRunningNode(release?.engines?.node)
@@ -95,19 +117,15 @@ async function fetchAndCacheVersions(registry: string): Promise<CLIVersions> {
     if (!currentMajor) {
       throw new Error('The npm registry did not return a stable CLI version in the current major.')
     }
+    const latestNodeRange = metadata.versions[latest]?.engines?.node
     cacheStore(latestCacheKey, latest)
+    cacheStore(getCLINodeRangeCacheKey(registry), cliNodeRangeCacheValue(latest, latestNodeRange))
     cacheStore(currentMajorCacheKey, currentMajor)
-    return {latest, currentMajor}
+    return {latest, currentMajor, latestNodeRange}
     // eslint-disable-next-line no-catch-all/no-catch-all
   } catch {
     outputDebug('Skipping the CLI version lookup after a registry or cache failure.')
     cacheStore(failureCacheKey, '')
     return {}
   }
-}
-
-// A release whose engines exclude the running Node installs with a warning under npm and fails to install under
-// Yarn 1, so auto-upgrade must leave the CLI on the newest release that supports this Node.
-function supportsRunningNode(nodeRange: string | undefined): boolean {
-  return nodeRange === undefined || satisfies(process.version, nodeRange, {includePrerelease: true})
 }
