@@ -8,6 +8,7 @@ export interface AuthConfig {
 
 interface NavigationResponse {
   ok(): boolean
+  status?(): number
 }
 
 interface UrlWaiter {
@@ -18,14 +19,45 @@ export class AuthSetupError extends Error {
   readonly stage: AuthStage
   readonly reason: string
   readonly retryable: boolean
+  /** The HTTP status of a failed page load. The error carries nothing else from the response. */
+  readonly status?: number
 
-  constructor(stage: AuthStage, reason: string) {
-    super(`[e2e][auth] failed stage=${stage} reason=${reason}`)
+  constructor(stage: AuthStage, reason: string, status?: number) {
+    super(`[e2e][auth] failed stage=${stage} reason=${reason}${status === undefined ? '' : ` status=${status}`}`)
     this.name = 'AuthSetupError'
     this.stage = stage
     this.reason = reason
-    this.retryable = isRetryableAuthFailure(stage, reason)
+    // A 429 or 403 means the account is being throttled or blocked. Retrying from every job at once
+    // would only add to it.
+    this.retryable = status !== 429 && status !== 403 && isRetryableAuthFailure(stage, reason)
+    this.status = status
   }
+}
+
+export interface AuthRetryOptions {
+  maxAttempts: number
+  delayMs: number
+}
+
+/**
+ * Attempts and delay for each authentication stage. E2E_AUTH_ATTEMPTS and E2E_AUTH_RETRY_DELAY_MS
+ * override the defaults of 2 attempts, 1 second apart.
+ */
+export function readAuthRetryOptions(env: NodeJS.ProcessEnv = process.env): AuthRetryOptions {
+  return {
+    maxAttempts: readIntegerSetting(env, 'E2E_AUTH_ATTEMPTS', 2, 1),
+    delayMs: readIntegerSetting(env, 'E2E_AUTH_RETRY_DELAY_MS', 1_000, 0),
+  }
+}
+
+function readIntegerSetting(env: NodeJS.ProcessEnv, name: string, fallback: number, minimum: number): number {
+  const value = env[name]?.trim()
+  if (!value) return fallback
+  const parsed = Number(value)
+  if (!Number.isInteger(parsed) || parsed < minimum) {
+    throw new Error(`${name} must be a whole number of at least ${minimum}, not "${value}"`)
+  }
+  return parsed
 }
 
 export function readAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig {
@@ -53,7 +85,8 @@ export function readAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
 function isRetryableAuthFailure(stage: AuthStage, reason: string): boolean {
   return (
     (stage === 'device-code-generation' && reason === 'timeout') ||
-    (stage === 'browser-login' && (reason === 'page-load' || reason === 'cli-confirmation-timeout')) ||
+    (stage === 'browser-login' &&
+      (reason === 'page-load' || reason === 'login-form' || reason === 'cli-confirmation-timeout')) ||
     (stage === 'session-prewarm' && reason.endsWith('-page-load'))
   )
 }
@@ -91,6 +124,7 @@ export async function runAuthStages<T>({
   complete,
   dispose,
   onRetry,
+  maxAttempts,
   delayMs,
 }: {
   authenticate: () => Promise<T>
@@ -98,11 +132,12 @@ export async function runAuthStages<T>({
   complete: (authenticatedSession: T) => Promise<void>
   dispose: (authenticatedSession: T) => Promise<void>
   onRetry?: (failure: AuthSetupError, nextAttempt: number) => void
+  maxAttempts?: number
   delayMs?: number
 }): Promise<void> {
-  const authenticatedSession = await retryAuthOperation(authenticate, {onRetry, delayMs})
+  const authenticatedSession = await retryAuthOperation(authenticate, {onRetry, maxAttempts, delayMs})
   try {
-    await retryAuthOperation(() => prewarm(authenticatedSession), {onRetry, delayMs})
+    await retryAuthOperation(() => prewarm(authenticatedSession), {onRetry, maxAttempts, delayMs})
     await complete(authenticatedSession)
   } finally {
     await dispose(authenticatedSession)
@@ -116,7 +151,7 @@ export async function requireSuccessfulNavigation(
 ): Promise<void> {
   try {
     const response = await navigate()
-    if (!response?.ok()) throw new AuthSetupError(stage, reason)
+    if (!response?.ok()) throw new AuthSetupError(stage, reason, response?.status?.())
   } catch (error) {
     if (error instanceof AuthSetupError) throw error
     throw new AuthSetupError(stage, reason)

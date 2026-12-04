@@ -573,39 +573,70 @@ describe('code excerpts never hold a secret', () => {
     ])
   })
 
-  test.each([
-    // About the largest file that an excerpt reads.
-    ['private key headers without their footers', `${PROBES.pemHeader}\n`.repeat(16_000)],
-    ['complete private key blocks', `${PROBES.pemHeader}\n${keyBody}\n${footer}\n`.repeat(20_000)],
-  ])(
-    'redacts a text of many %s line by line about as fast as it redacts it whole',
-    (_description, keys) => {
-      const text = `${'x\n'.repeat(10)}${keys}`
-      // The fastest of a few runs, so a busy machine slowing one run down doesn't fail the comparison.
-      const timed = (redact: () => void) =>
-        Math.min(
-          ...[1, 2, 3].map(() => {
-            const started = performance.now()
-            redact()
-            return performance.now() - started
-          }),
-        )
-      let lines: string[] = []
+  /**
+   * The fastest of five runs of each function, taking turns, so a busy spell slows both alike.
+   *
+   * @returns The two durations in milliseconds.
+   */
+  function fastestTakingTurns(first: () => void, second: () => void): [number, number] {
+    const timed = (run: () => void) => {
+      const started = performance.now()
+      run()
+      return performance.now() - started
+    }
+    const firstTimes: number[] = []
+    const secondTimes: number[] = []
+    for (let round = 0; round < 5; round++) {
+      firstTimes.push(timed(first))
+      secondTimes.push(timed(second))
+    }
+    return [Math.min(...firstTimes), Math.min(...secondTimes)]
+  }
 
-      const wholeText = timed(() => redactText(text))
-      const lineByLine = timed(() => {
+  // Ten plain lines, then the keys. 16,000 headers or 20,000 blocks make about the largest file that an excerpt reads.
+  const textOf = (keys: string, count: number) => `${'x\n'.repeat(10)}${keys.repeat(count)}`
+  // The tests below compare times rather than limit them, and a busy machine can take longer than the default timeout.
+
+  test('redacts a text of many private key headers without their footers line by line about as fast as it redacts it whole', () => {
+    const text = textOf(`${PROBES.pemHeader}\n`, 16_000)
+    let lines: string[] = []
+
+    const [lineByLine, wholeText] = fastestTakingTurns(
+      () => {
         lines = redactLines(text)
-      })
+      },
+      () => redactText(text),
+    )
 
-      expect(lines.slice(0, 10)).toEqual(Array(10).fill('x'))
-      expect(lines.slice(10, -1).every((line) => line === '[REDACTED LINE]')).toBe(true)
-      // Both run the same patterns over the text. Comparing each header with each match, or redacting to the end of the
-      // text again for each header, takes several times longer than both bounds.
-      expect(lineByLine).toBeLessThan(2 * wholeText + 200)
-    },
-    // The times are compared, not limited, and a busy machine can take longer than the default timeout.
-    60_000,
-  )
+    expect(lines.slice(0, 10)).toEqual(Array(10).fill('x'))
+    expect(lines.slice(10, -1).every((line) => line === '[REDACTED LINE]')).toBe(true)
+    // Both run the same patterns over the text, and each header's match reaches its end, so most of both times is the
+    // patterns' and grows with the square of the headers.
+    expect(lineByLine).toBeLessThan(2 * wholeText + 200)
+  }, 60_000)
+
+  test('redacts a text of many complete private key blocks line by line in a time that grows with their number', () => {
+    const block = `${PROBES.pemHeader}\n${keyBody}\n${footer}\n`
+    const text = textOf(block, 20_000)
+    const eighth = textOf(block, 2_500)
+    let lines: string[] = []
+
+    // redactText needs a few milliseconds here, too little to compare with. The text is compared with an eighth of it
+    // redacted eight times: the same work, which takes about as long, so a busy machine interrupts both alike.
+    const [allBlocks, eighthEightTimes] = fastestTakingTurns(
+      () => {
+        lines = redactLines(text)
+      },
+      () => {
+        for (let time = 0; time < 8; time++) redactLines(eighth)
+      },
+    )
+
+    expect(lines.slice(0, 10)).toEqual(Array(10).fill('x'))
+    expect(lines.slice(10, -1).every((line) => line === '[REDACTED LINE]')).toBe(true)
+    // Comparing each header with each match takes about four times as long on the whole text.
+    expect(allBlocks).toBeLessThan(2 * eighthEightTimes)
+  }, 60_000)
 
   test('keeps the lines after a private key block on one line', () => {
     const block = `${PROBES.pemHeader}${keyBody}${footer}`

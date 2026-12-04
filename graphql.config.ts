@@ -10,7 +10,8 @@ function projectFactory(name: string, schemaName: string, project: string = 'app
         generates: {
           [`./packages/${project}/src/cli/api/graphql/${name}/generated/types.d.ts`]: {
             plugins: [
-              {'graphql-codegen-typescript-operation-types': {enumsAsTypes: true, useTypeImports: true}},
+              // graphql-codegen-typescript-operation-types, without the scalars that no operation uses.
+              {'./bin/graphql-codegen/operation-types-plugin.js': {enumsAsTypes: true, useTypeImports: true}},
               {
                 add: {
                   content:
