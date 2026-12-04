@@ -14,6 +14,9 @@ if (!version) {
 // An entry that several packages list goes under the first of these areas that lists it.
 const areaOfPackage = {app: 'App', store: 'Store', theme: 'Theme'}
 const areas = ['App', 'Store', 'Theme', 'CLI']
+// Only the packages that release together share the release's version. A package outside the
+// fixed group can have an old changelog section with the same version number.
+const releasedPackages = new Set(JSON.parse(readFileSync('.changeset/config.json', 'utf8')).fixed.flat())
 // Stable lines keep changesets' default formatter, which starts each entry with a commit hash.
 const commitPrefix = /^[0-9a-f]{7}: /
 
@@ -51,7 +54,9 @@ const entriesByArea = new Map(areas.map((area) => [area, []]))
 const seen = new Set()
 for (const directory of packageDirectories) {
   const changelogPath = join('packages', directory, 'CHANGELOG.md')
-  if (!existsSync(changelogPath)) continue
+  const manifestPath = join('packages', directory, 'package.json')
+  if (!existsSync(changelogPath) || !existsSync(manifestPath)) continue
+  if (!releasedPackages.has(JSON.parse(readFileSync(manifestPath, 'utf8')).name)) continue
   for (const entry of changelogEntries(readFileSync(changelogPath, 'utf8'))) {
     if (seen.has(entry)) continue
     seen.add(entry)
