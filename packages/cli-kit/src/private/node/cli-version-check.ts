@@ -16,7 +16,7 @@ interface CLIVersions {
 
 interface PackageMetadata {
   'dist-tags': {latest?: string}
-  versions: Record<string, {version: string; deprecated?: string}>
+  versions: Record<string, {version: string; deprecated?: string; engines?: {node?: string}}>
 }
 
 const pendingLookups = new Map<string, Promise<CLIVersions>>()
@@ -85,7 +85,10 @@ async function fetchAndCacheVersions(registry: string): Promise<CLIVersions> {
     if (!latest || !valid(latest) || !metadata.versions[latest]) {
       throw new Error('The npm registry did not return a stable latest CLI version.')
     }
-    const eligibleVersions = Object.keys(metadata.versions).filter((version) => !metadata.versions[version]?.deprecated)
+    const eligibleVersions = Object.keys(metadata.versions).filter((version) => {
+      const release = metadata.versions[version]
+      return !release?.deprecated && supportsRunningNode(release?.engines?.node)
+    })
     // The latest dist-tag gates rollout in its own major, so a rolled-back release is never selected.
     const eligibleRange = satisfies(latest, currentMajorRange) ? `${currentMajorRange} <=${latest}` : currentMajorRange
     const currentMajor = maxSatisfying(eligibleVersions, eligibleRange)
@@ -101,4 +104,10 @@ async function fetchAndCacheVersions(registry: string): Promise<CLIVersions> {
     cacheStore(failureCacheKey, '')
     return {}
   }
+}
+
+// A release whose engines exclude the running Node installs with a warning under npm and fails to install under
+// Yarn 1, so auto-upgrade must leave the CLI on the newest release that supports this Node.
+function supportsRunningNode(nodeRange: string | undefined): boolean {
+  return nodeRange === undefined || satisfies(process.version, nodeRange, {includePrerelease: true})
 }
