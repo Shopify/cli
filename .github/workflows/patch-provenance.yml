@@ -554,17 +554,22 @@ jobs:
               if (entryAt(mergedTree, path) !== entryAt(HEAD_SHA, path)) fail(`Its ${path} isn't main's ${origin} applied to ${BASE_REF}.`)
             }
             const changed = new Set(changes.map(({path}) => path))
-            const changedOnLine = new Set(changedFiles(lineHead, mergedTree).map(({path}) => path))
-            const leftOut = [...changedOnLine].filter((path) => !changed.has(path))
+            const leftOut = changedFiles(lineHead, mergedTree).map(({path}) => path).filter((path) => !changed.has(path))
             if (leftOut.length > 0) {
               fail(`It leaves out ${leftOut.join(', ')}, which main's ${origin} also changes. A backport brings the whole commit, so a fix that reached main together with other changes needs a maintainer.`)
             }
-            // Every change main's commit makes must be new to the line. One the line already has means
-            // the fix, or part of it, is already there, perhaps from a backport by hand under another
-            // changeset, which a release may have shipped.
-            const alreadyOnLine = [...changedByOrigin].filter((path) => !changedOnLine.has(path))
-            if (alreadyOnLine.length > 0) {
-              fail(`${BASE_REF} already has main's ${origin} changes to ${alreadyOnLine.join(', ')}, so the line already has this fix or part of it, perhaps from a backport by hand that a release may have shipped.`)
+            // Undoing the whole commit must restore the line's tree. If the line already contains
+            // one edit, undoing it also removes that edit, even when another edit in the same file is new.
+            let restoredTree
+            try {
+              restoredTree = git('merge-tree', '--write-tree', '--no-messages', `--merge-base=${origin}`, mergedTree, `${origin}^1`)
+            } catch (error) {
+              if (error.status === 1) fail(`Undoing main's ${origin} on the backport conflicts, so this check can't verify that the whole fix is new to ${BASE_REF}.`)
+              fail(`Couldn't undo main's ${origin} on the backport: ${error.stderr?.toString().trim() || error.message}`)
+            }
+            if (restoredTree !== git('rev-parse', `${lineHead}^{tree}`)) {
+              const paths = changedFiles(lineHead, restoredTree).map(({path}) => path)
+              fail(`Undoing main's ${origin} would also change ${paths.join(', ')} on ${BASE_REF}. The line may already have part of this fix.`)
             }
             // A changeset that reached main on its own, such as one added after its fix landed without
             // it, says nothing about which change it describes or whether the line has that change.
