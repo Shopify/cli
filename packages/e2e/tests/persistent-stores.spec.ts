@@ -2,7 +2,7 @@
 import {isProtectedStore, readPersistentStores} from '../setup/persistent-stores.js'
 import {E2E_STORES} from '../setup/constants.js'
 import {deleteDevStoreWithCli, isStoreAppsEmpty} from '../setup/store.js'
-import {e2eRunSegment} from '../setup/env.js'
+import {e2eAppName, e2eRunSegment} from '../setup/env.js'
 import {teardownAll} from '../setup/teardown.js'
 import {devDashboardAppUrl} from '../setup/app.js'
 import {cleanupTemporaryStore} from '../setup/temporary-store.js'
@@ -106,6 +106,13 @@ test('keeps app cleanup scoped to the run, attempt, and shard', () => {
   expect(e2eRunSegment({...env, E2E_SHARD: '1/2'})).toBe('r3fa1s1')
   expect(e2eRunSegment({...env, E2E_SHARD: '2/2'})).toBe('r3fa1s2')
   expect(e2eRunSegment({...env, GITHUB_RUN_ATTEMPT: '2', E2E_SHARD: '1/2'})).toBe('r3fa2s1')
+})
+
+test('keeps app names within 30 characters once run IDs need 8 base-36 digits', () => {
+  const env = {GITHUB_RUN_ID: String(36 ** 8 - 1), GITHUB_RUN_ATTEMPT: '9', E2E_SHARD: '6/6'}
+  const name = e2eAppName('hot-create', env)
+  expect(name).toMatch(/^E2E-hcrt-rzzzzzzzza9s6-[0-9a-z]{7}$/)
+  expect(name.length).toBeLessThanOrEqual(30)
 })
 
 test('uses the numeric remote app ID for cleanup links', async () => {

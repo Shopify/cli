@@ -154,7 +154,7 @@ async function primeCliAuth(page: Page, email: string, password: string, env: No
   spawnEnv.CI = ''
   spawnEnv.CODESPACES = 'true'
 
-  const ptyProcess = nodePty.spawn('node', [executables.cli, 'auth', 'login'], {
+  const ptyProcess = nodePty.spawn(executables.node, [executables.cli, 'auth', 'login'], {
     name: 'xterm-color',
     cols: 120,
     rows: 30,
