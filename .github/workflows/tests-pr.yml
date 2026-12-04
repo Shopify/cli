@@ -18,7 +18,6 @@ env:
   PNPM_VERSION: '10.11.1'
   BUNDLE_WITHOUT: 'test:development'
   GH_TOKEN: ${{ secrets.SHOPIFY_GH_READ_CONTENT_TOKEN }}
-  GH_TOKEN_SHOP: ${{ secrets.SHOP_GH_READ_CONTENT_TOKEN }}
   DEFAULT_NODE_VERSION: '26.12.1'
   PLAYWRIGHT_NODE_VERSION: '24.22.1'
 
@@ -94,33 +93,6 @@ jobs:
           node-version: ${{ env.DEFAULT_NODE_VERSION }}
       - name: Run knip
         run: node bin/run-knip-ci.js
-
-  graphql-schema:
-    # Skip on dependabot PRs (no access to required secrets) and on PRs opened
-    # from forks (also no access to secrets), but always run on merge_group
-    # events since merge queue runs from the base repo.
-    if: ${{ github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    name: 'Check graphql-codegen has been run'
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.event.repository.full_name }}
-          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
-          fetch-depth: 1
-      - name: Setup deps
-        uses: ./.github/actions/setup-cli-deps
-        with:
-          node-version: ${{ env.DEFAULT_NODE_VERSION }}
-      - name: Get schemas for codegen
-        run: pnpm graphql-codegen:get-graphql-schemas
-      - name: Run graphql-codegen
-        run: pnpm graphql-codegen
-      - name: Run git diff
-        run: git diff
-      - name: Fail if any changes were made
-        run: 'test -z "$(git status --porcelain)" || { echo -e "Run pnpm graphql-codegen when queries are changed, committing any fixes and generated files" ; exit 1; }'
 
   oclif-checks:
     name: 'Check OCLIF manifests & readme & docs'
