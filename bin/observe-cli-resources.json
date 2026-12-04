@@ -1,5 +1,5 @@
 {
-  "_comment": "Resources to keep in sync with the latest CLI version. Consumed by bin/update-observe.js, which fetches the live config for each resource and only patches the version-relevant fields (in-place: any X.Y.Z literal found in the name, raw SLI expression, or version filter is rewritten). For alerts and error projects, versionFilterColumn names the filter holding the CLI version.",
+  "_comment": "Resources that track the newest CLI release line. Consumed by bin/update-observe.js, which fetches the live config for each resource and only patches the version-relevant fields to match the line (bin/observe-version.js): versions in the name become X.Y.x, cli_version matchers in a raw SLI expression or histogram filters become the regex X[.]Y[.][0-9]+, and the version filter of an alert or error project starts with X.Y. SLIs also drop the job matcher on @shopify/(app|store):.*, and a traffic guard that multiplies becomes a filter. For alerts and error projects, versionFilterColumn names the filter holding the CLI version.",
   "endpoint": "https://shopify-monitoring.shopifycloud.com/query",
   "service": "cli",
   "resources": [
