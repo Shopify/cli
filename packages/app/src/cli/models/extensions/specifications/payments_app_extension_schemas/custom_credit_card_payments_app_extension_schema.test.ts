@@ -27,6 +27,7 @@ const config: CustomCreditCardPaymentsAppExtensionConfigType = {
   supports_3ds: true,
   test_mode_available: true,
   multiple_capture: true,
+  enforce_authorization_expiry: true,
   encryption_certificate_fingerprint: 'fingerprint',
   api_version: '2022-07',
   checkout_payment_method_fields: [],
@@ -44,10 +45,11 @@ const config: CustomCreditCardPaymentsAppExtensionConfigType = {
 describe('CustomCreditCardPaymentsAppExtensionSchema', () => {
   test('validates a configuration with valid fields', async () => {
     // When
-    const {success} = CustomCreditCardPaymentsAppExtensionSchema.safeParse(config)
+    const {success, data} = CustomCreditCardPaymentsAppExtensionSchema.safeParse(config)
 
     // Then
     expect(success).toBe(true)
+    expect(data?.enforce_authorization_expiry).toBe(true)
   })
 
   test('returns an error if no target is provided', async () => {
@@ -157,9 +159,24 @@ describe('customCreditCardPaymentsAppExtensionDeployConfig', () => {
       default_buyer_label: config.buyer_label,
       buyer_label_to_locale: config.buyer_label_translations,
       multiple_capture: config.multiple_capture,
+      enforce_authorization_expiry: config.enforce_authorization_expiry,
       checkout_payment_method_fields: config.checkout_payment_method_fields,
       checkout_hosted_fields: config.checkout_hosted_fields,
       ui_extension_handle: config.ui_extension_handle,
     })
+  })
+
+  test('maps enforce_authorization_expiry as undefined when not provided in extension configuration', async () => {
+    // Given
+    const configWithoutEnforceAuthorizationExpiry = {
+      ...config,
+      enforce_authorization_expiry: undefined,
+    }
+
+    // When
+    const result = await customCreditCardPaymentsAppExtensionDeployConfig(configWithoutEnforceAuthorizationExpiry)
+
+    // Then
+    expect(result?.enforce_authorization_expiry).toBeUndefined()
   })
 })
