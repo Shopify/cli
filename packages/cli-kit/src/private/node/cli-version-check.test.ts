@@ -225,6 +225,7 @@ test('does not select a release whose engines exclude the running Node version',
       await expect(checkForCLIVersions()).resolves.toEqual({
         latest: unsupportedVersion,
         currentMajor: currentMajorVersion,
+        latestNodeRange: `>${process.versions.node}`,
       })
       expect(versionToAutoUpgrade()).toBe(currentMajorVersion)
     },
@@ -246,6 +247,46 @@ test('keeps a release that declares no engines eligible', async () => {
     async () => {
       await expect(checkForCLIVersions()).resolves.toEqual({latest: newerVersion, currentMajor: newerVersion})
       expect(versionToAutoUpgrade()).toBe(newerVersion)
+    },
+  )
+})
+
+test('caches the Node range that the latest release needs with the versions', async () => {
+  const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  let requests = 0
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () => {
+      requests += 1
+      return HttpResponse.json({
+        'dist-tags': {latest},
+        versions: {[latest]: {version: latest, engines: {node: '>=22.20.0'}}},
+      })
+    }),
+    async () => {
+      const versions = {latest, currentMajor: latest, latestNodeRange: '>=22.20.0'}
+      await expect(checkForCLIVersions()).resolves.toEqual(versions)
+      await expect(checkForCLIVersions()).resolves.toEqual(versions)
+      expect(requests).toBe(1)
+    },
+  )
+})
+
+test('ignores a cached Node range once another lookup refreshes latest to a different release', async () => {
+  const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  const refreshedLatest = new SemVer(latest).inc('patch').version
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () =>
+      HttpResponse.json({
+        'dist-tags': {latest},
+        versions: {[latest]: {version: latest, engines: {node: '>=22.20.0'}}},
+      }),
+    ),
+    async () => {
+      await checkForCLIVersions()
+      // The generic latest-version lookup refreshes the same entry and caches no Node range.
+      confStore.cacheStore(latestCacheKey, refreshedLatest)
+
+      await expect(checkForCLIVersions()).resolves.toEqual({latest: refreshedLatest, currentMajor: latest})
     },
   )
 })
