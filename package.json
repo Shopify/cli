@@ -203,7 +203,7 @@
         "entry": [
           "bin/**/*.js",
           "configurations/vite.config.ts",
-          "internal-docs/**/*.mjs"
+          "internal-docs/**/*.{mjs,ts}"
         ],
         "ignoreBinaries": [
           "bin/*",
