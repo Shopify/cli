@@ -65,7 +65,6 @@
     "fs-extra": "^11.1.0",
     "graphql": "^16.14.2",
     "graphql-codegen-typescript-operation-types": "2.0.2",
-    "graphql-tag": "^2.12.7",
     "knip": "5.88.1",
     "liquidjs": "10.27.2",
     "node-fetch": "^3.3.2",
@@ -217,7 +216,6 @@
         ],
         "ignoreDependencies": [
           "@nx/workspace",
-          "graphql-tag",
           "pin-github-action"
         ],
         "ignore": [
