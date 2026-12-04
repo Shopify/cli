@@ -374,6 +374,51 @@ describe('file-watcher events', () => {
     },
   )
 
+  test('a change to the app config reloads it when chokidar reports the path with backslashes, as on Windows', async () => {
+    await inTemporaryDirectory(async (dir) => {
+      // Given
+      const configPath = joinPath(dir, 'shopify.app.toml')
+      const app = testAppLinked({
+        allExtensions: [],
+        directory: dir,
+        configPath,
+        configuration: {
+          ...DEFAULT_CONFIG,
+          extension_directories: ['extensions'],
+        } as any,
+      })
+
+      let eventHandler: any
+      const mockWatcher = {
+        on: vi.fn((event: string, listener: any) => {
+          if (event === 'all') {
+            eventHandler = listener
+          }
+          return mockWatcher
+        }),
+        close: vi.fn(() => Promise.resolve()),
+      }
+      vi.spyOn(chokidar, 'watch').mockReturnValue(mockWatcher as any)
+
+      const fileWatcher = new FileWatcher(app, outputOptions, 50)
+      const emitted = new Promise<WatcherEvent[]>((resolve) => {
+        fileWatcher.onChange((events) => {
+          if (events.length > 0) resolve(events)
+        })
+      })
+      await fileWatcher.start()
+      await flushPromises()
+
+      // When
+      await eventHandler('change', configPath.replace(/\//g, '\\'), undefined)
+
+      // Then
+      await expect(emitted).resolves.toEqual([
+        expect.objectContaining({type: 'extensions_config_updated', extensionPath: dir}),
+      ])
+    })
+  })
+
   test.each(multiEventTestCases)(
     'The event $name returns the expected WatcherEvent',
     async ({name, fileSystemEvents, expectedEvent}) => {

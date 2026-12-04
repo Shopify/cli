@@ -290,7 +290,7 @@ export class FileWatcher {
   private readonly handleFileEvent = (event: string, path: string) => {
     const startTime = startHRTime()
     const normalizedPath = normalizePath(path)
-    const isConfigAppPath = path === this.app.configPath
+    const isConfigAppPath = normalizedPath === normalizePath(this.app.configPath)
     const isExtensionToml = path.endsWith('.extension.toml')
 
     outputDebug(`🌀: ${event} ${path.replace(this.app.directory, '')}\n`)
@@ -370,7 +370,7 @@ export class FileWatcher {
     extensionHandle?: string,
   ) {
     const isExtensionToml = path.endsWith('.extension.toml')
-    const isConfigAppPath = path === this.app.configPath
+    const isConfigAppPath = normalizePath(path) === normalizePath(this.app.configPath)
 
     switch (event) {
       case 'change':
