@@ -1,4 +1,10 @@
-import {errorHandler, cleanStackFrameFilePath, addBugsnagMetadata, sendErrorToBugsnag} from './error-handler.js'
+import {
+  errorHandler,
+  cleanStackFrameFilePath,
+  addBugsnagMetadata,
+  sendErrorToBugsnag,
+  registerCleanBugsnagErrorsFromWithinPlugins,
+} from './error-handler.js'
 import * as metadata from './metadata.js'
 import {ciPlatform, cloudEnvironment, isUnitTest, macAddress} from './context/local.js'
 import {mockAndCaptureOutput} from './testing/output.js'
@@ -9,28 +15,41 @@ import {getLastSeenUserIdAfterAuth} from '../../private/node/session.js'
 import {GraphQLClientError} from '../../private/node/api/headers.js'
 
 import {settings} from '@oclif/core'
+import Bugsnag, {Breadcrumb, Event, OnErrorCallback} from '@bugsnag/js'
 import {beforeEach, describe, expect, test, vi} from 'vitest'
 
 const onNotify = vi.fn()
 const capturedEventHandler = vi.fn()
-let lastBugsnagEvent: {addMetadata: ReturnType<typeof vi.fn>; groupingHash?: string} | undefined
+let lastBugsnagEvent: Event | undefined
+let breadcrumbsOfNextBugsnagEvent: Breadcrumb[] = []
+let clientMetadataOfNextBugsnagEvent: {[section: string]: {[key: string]: unknown}} = {}
 
 vi.mock('process')
-vi.mock('@bugsnag/js', () => {
+vi.mock('@bugsnag/js', async (importOriginal) => {
+  const {default: realBugsnag} = await importOriginal<typeof import('@bugsnag/js')>()
+  const RealEvent = (realBugsnag as unknown as {Event: typeof Event}).Event
   return {
     default: {
+      Event: RealEvent,
       notify: (reportedError: any, eventHandler: any, callback: any) => {
         onNotify(reportedError)
-        // Create a mock event to pass to the event handler
-        const mockEvent = {
-          severity: '',
-          unhandled: false,
-          setUser: vi.fn(),
-          addMetadata: vi.fn(),
-        }
-        eventHandler(mockEvent)
-        capturedEventHandler(mockEvent)
-        lastBugsnagEvent = mockEvent as any
+        // A real event, with the breadcrumbs and the metadata that the client merges into each event
+        const event = RealEvent.create(
+          reportedError,
+          true,
+          {unhandled: false, severity: 'warning', severityReason: {type: 'handledException'}},
+          'notify()',
+          0,
+        )
+        event.breadcrumbs = breadcrumbsOfNextBugsnagEvent
+        Object.entries(clientMetadataOfNextBugsnagEvent).forEach(([section, values]) => {
+          event.addMetadata(section, values)
+        })
+        vi.spyOn(event, 'setUser')
+        vi.spyOn(event, 'addMetadata')
+        eventHandler(event)
+        capturedEventHandler(event)
+        lastBugsnagEvent = event
         callback(null)
       },
       isStarted: () => true,
@@ -60,6 +79,8 @@ beforeEach(() => {
   onNotify.mockClear()
   capturedEventHandler.mockClear()
   lastBugsnagEvent = undefined
+  breadcrumbsOfNextBugsnagEvent = []
+  clientMetadataOfNextBugsnagEvent = {}
   vi.mocked(settings).debug = false
   vi.mocked(isLocalEnvironment).mockReturnValue(false)
   vi.mocked(getLastSeenUserIdAfterAuth).mockResolvedValue('test-user-id-123')
@@ -215,6 +236,92 @@ describe('sends errors to Bugsnag', () => {
     expect(error.stack).toMatch(/^Error: In test/)
     expect(error.stack).not.toEqual(toThrow.stack)
     expect(onNotify).toHaveBeenCalledWith(res.error)
+  })
+
+  test('redacts Shopify credentials from the reported message and stack', async () => {
+    const toThrow = new Error('Invalid value "shpat_fake_token" for header "X-Shopify-Access-Token"')
+
+    const res = await sendErrorToBugsnag(toThrow, 'unexpected_error')
+
+    expect(res.reported).toEqual(true)
+    const {error} = res as any
+    expect(error.message).toEqual('Invalid value "*****" for header "X-Shopify-Access-Token"')
+    expect(error.stack).toMatch(/^Error: Invalid value "\*\*\*\*\*" for header "X-Shopify-Access-Token"\n/)
+    expect(error.stack).not.toContain('shpat_')
+    expect(onNotify).toHaveBeenCalledWith(error)
+  })
+
+  test('redacts Shopify credentials from string errors', async () => {
+    const res = await sendErrorToBugsnag('Wrong password shptka_fake_password', 'unexpected_error')
+
+    expect(res.reported).toEqual(true)
+    const {error} = res as any
+    expect(error.message).toEqual('Wrong password *****')
+    expect(error.stack).not.toContain('shptka_')
+  })
+
+  test('redacts Shopify credentials from the console output in the breadcrumbs', async () => {
+    breadcrumbsOfNextBugsnagEvent = [
+      {
+        message: 'Console output',
+        type: 'log',
+        timestamp: new Date(),
+        metadata: {severity: 'warn', '[0]': '╭─ error ─╮\n│ Invalid value "shpat_fake_token" for header │'},
+      },
+      {
+        message: 'Request sent',
+        type: 'request',
+        timestamp: new Date(),
+        metadata: {request: {headers: {'X-Shopify-Access-Token': 'shpat_fake_token'}}},
+      },
+    ]
+    const clientBreadcrumbs = breadcrumbsOfNextBugsnagEvent
+
+    await sendErrorToBugsnag(new Error('Invalid value "shpat_fake_token" for header'), 'unexpected_error')
+
+    expect(lastBugsnagEvent!.breadcrumbs).toEqual([
+      expect.objectContaining({
+        message: 'Console output',
+        metadata: {severity: 'warn', '[0]': '╭─ error ─╮\n│ Invalid value "*****" for header │'},
+      }),
+      expect.objectContaining({
+        message: 'Request sent',
+        metadata: {request: {headers: {'X-Shopify-Access-Token': '*****'}}},
+      }),
+    ])
+    expect(clientBreadcrumbs[1]!.metadata).toEqual({request: {headers: {'X-Shopify-Access-Token': 'shpat_fake_token'}}})
+  })
+
+  test('builds the grouping hash from the message without its Shopify tokens', async () => {
+    await metadata.addSensitiveMetadata(() => ({
+      commandStartOptions: {startTime: Date.now(), startCommand: 'theme push', startArgs: []},
+    }))
+
+    await sendErrorToBugsnag(
+      new Error('Invalid value "shpat_fake_token_value" for header "X-Shopify-Access-Token"'),
+      'unexpected_error',
+    )
+
+    expect(lastBugsnagEvent!.groupingHash).toEqual('theme:authentication:invalid-value-for-header-x-shopify-access')
+    expect(lastBugsnagEvent!.groupingHash).not.toMatch(/shpat|fake|token-value/)
+  })
+
+  test('redacts Shopify credentials from the metadata and the error message of the report', async () => {
+    const pluginMetadata = {
+      overriddenEnvironmentVariables: [{isSecret: true, key: 'PRIVATE_API_TOKEN', value: 'shpat_fake_token'}],
+    }
+    clientMetadataOfNextBugsnagEvent = {config: pluginMetadata}
+
+    await sendErrorToBugsnag(new Error('Request failed with atkn_2.fake-identity_token'), 'unexpected_error')
+
+    expect(lastBugsnagEvent!.errors[0]!.errorMessage).toEqual('Request failed with *****')
+    expect(lastBugsnagEvent!.getMetadata('config')).toEqual({
+      overriddenEnvironmentVariables: [{isSecret: true, key: 'PRIVATE_API_TOKEN', value: '*****'}],
+    })
+    const report = JSON.stringify(lastBugsnagEvent)
+    expect(report).not.toContain('shpat_')
+    expect(report).not.toContain('atkn_')
+    expect(pluginMetadata.overriddenEnvironmentVariables[0]!.value).toEqual('shpat_fake_token')
   })
 
   test('processes string instances', async () => {
@@ -375,5 +482,50 @@ describe('sends errors to Bugsnag', () => {
       error_code: undefined,
       error_class: 'Error',
     })
+  })
+})
+
+describe('registerCleanBugsnagErrorsFromWithinPlugins', () => {
+  test('redacts Shopify credentials from the events that plugins report on the shared Bugsnag client', async () => {
+    const config = {runHook: vi.fn().mockResolvedValue({successes: [], failures: []}), plugins: new Map()}
+    const bugsnagClient = Bugsnag as unknown as {Event: typeof Event; addOnError: (onError: OnErrorCallback) => void}
+    await registerCleanBugsnagErrorsFromWithinPlugins(config as any)
+    const onError = vi.mocked(bugsnagClient.addOnError).mock.lastCall![0]
+    const event = bugsnagClient.Event.create(
+      new Error('Deploy failed with atkn_fake_identity_token'),
+      true,
+      {unhandled: false, severity: 'warning', severityReason: {type: 'handledException'}},
+      'notify()',
+      0,
+    )
+    event.addMetadata('config', {overriddenEnvironmentVariables: [{key: 'TOKEN', value: 'shpat_fake_token'}]})
+    event.errors[0]!.stacktrace[0]!.code = {'12': "const token = 'shpat_fake_token'"}
+
+    await onError(event, () => {})
+
+    expect(event.errors[0]!.errorMessage).toEqual('Deploy failed with *****')
+    expect(event.errors[0]!.stacktrace[0]!.code).toEqual({'12': "const token = '*****'"})
+    expect(event.getMetadata('config')).toEqual({overriddenEnvironmentVariables: [{key: 'TOKEN', value: '*****'}]})
+  })
+
+  test('redacts Shopify credentials from the Command section that the CLI adds to the events of plugins', async () => {
+    await metadata.addPublicMetadata(() => ({cmd_theme_errors: 'Invalid value "shpat_fake_token" for header'}))
+    const config = {runHook: vi.fn().mockResolvedValue({successes: [], failures: []}), plugins: new Map()}
+    const bugsnagClient = Bugsnag as unknown as {Event: typeof Event; addOnError: (onError: OnErrorCallback) => void}
+    await registerCleanBugsnagErrorsFromWithinPlugins(config as any)
+    const onError = vi.mocked(bugsnagClient.addOnError).mock.lastCall![0]
+    const event = bugsnagClient.Event.create(
+      new Error('Theme upload failed'),
+      true,
+      {unhandled: false, severity: 'warning', severityReason: {type: 'handledException'}},
+      'notify()',
+      0,
+    )
+
+    await onError(event, () => {})
+
+    expect(event.getMetadata('Command')).toEqual(
+      expect.objectContaining({cmd_theme_errors: 'Invalid value "*****" for header'}),
+    )
   })
 })

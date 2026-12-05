@@ -407,6 +407,35 @@ describe('event tracking', () => {
     })
   })
 
+  test('does not send Shopify access tokens to Monorail', async () => {
+    await inProjectWithFile('package.json', async (args) => {
+      // Given
+      const accessToken = 'shpat_fake_token'
+      const commandContent = {command: 'dev', topic: 'theme'}
+      const argsWithPassword = args.concat(['--password', accessToken])
+      await startAnalytics({commandContent, args: argsWithPassword, currentTime: currentDate.getTime() - 100})
+
+      // When
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      await reportAnalyticsEvent({
+        config,
+        errorMessage: `Invalid value "${accessToken}" for header "X-Shopify-Access-Token"`,
+        exitMode: 'unexpected_error',
+      })
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const sensitivePayload = publishEventMock.mock.calls[0]![2]
+      expect(sensitivePayload.args).toContain('--password *****')
+      expect(sensitivePayload.error_message).toBe('Invalid value "*****" for header "X-Shopify-Access-Token"')
+      expect(JSON.stringify(publishEventMock.mock.calls[0])).not.toContain('shpat_')
+    })
+  })
+
   test('does not send store password environment flags to Monorail', async () => {
     await inProjectWithFile('package.json', async (args) => {
       const commandContent = {command: 'dev', topic: 'app'}
