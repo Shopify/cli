@@ -34,6 +34,8 @@ The CLI follows [semantic versioning](https://semver.org). Pick the bump type th
 | `minor` | New feature or behaviour that is backwards-compatible |
 | `major` | Breaking change to a stable interface (see table below) |
 
+CI checks the bump against what the pull request changes in the commands, as recorded in the oclif manifests. A `patch` changeset can't come with a new command, flag, alias, environment variable, option value, argument or `--json` output field, hidden ones included, or with a hidden one made visible. A `patch` or `minor` changeset can't come with one that is removed, renamed or made required, with a new required flag or argument, or with a new limit on how an existing one is used, such as a list of values, a flag it can't be combined with, or no more repeats. Hiding one, or keeping its old name as an alias, doesn't remove it. Pull requests without a changeset aren't checked.
+
 ### What counts as a breaking change
 
 The following interfaces are **stable** — any incompatible change to them requires a `major` bump:
