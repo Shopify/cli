@@ -28,6 +28,7 @@ import {
   checkForCLIVersions,
   getCachedCurrentMajorCLIVersion,
   getCachedLatestCLINodeRange,
+  hasCachedLatestCLINodeRange,
 } from '../../private/node/cli-version-check.js'
 import {supportsRunningNode} from '../../private/node/cli-version-cache.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
@@ -256,7 +257,10 @@ export async function warnIfUpgradeAvailable(): Promise<void> {
   const newerVersion = checkForCachedNewVersion('@shopify/cli', CLI_KIT_VERSION)
   if (!newerVersion) return
   // Homebrew upgrades install the formula, which brings the Node it runs on.
-  const nodeRange = inferPackageManagerForGlobalCLI() === 'homebrew' ? undefined : getCachedLatestCLINodeRange()
+  const homebrew = inferPackageManagerForGlobalCLI() === 'homebrew'
+  // A latest version that another lookup cached waits until prerun's lookup caches its Node range.
+  if (!homebrew && !hasCachedLatestCLINodeRange()) return
+  const nodeRange = homebrew ? undefined : getCachedLatestCLINodeRange()
   if (nodeRange && !supportsRunningNode(nodeRange)) {
     await warnThatLatestNeedsNewerNode(newerVersion, nodeRange)
     return
@@ -294,7 +298,12 @@ async function warnThatLatestNeedsNewerNode(latest: string, nodeRange: string): 
  * @throws AbortError when no newer release supports the running Node.
  */
 async function versionForRunningNode(): Promise<string | undefined> {
-  const {latest, currentMajor, latestNodeRange} = (await checkForCLIVersions()) ?? {}
+  // A release can ship after the cached lookup, and the install takes whatever `latest` is then, so look again. When
+  // the registry doesn't answer, a fresh cached lookup still knows which Node the latest release it saw needs, even
+  // without a target for this Node, as after a switch to another Node.
+  const refreshed = (await checkForCLIVersions({refresh: true})) ?? {}
+  const cached = refreshed.latest ? undefined : await checkForCLIVersions({includeCurrentMajor: false})
+  const {latest, currentMajor, latestNodeRange} = cached ?? refreshed
   if (!latest || !latestNodeRange || !semverLt(CLI_KIT_VERSION, latest) || supportsRunningNode(latestNodeRange)) {
     return undefined
   }

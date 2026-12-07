@@ -27,6 +27,15 @@ export function getCLIVersionCacheKey(registry: string, versionRange?: string): 
   return `npm-package-@shopify/cli${versionRange ? `@${versionRange}` : ''}:registry:${hashString(registry)}`
 }
 
+/**
+ * The cache key for the upgrade target in `versionRange`: the newest release there whose `engines` admit the running
+ * Node. It names the running Node, because a target picked under one Node can exclude another, and older CLIs cache a
+ * target picked without that check under the same key without it.
+ */
+export function getCLIUpgradeTargetCacheKey(registry: string, versionRange: string): PackageVersionKey {
+  return `${getCLIVersionCacheKey(registry, versionRange)}:node:${process.version}`
+}
+
 export function getCLINodeRangeCacheKey(registry: string): PackageVersionKey {
   return `${getCLIVersionCacheKey(registry)}:node`
 }
@@ -37,9 +46,13 @@ export function getPublicCLIVersionCacheKey(registry: string, versionRange?: str
   return versionRange ? `${latestCacheKey}:range:${versionRange}` : latestCacheKey
 }
 
+/**
+ * A fresh cached version: the latest release, or, with a range, the upgrade target in it for the running Node.
+ */
 export function getCachedCLIVersion(versionRange?: string, registry = currentRegistry): string | undefined {
   if (!registry) return undefined
-  const cached = cacheRetrieve(getCLIVersionCacheKey(registry, versionRange))
+  const cacheKey = versionRange ? getCLIUpgradeTargetCacheKey(registry, versionRange) : getCLIVersionCacheKey(registry)
+  const cached = cacheRetrieve(cacheKey)
   if (
     cached &&
     valid(cached.value) &&
@@ -68,12 +81,25 @@ export function cliNodeRangeCacheValue(version: string, nodeRange: string | unde
  * Undefined when the release declares none, or when nothing fresh is cached for it.
  */
 export function getCachedCLINodeRange(version: string, registry = currentRegistry): string | undefined {
+  const nodeRange = cachedCLINodeRangeEntry(version, registry)
+  return nodeRange === '' ? undefined : nodeRange
+}
+
+/**
+ * Whether the version lookup cached a fresh entry for the Node range of `version`, including one saying it declares
+ * none. Other lookups, such as older CLIs', cache a latest version without it.
+ */
+export function hasCachedCLINodeRange(version: string, registry = currentRegistry): boolean {
+  return cachedCLINodeRangeEntry(version, registry) !== undefined
+}
+
+function cachedCLINodeRangeEntry(version: string, registry: string | undefined): string | undefined {
   if (!registry) return undefined
   const cached = cacheRetrieve(getCLINodeRangeCacheKey(registry))
   if (!cached || Date.now() - cached.timestamp >= cacheExpiryMs) return undefined
   const separator = cached.value.indexOf(' ')
   if (separator === -1 || cached.value.slice(0, separator) !== version) return undefined
-  return cached.value.slice(separator + 1) || undefined
+  return cached.value.slice(separator + 1)
 }
 
 /**
