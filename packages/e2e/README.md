@@ -40,6 +40,8 @@ To select one shard locally:
 pnpm --filter e2e exec playwright test --project remote --shard 1/2
 ```
 
+Set `E2E_CLI_BIN` to the `bin/run.js` of an installed `@shopify/cli` to test it instead of the source CLI. Release E2E does this with the release tarball installed globally. Apps are still created from the source `create-app` with `--local`, and the login turns the installed CLI's auto-upgrade off first.
+
 ## Store lifecycle coverage
 
 `tests/store-lifecycle.spec.ts` is the one exception to store reuse. It creates one temporary development store with `store create dev --json`, checks it with `store list --json`, and deletes it with `store delete --force --json`. It requires confirmed deletion and checks that the store is absent from the active store list. It runs once across the two remote shards and needs one free store slot in the E2E organization.

@@ -48,12 +48,15 @@ test.describe('auth diagnostics', () => {
     expect(attempts).toBe(2)
   })
 
-  test('marks only device login, page-load and login form failures as retryable', () => {
+  test('marks only device login, page-load, login form and prewarm destination failures as retryable', () => {
     expect(new AuthSetupError('device-code-generation', 'timeout').retryable).toBe(true)
     expect(new AuthSetupError('browser-login', 'page-load').retryable).toBe(true)
     expect(new AuthSetupError('browser-login', 'login-form').retryable).toBe(true)
     expect(new AuthSetupError('session-prewarm', 'admin-page-load').retryable).toBe(true)
+    expect(new AuthSetupError('session-prewarm', 'admin-unexpected-url').retryable).toBe(true)
+    expect(new AuthSetupError('session-prewarm', 'admin-unexpected-url', 429).retryable).toBe(false)
     expect(new AuthSetupError('browser-login', 'webauthn-setup').retryable).toBe(false)
+    expect(new AuthSetupError('configuration', 'autoupgrade-off').retryable).toBe(false)
   })
 
   test('does not retry deterministic authentication failures', async () => {

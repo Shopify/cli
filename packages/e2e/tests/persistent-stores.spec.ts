@@ -2,14 +2,14 @@
 import {isProtectedStore, readPersistentStores} from '../setup/persistent-stores.js'
 import {E2E_STORES} from '../setup/constants.js'
 import {deleteDevStoreWithCli, isStoreAppsEmpty} from '../setup/store.js'
-import {e2eAppName, e2eRunSegment} from '../setup/env.js'
+import {e2eAppName, e2eRunSegment, installedCliBin} from '../setup/env.js'
 import {teardownAll} from '../setup/teardown.js'
 import {devDashboardAppUrl} from '../setup/app.js'
 import {cleanupTemporaryStore} from '../setup/temporary-store.js'
 import {expect, test, type Page} from '@playwright/test'
 import {mkdtemp, rm, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {join, resolve} from 'node:path'
 import type {CLIProcess} from '../setup/cli.js'
 
 const stores = Object.values(E2E_STORES)
@@ -113,6 +113,12 @@ test('keeps app names within 30 characters once run IDs need 8 base-36 digits', 
   const name = e2eAppName('hot-create', env)
   expect(name).toMatch(/^E2E-hcrt-rzzzzzzzza9s6-[0-9a-z]{7}$/)
   expect(name.length).toBeLessThanOrEqual(30)
+})
+
+test('tests the installed CLI that E2E_CLI_BIN names, and the source CLI without it', () => {
+  expect(installedCliBin({})).toBeUndefined()
+  expect(installedCliBin({E2E_CLI_BIN: ' '})).toBeUndefined()
+  expect(installedCliBin({E2E_CLI_BIN: ' /opt/cli/bin/run.js '})).toBe(resolve('/opt/cli/bin/run.js'))
 })
 
 test('uses the numeric remote app ID for cleanup links', async () => {

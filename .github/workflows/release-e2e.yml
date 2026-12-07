@@ -121,7 +121,6 @@ jobs:
   e2e:
     name: E2E on ${{ matrix.system }} (shard ${{ matrix.shard }})
     needs: [commit, tarball]
-    if: false
     runs-on: ${{ matrix.os }}
     # Leave room for setup, the local tests, reports and cleanup around the remote tests' global
     # timeout.
