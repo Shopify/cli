@@ -1,5 +1,13 @@
 # @shopify/store
 
+## 5.2.2
+
+### Patch Changes
+
+- Updated dependencies
+  - @shopify/organizations@5.2.2
+  - @shopify/cli-kit@5.2.2
+
 ## 5.2.1
 
 ### Patch Changes
