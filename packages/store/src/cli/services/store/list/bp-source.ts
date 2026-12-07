@@ -8,6 +8,7 @@ import {
   type ListAccessibleShopsQuery,
 } from '../../../api/graphql/business-platform-organizations/generated/list_accessible_shops.js'
 import {type ShopFilterInput} from '../../../api/graphql/business-platform-organizations/generated/types.js'
+import {uniqBy} from '@shopify/cli-kit/common/array'
 import {extractHost} from '@shopify/cli-kit/common/url'
 import {type Organization} from '@shopify/organizations'
 
@@ -15,51 +16,68 @@ interface ListBusinessPlatformStoresOptions {
   token: string
   organization: Organization
   storeType?: StoreTypeFilter
+  // Business Platform returns only the stores that match this search term.
+  search?: string
+  // Also lists the active stores that the organization can access as a collaborator, unless storeType narrows the
+  // list to one type. `store list` leaves this off.
+  includeCollaborators?: boolean
 }
 
 interface BusinessPlatformStoreListResult {
   entries: StoreListEntry[]
-  // True when the selected organization had more stores than we fetched (server-side limited).
+  // True when the selected organization had more stores than we return.
   hasMore: boolean
 }
 
 export async function listBusinessPlatformStores(
   options: ListBusinessPlatformStoresOptions,
 ): Promise<BusinessPlatformStoreListResult> {
-  const {entries, hasMore} = await fetchOrganizationStores(options.token, options.organization, options.storeType)
+  const {entries, hasMore} = await fetchOrganizationStores(options)
+  const newestEntries = entries.sort(byCreatedAtDescending)
 
+  // The owned and the collaborator pages together can have more stores than we can display.
   return {
-    entries: entries.sort(byCreatedAtDescending),
-    hasMore,
+    entries: newestEntries.slice(0, STORE_LIST_LIMIT),
+    hasMore: hasMore || newestEntries.length > STORE_LIST_LIMIT,
   }
 }
 
 // Fetches one server-sorted page of the selected organization's newest stores. The page size is the
 // maximum number of stores we can display, and hasMore reflects whether more stores exist beyond it.
-async function fetchOrganizationStores(
-  token: string,
-  organization: Organization,
-  storeType: StoreTypeFilter | undefined,
-): Promise<{entries: StoreListEntry[]; hasMore: boolean}> {
+// With includeCollaborators and no storeType, a second page has the stores that the organization can
+// access as a collaborator, which Business Platform returns only for the collaborator store type. A
+// storeType leaves that page out: its stores aren't of the requested type, and for the collaborator
+// type the first page already lists them.
+async function fetchOrganizationStores({
+  token,
+  organization,
+  storeType,
+  search,
+  includeCollaborators = false,
+}: ListBusinessPlatformStoresOptions): Promise<{entries: StoreListEntry[]; hasMore: boolean}> {
   const unauthorizedHandler = businessPlatformTokenRefreshHandler()
 
   const result = await organizationStoresRequestDoc(organization, {
     query: ListAccessibleShops,
     token,
-    variables: {first: STORE_LIST_LIMIT, filters: shopFilters(storeType)},
+    variables: {
+      first: STORE_LIST_LIMIT,
+      filters: shopFilters(storeType),
+      includeCollaborators: includeCollaborators && !storeType,
+      ...(search ? {search} : {}),
+    },
     unauthorizedHandler,
   })
 
-  const accessibleShops = result.organization?.accessibleShops
-  if (!accessibleShops) return {entries: [], hasMore: false}
+  const connections = [result.organization?.accessibleShops, result.organization?.collaboratorShops]
+  const entries = connections.flatMap((connection) =>
+    (connection?.edges ?? []).flatMap((edge) => toStoreListEntry(edge.node, organization) ?? []),
+  )
 
-  const entries: StoreListEntry[] = []
-  for (const edge of accessibleShops.edges) {
-    const entry = toStoreListEntry(edge.node, organization)
-    if (entry) entries.push(entry)
+  return {
+    entries: uniqBy(entries, 'store'),
+    hasMore: connections.some((connection) => connection?.pageInfo.hasNextPage ?? false),
   }
-
-  return {entries, hasMore: accessibleShops.pageInfo.hasNextPage}
 }
 
 function shopFilters(storeType: StoreTypeFilter | undefined): ShopFilterInput[] {
