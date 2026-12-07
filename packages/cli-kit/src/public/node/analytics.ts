@@ -13,6 +13,7 @@ import {
   RuntimeData,
 } from '../../private/node/analytics/storage.js'
 import {getEnvironmentData, getSensitiveEnvironmentData} from '../../private/node/analytics.js'
+import {redactShopifyTokens} from '../../private/node/analytics/redact.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {recordMetrics} from '../../private/node/otel-metrics.js'
 import {runWithRateLimit} from '../../private/node/conf-store.js'
@@ -271,8 +272,7 @@ function sanitizePayload<T>(payload: T): T {
   // escaped. Every flag rule below matches that escaped form first, and its bare-value alternative
   // treats a JSON escape as part of the value, so a value can never be redacted only halfway or leave
   // behind a string that no longer parses.
-  const sanitizedPayloadString = payloadString
-    .replace(/shptka_\w*/g, '*****')
+  const sanitizedPayloadString = redactShopifyTokens(payloadString)
     .replace(/(--store-password(?:=|\s+))(?:\\"[^"\\]*\\"|'[^']*'|(?:\\.|[^\s"\\])+)/g, '$1*****')
     .replace(/((?:store-password|SHOPIFY_FLAG_STORE_PASSWORD)\\?":\\?")[^"\\]*/g, '$1*****')
     .replace(/(--signup(?:=|\s+))(?:\\"[^"\\]*\\"|'[^']*'|(?:\\.|[^\s"\\])+)/g, '$1*****')
