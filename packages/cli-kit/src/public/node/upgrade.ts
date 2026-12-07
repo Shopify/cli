@@ -24,7 +24,12 @@ import {isCI} from './system.js'
 import {globalCLIVersion, isPreReleaseVersion, isMajorVersionChange, availableHomebrewCLIVersion} from './version.js'
 import {AbortError} from './error.js'
 import {getAutoUpgradeEnabled, setAutoUpgradeEnabled, runAtMinimumInterval} from '../../private/node/conf-store.js'
-import {getCachedCurrentMajorCLIVersion} from '../../private/node/cli-version-check.js'
+import {
+  checkForCLIVersions,
+  getCachedCurrentMajorCLIVersion,
+  getCachedLatestCLINodeRange,
+} from '../../private/node/cli-version-check.js'
+import {supportsRunningNode} from '../../private/node/cli-version-cache.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {lt as semverLt, SemVer} from 'semver'
 import type {UpgradeResult} from './upgrade/types.js'
@@ -116,7 +121,9 @@ export async function upgradeCLI(options: RunCLIUpgradeOptions = {}): Promise<Up
   // Generate the install command for the global CLI and execute it
   if (isGlobal) {
     const packageManager = inferPackageManagerForGlobalCLI()
-    const installCommand = cliInstallCommand(options.version ?? 'latest')
+    // Homebrew installs its formula, which brings the Node it runs on.
+    const version = options.version ?? (packageManager === 'homebrew' ? undefined : await versionForRunningNode())
+    const installCommand = cliInstallCommand(version ?? 'latest')
     if (!installCommand || packageManager === 'unknown') {
       throw new Error('Could not determine the package manager')
     }
@@ -129,7 +136,7 @@ export async function upgradeCLI(options: RunCLIUpgradeOptions = {}): Promise<Up
     // the registry, because the post-install verification below needs an expected version
     // even when no fresh cached one exists.
     const newerVersion =
-      options.version ??
+      version ??
       (packageManager === 'homebrew'
         ? await availableHomebrewCLIVersion()
         : await checkForNewVersion('@shopify/cli', CLI_KIT_VERSION, {cacheExpiryInHours: 24}))
@@ -248,12 +255,62 @@ export async function warnIfUpgradeAvailable(): Promise<void> {
 
   const newerVersion = checkForCachedNewVersion('@shopify/cli', CLI_KIT_VERSION)
   if (!newerVersion) return
+  // Homebrew upgrades install the formula, which brings the Node it runs on.
+  const nodeRange = inferPackageManagerForGlobalCLI() === 'homebrew' ? undefined : getCachedLatestCLINodeRange()
+  if (nodeRange && !supportsRunningNode(nodeRange)) {
+    await warnThatLatestNeedsNewerNode(newerVersion, nodeRange)
+    return
+  }
   const isMajor = isMajorVersionChange(CLI_KIT_VERSION, newerVersion)
   if (getAutoUpgradeEnabled() && !isMajor) return
 
   await runAtMinimumInterval('warn-on-available-upgrade', {days: 1}, async () => {
     outputWarn(getOutputUpdateCLIReminder(newerVersion, isMajor))
   })
+}
+
+/**
+ * Offers the newest release that supports the running Node, unless auto-upgrade installs it anyway, and says which
+ * Node the latest release needs.
+ *
+ * @param latest - The latest release, newer than the running version.
+ * @param nodeRange - The Node range in the latest release's `engines`, which excludes the running Node.
+ */
+async function warnThatLatestNeedsNewerNode(latest: string, nodeRange: string): Promise<void> {
+  const supported = getCachedCurrentMajorCLIVersion()
+  const offer = !getAutoUpgradeEnabled() && supported && semverLt(CLI_KIT_VERSION, supported) ? supported : undefined
+  await runAtMinimumInterval('warn-on-available-upgrade', {days: 1}, async () => {
+    const needs = `${latestNeedsNewerNode(latest, nodeRange)} Upgrade Node to use it.`
+    outputWarn(offer ? `${getOutputUpdateCLIReminder(offer)}\n${needs}` : needs)
+  })
+}
+
+/**
+ * Picks the release a manual upgrade installs when the latest release's `engines` exclude the running Node: the
+ * newest release in the current major that supports it.
+ *
+ * @returns The version to install, or undefined to install `latest` because it supports the running Node or the
+ * lookup can't tell.
+ * @throws AbortError when no newer release supports the running Node.
+ */
+async function versionForRunningNode(): Promise<string | undefined> {
+  const {latest, currentMajor, latestNodeRange} = (await checkForCLIVersions()) ?? {}
+  if (!latest || !latestNodeRange || !semverLt(CLI_KIT_VERSION, latest) || supportsRunningNode(latestNodeRange)) {
+    return undefined
+  }
+  const needs = latestNeedsNewerNode(latest, latestNodeRange)
+  if (currentMajor && semverLt(CLI_KIT_VERSION, currentMajor)) {
+    outputInfo(`${needs} Upgrading to ${currentMajor}, the newest version that supports it.`)
+    return currentMajor
+  }
+  throw new AbortError(
+    needs,
+    outputContent`Upgrade Node, then run ${outputToken.genericShellCommand('shopify upgrade')} again.`,
+  )
+}
+
+function latestNeedsNewerNode(latest: string, nodeRange: string): string {
+  return `Version ${latest} needs Node ${nodeRange}, and this is Node ${process.versions.node}.`
 }
 
 /**
