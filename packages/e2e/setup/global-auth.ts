@@ -6,7 +6,7 @@
  */
 
 import {isVisibleWithin} from './browser.js'
-import {executables, globalLog, installedCliBin} from './env.js'
+import {executables, globalLog} from './env.js'
 import {authStatePaths} from './auth-state.js'
 import {
   AuthSetupError,
@@ -117,16 +117,6 @@ async function authenticateOnce({
     env: processEnv,
     reject: false,
   })
-
-  // The login runs without CI so the CLI prompts, which would also let an installed CLI upgrade
-  // itself to the newest release after the login and replace the CLI under test.
-  if (installedCliBin()) {
-    try {
-      await execa('node', [executables.cli, 'config', 'autoupgrade', 'off'], {env: processEnv})
-    } catch (_error) {
-      throw new AuthSetupError('configuration', 'autoupgrade-off')
-    }
-  }
 
   const spawnEnv: {[key: string]: string} = {}
   for (const [key, value] of Object.entries(processEnv)) {

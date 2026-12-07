@@ -71,22 +71,11 @@ export const directories = {
   },
 }
 
-/**
- * The installed CLI that E2E_CLI_BIN names (the `bin/run.js` of an installed `@shopify/cli`, such as
- * a release tarball installed globally), or undefined when the tests run the CLI from source.
- */
-export function installedCliBin(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const bin = env.E2E_CLI_BIN?.trim()
-  return bin ? path.resolve(bin) : undefined
-}
-
 export const executables = {
   // Pseudo-terminals start this Node. On Windows, node-pty looks for a relative command on PATH by its
   // exact file name, without adding .exe, so it can't find `node`.
   node: process.execPath,
-  cli: installedCliBin() ?? path.resolve(__dirname, '../../../packages/cli/bin/run.js'),
-  // Apps are created from source even when testing an installed CLI: an unreleased CLI writes its own
-  // version, not yet on npm, into a new app's dependencies, so the app's install would fail.
+  cli: path.resolve(__dirname, '../../../packages/cli/bin/run.js'),
   createApp: path.resolve(__dirname, '../../../packages/create-app/bin/run.js'),
 }
 

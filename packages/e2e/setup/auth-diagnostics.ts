@@ -87,7 +87,7 @@ function isRetryableAuthFailure(stage: AuthStage, reason: string): boolean {
     (stage === 'device-code-generation' && reason === 'timeout') ||
     (stage === 'browser-login' &&
       (reason === 'page-load' || reason === 'login-form' || reason === 'cli-confirmation-timeout')) ||
-    (stage === 'session-prewarm' && (reason.endsWith('-page-load') || reason.endsWith('-unexpected-url')))
+    (stage === 'session-prewarm' && reason.endsWith('-page-load'))
   )
 }
 
