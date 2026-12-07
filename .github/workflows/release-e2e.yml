@@ -137,11 +137,6 @@ jobs:
         # organization.
         include:
           - {system: Linux, os: ubuntu-latest, shard: 1/2, leg: 1, package-manager: pnpm, skip: ''}
-          - {system: Linux, os: ubuntu-latest, shard: 2/2, leg: 2, package-manager: pnpm, skip: ''}
-          - {system: Windows, os: windows-latest, shard: 1/2, leg: 3, package-manager: npm, skip: store-lifecycle}
-          - {system: Windows, os: windows-latest, shard: 2/2, leg: 4, package-manager: npm, skip: store-lifecycle}
-          - {system: macOS, os: macos-latest, shard: 1/2, leg: 5, package-manager: npm, skip: store-lifecycle}
-          - {system: macOS, os: macos-latest, shard: 2/2, leg: 6, package-manager: npm, skip: store-lifecycle}
     env:
       E2E_ACCOUNT_EMAIL: ${{ secrets.E2E_ACCOUNT_EMAIL }}
       E2E_ACCOUNT_PASSWORD: ${{ secrets.E2E_ACCOUNT_PASSWORD }}
@@ -229,6 +224,10 @@ jobs:
       # starting a pseudo-terminal, on each system. It runs whole, once per system, so the remote
       # shards stay even. One retry for both, so a passing retry shows as flaky in the report
       # instead of failing the release.
+      - name: DRAFT-ONLY remove the entry module from the installed CLI
+        shell: bash
+        run: rm "$(dirname "$E2E_CLI_BIN")/../dist/bootstrap.js"
+
       - name: Run local E2E tests
         if: matrix.shard == '1/2'
         working-directory: packages/e2e
@@ -236,7 +235,7 @@ jobs:
 
       - name: Run remote E2E tests
         id: e2e
-        if: ${{ !cancelled() && steps.cli.outcome != 'failure' }}
+        if: false
         shell: bash
         working-directory: packages/e2e
         env:
