@@ -5,6 +5,10 @@ name: Release E2E
 # remote tests use real Shopify accounts and stores, through the same secrets as that workflow's
 # E2E tests.
 #
+# The tests run the @shopify/cli tarball a release would publish, installed globally as users install
+# it. Commits whose E2E harness can't test an installed CLI run it from source instead, with a
+# warning.
+#
 # `edited` covers a pull request retargeted to a stable line. It runs on every edit: skipping the
 # gate on the others would record a skipped "Release E2E", which counts as passing and replaces the
 # last run.
@@ -16,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       branch-or-tag:
-        description: 'Branch or tag to test, such as stable/5.2 or 5.2.0'
+        description: 'Branch or tag to test, such as main or stable/5.3'
         type: string
         required: true
 
@@ -67,11 +71,55 @@ jobs:
           echo "Testing $BRANCH_OR_TAG at $SHA"
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
+  tarball:
+    name: Build the release tarball
+    needs: commit
+    # Fork pull requests get no secrets, so their tests don't run and the gate fails.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    outputs:
+      tarball: ${{ steps.build.outputs.tarball }}
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.commit.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify the checked-out commit
+        env:
+          SHA: ${{ needs.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA=$(git rev-parse HEAD)
+          if [ "$HEAD_SHA" != "$SHA" ]; then
+            echo "::error::Checked out $HEAD_SHA instead of $SHA."
+            exit 1
+          fi
+
+      - name: Check the E2E harness can test an installed CLI
+        id: harness
+        run: |
+          set -euo pipefail
+          if grep -q E2E_CLI_BIN packages/e2e/setup/env.ts && [ -f .github/actions/build-cli-tarball/action.yml ]; then
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::This commit's E2E harness can't test an installed CLI, so the tests run the CLI from source."
+            echo "installed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the release tarball
+        id: build
+        if: steps.harness.outputs.installed == 'true'
+        uses: ./.github/actions/build-cli-tarball
+        with:
+          artifact-name: release-e2e-cli-${{ needs.commit.outputs.sha }}
+
   e2e:
     name: E2E on ${{ matrix.system }} (shard ${{ matrix.shard }})
-    needs: commit
-    # Fork pull requests get no secrets. The gate then fails, since a release can't skip these tests.
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: [commit, tarball]
     runs-on: ${{ matrix.os }}
     # Leave room for setup, the local tests, reports and cleanup around the remote tests' global
     # timeout.
@@ -145,6 +193,37 @@ jobs:
         working-directory: packages/e2e
         run: chmod +x "$(node -p "require('path').dirname(require.resolve('node-pty/package.json'))")"/prebuilds/darwin-*/spawn-helper
 
+      - name: Download the release tarball
+        if: needs.tarball.outputs.tarball != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: release-e2e-cli-${{ needs.commit.outputs.sha }}
+          path: ${{ runner.temp }}/cli-tarball
+
+      # The harness runs the installed package's bin/run.js with Node, as the global `shopify` command
+      # does. Patch QA runs that command itself on every system.
+      - name: Install the release tarball globally
+        id: cli
+        if: needs.tarball.outputs.tarball != ''
+        shell: bash
+        env:
+          TARBALL: ${{ runner.temp }}/cli-tarball/${{ needs.tarball.outputs.tarball }}
+          VERSION: ${{ needs.tarball.outputs.version }}
+        run: |
+          set -euo pipefail
+          # One retry: the tarball's dependencies come from the npm registry.
+          npm install -g "$TARBALL" --registry=https://registry.npmjs.org/ ||
+            npm install -g "$TARBALL" --registry=https://registry.npmjs.org/
+          CLI_BIN="$(npm root -g)/@shopify/cli/bin/run.js"
+          echo "E2E_CLI_BIN=$CLI_BIN" >> "$GITHUB_ENV"
+          OUTPUT=$(node "$CLI_BIN" version)
+          echo "$OUTPUT"
+          # One whole token, so 5.1.1 doesn't match 5.1.10.
+          if ! tr -s ' \t\r' '\n' <<< "$OUTPUT" | grep -Fxq "$VERSION"; then
+            echo "::error::Expected @shopify/cli $VERSION from the tarball, got: $OUTPUT"
+            exit 1
+          fi
+
       # The local project needs no account. It checks the harness and the CLI's basics, such as
       # starting a pseudo-terminal, on each system. It runs whole, once per system, so the remote
       # shards stay even. One retry for both, so a passing retry shows as flaky in the report
@@ -156,7 +235,7 @@ jobs:
 
       - name: Run remote E2E tests
         id: e2e
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.cli.outcome != 'failure' }}
         shell: bash
         working-directory: packages/e2e
         env:
@@ -168,6 +247,21 @@ jobs:
           ARGS=(--project remote --shard "$SHARD" --retries 1 --global-timeout 2100000)
           if [ -n "$SKIP" ]; then ARGS+=(--grep-invert "$SKIP"); fi
           pnpm exec playwright test "${ARGS[@]}"
+
+      # An installed CLI can upgrade itself. The harness turns that off before the login, the one CLI
+      # run without CI; this catches anything else that replaced the CLI under test.
+      - name: Check the CLI under test is still the tarball's
+        if: ${{ !cancelled() && steps.cli.outcome == 'success' }}
+        shell: bash
+        env:
+          VERSION: ${{ needs.tarball.outputs.version }}
+        run: |
+          set -euo pipefail
+          OUTPUT=$(node "$E2E_CLI_BIN" version)
+          if ! tr -s ' \t\r' '\n' <<< "$OUTPUT" | grep -Fxq "$VERSION"; then
+            echo "::error::The tests started with @shopify/cli $VERSION from the tarball, and it now reports: $OUTPUT"
+            exit 1
+          fi
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@v4
@@ -201,11 +295,11 @@ jobs:
 
   gate:
     name: Release E2E
-    needs: [commit, e2e]
+    needs: [commit, tarball, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Verify the tests passed on every system
-        if: needs.commit.result != 'success' || needs.e2e.result != 'success'
+        if: needs.commit.result != 'success' || needs.tarball.result != 'success' || needs.e2e.result != 'success'
         run: exit 1
