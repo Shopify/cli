@@ -477,7 +477,7 @@ describe('ensureAuthenticatedAppManagementAndBusinessPlatform', () => {
     await expect(got).rejects.toThrow('No App Management or Business Platform token found after ensuring authenticated')
   })
 
-  test('returns app managment and business platform tokens if CLI token envvar is defined', async () => {
+  test('returns app management and business platform tokens if CLI token envvar is defined', async () => {
     // Given
     vi.mocked(getAppAutomationToken).mockReturnValue('custom_cli_token')
     vi.mocked(exchangeAppAutomationTokenForAppManagementAccessToken).mockResolvedValueOnce({

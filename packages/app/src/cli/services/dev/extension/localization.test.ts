@@ -111,7 +111,7 @@ describe('when there are locale files', () => {
     })
     vi.useRealTimers()
   })
-  test('returns the last succesful locale built when there are JSON errors', async () => {
+  test('returns the last successful locale built when there are JSON errors', async () => {
     const timestamp = 0
     vi.setSystemTime(new Date(timestamp))
 
@@ -155,7 +155,7 @@ describe('when there are locale files', () => {
     })
   })
 
-  test("retuns 'error' as the status when there are no JSON errors", async () => {
+  test("returns 'error' as the status when there are no JSON errors", async () => {
     await inTemporaryDirectory(async (tmpDir) => {
       const invalidJson = '{invalid_json: "Hi!"'
       await mkdir(joinPath(tmpDir, 'locales'))

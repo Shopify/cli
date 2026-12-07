@@ -2,7 +2,7 @@ import {getHTML, getTemplatesDirectory, Template, TemplateNotFoundError} from '.
 import {describe, expect, test} from 'vitest'
 
 describe('getTemplatesDirectory', () => {
-  test('returns a the directory path', async () => {
+  test('returns the directory path', async () => {
     // Given/When
     const got = await getTemplatesDirectory()
 

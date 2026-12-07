@@ -11,10 +11,19 @@ import {
   V2_TRAMPOLINE_VERSION,
 } from './binaries.js'
 import {fetch, Response} from '@shopify/cli-kit/node/http'
-import {fileExists, readdir, readFile, removeFile, renameFile, writeFile} from '@shopify/cli-kit/node/fs'
-import {basename, dirname} from '@shopify/cli-kit/node/path'
-import {describe, expect, test, vi} from 'vitest'
+import {
+  fileExists,
+  inTemporaryDirectory,
+  readdir,
+  readFile,
+  removeFile,
+  renameFile,
+  writeFile,
+} from '@shopify/cli-kit/node/fs'
+import {basename, dirname, joinPath} from '@shopify/cli-kit/node/path'
+import {afterEach, describe, expect, test, vi} from 'vitest'
 import {PassThrough} from 'stream'
+import {pipeline} from 'stream/promises'
 import {gzipSync} from 'zlib'
 
 const javy = javyBinary()
@@ -450,32 +459,145 @@ describe('functionRunner', () => {
 describe('wasm-opt', () => {
   const wasmOpt = wasmOptBinary()
 
+  afterEach(() => vi.unstubAllEnvs())
+
   test('properties are set correctly', () => {
     expect(wasmOpt.name).toBe('wasm-opt.cjs')
     expect(wasmOpt.version).match(/\d.\d.\d$/)
     expect(wasmOpt.path).toMatch(/(\/|\\)wasm-opt.cjs$/)
   })
 
-  test('downloadUrl returns the correct URL', () => {
+  test('downloadUrl returns the binaryen tarball from the configured npm registry, without credentials', () => {
+    // Given
+    vi.stubEnv('npm_config_registry', 'https://user:password@registry.example.com/npm?token=secret')
+
     // When
     const url = wasmOpt.downloadUrl('', '')
 
     // Then
-    expect(url).toMatch(/https:\/\/cdn.jsdelivr.net\/npm\/binaryen@\d{3}\.\d\.\d\/bin\/wasm-opt/)
+    expect(url).toBe(`https://registry.example.com/npm/binaryen/-/binaryen-${wasmOpt.version}.tgz`)
   })
 
-  test('downloads wasm-opt', async () => {
-    // Given
-    await removeFile(wasmOpt.path)
-    await expect(fileExists(wasmOpt.path)).resolves.toBeFalsy()
-    vi.mocked(fetch).mockResolvedValue(new Response('wasm-opt'))
-
+  test('fallbackDownloadUrl returns the binaryen tarball from the public npm registry', () => {
     // When
-    await downloadBinary(wasmOpt)
+    const url = wasmOpt.fallbackDownloadUrl?.()
 
     // Then
-    expect(fetch).toHaveBeenCalledOnce()
-    await expect(fileExists(wasmOpt.path)).resolves.toBeTruthy()
+    expect(url).toBe(`https://registry.npmjs.org/binaryen/-/binaryen-${wasmOpt.version}.tgz`)
+  })
+
+  test('tries the public npm registry and keeps nothing when the tarball does not match its integrity', async () => {
+    // Given
+    vi.stubEnv('npm_config_registry', 'https://registry.example.com/npm/')
+    await removeFile(wasmOpt.path)
+    vi.mocked(fetch).mockImplementation(async () => new Response(gzipSync('not the binaryen package')))
+
+    // When
+    const download = downloadBinary(wasmOpt)
+
+    // Then
+    await expect(download).rejects.toThrow("The downloaded package doesn't match its expected integrity")
+    const requestedUrls = vi.mocked(fetch).mock.calls.map(([url]) => url)
+    expect(new Set(requestedUrls)).toEqual(
+      new Set([
+        `https://registry.example.com/npm/binaryen/-/binaryen-${wasmOpt.version}.tgz`,
+        `https://registry.npmjs.org/binaryen/-/binaryen-${wasmOpt.version}.tgz`,
+      ]),
+    )
+    await expect(fileExists(wasmOpt.path)).resolves.toBeFalsy()
+    await expect(temporaryDownloads(wasmOpt)).resolves.toEqual([])
+  })
+})
+
+describe('downloadBinary with a fallback URL', () => {
+  const fallbackUrl = 'https://fallback.example.com/tool'
+
+  function binaryWithFallbackIn(directory: string): Parameters<typeof downloadBinary>[0] {
+    return {
+      name: 'tool',
+      version: '1.0.0',
+      path: joinPath(directory, 'bin', 'tool'),
+      downloadUrl: () => 'https://registry.example.com/tool',
+      fallbackDownloadUrl: () => fallbackUrl,
+      processResponse: async (responseStream, outputStream) => {
+        await pipeline(responseStream, outputStream)
+      },
+    }
+  }
+
+  afterEach(() => vi.useRealTimers())
+
+  test('installs the binary from the fallback URL when the download URL fails', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      const bin = binaryWithFallbackIn(tmpDir)
+      vi.mocked(fetch).mockImplementation(async (url) =>
+        url === fallbackUrl ? new Response('binary from the fallback URL') : new Response('', {status: 503}),
+      )
+
+      // When
+      await downloadBinary(bin)
+
+      // Then
+      await expect(readFile(bin.path)).resolves.toBe('binary from the fallback URL')
+      await expect(temporaryDownloads(bin)).resolves.toEqual([])
+    })
+  })
+
+  test('installs the binary from the fallback URL when the download URL sends no data for 30 seconds', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      vi.useFakeTimers()
+      const bin = binaryWithFallbackIn(tmpDir)
+      vi.mocked(fetch).mockImplementation(async (url, init) => {
+        if (url === fallbackUrl) return new Response('binary from the fallback URL')
+        // A server that sends headers and then nothing. As with node-fetch, aborting the request fails the body.
+        const body = new PassThrough()
+        init?.signal?.addEventListener('abort', () => body.destroy(new Error('The operation was aborted.')))
+        return new Response(body)
+      })
+
+      // When
+      const download = downloadBinary(bin)
+
+      // Then
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(30 * 1000)
+        expect(fetch).toHaveBeenLastCalledWith(fallbackUrl, expect.anything(), 'slow-request')
+      })
+      await download
+      await expect(readFile(bin.path)).resolves.toBe('binary from the fallback URL')
+      await expect(temporaryDownloads(bin)).resolves.toEqual([])
+    })
+  })
+
+  test('keeps downloading from the download URL while data arrives at least every 30 seconds', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      vi.useFakeTimers()
+      const bin = binaryWithFallbackIn(tmpDir)
+      const body = new PassThrough()
+      vi.mocked(fetch).mockImplementation(async (_url, init) => {
+        init?.signal?.addEventListener('abort', () => body.destroy(new Error('The operation was aborted.')))
+        return new Response(body)
+      })
+
+      // When
+      const download = downloadBinary(bin)
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+      body.write('slow ')
+      await vi.waitFor(() => expect(body.readableLength).toBe(0))
+      await vi.advanceTimersByTimeAsync(20 * 1000)
+      body.write('binary')
+      await vi.waitFor(() => expect(body.readableLength).toBe(0))
+      await vi.advanceTimersByTimeAsync(20 * 1000)
+      body.end()
+      await download
+
+      // Then
+      expect(fetch).toHaveBeenCalledOnce()
+      await expect(readFile(bin.path)).resolves.toBe('slow binary')
+    })
   })
 })
 

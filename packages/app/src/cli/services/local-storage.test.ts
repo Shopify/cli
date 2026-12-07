@@ -15,7 +15,7 @@ const APP1Updated = {appId: 'updated-app1', storeFqdn: 'store1-updated', orgId: 
 const APP1_WITH_CONFIG_FILE = {...APP1, configFile: 'shopify.app.staging.toml'}
 
 describe('getAppInfo', async () => {
-  test('returns cached info if existss', async () => {
+  test('returns cached info if exists', async () => {
     await inTemporaryDirectory(async (cwd) => {
       // Given
       const storage = new LocalStorage<AppLocalStorageSchema>({cwd})
