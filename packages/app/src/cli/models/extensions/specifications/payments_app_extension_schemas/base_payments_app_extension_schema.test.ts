@@ -297,7 +297,7 @@ describe('SupportedBuyerContextSchema', async () => {
     expect(success).toBe(true)
   })
 
-  test('is valid if currrency and countries are provided', async () => {
+  test('is valid if currency and countries are provided', async () => {
     const {success} = SupportedBuyerContextsSchema.safeParse({
       supported_buyer_contexts: [
         {currency: 'USD', countries: ['US']},

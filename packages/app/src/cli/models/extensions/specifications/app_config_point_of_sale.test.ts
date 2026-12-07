@@ -2,7 +2,7 @@ import spec from './app_config_point_of_sale.js'
 import {placeholderAppConfiguration} from '../../app/app.test-data.js'
 import {describe, expect, test} from 'vitest'
 
-describe('app_cofig_point_of_sale', () => {
+describe('app_config_point_of_sale', () => {
   describe('transform', () => {
     test('should return the transformed object', () => {
       // Given

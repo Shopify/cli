@@ -791,7 +791,7 @@ describe('link', () => {
     })
   })
 
-  test('throws an error when an invalid api key is is provided', async () => {
+  test('throws an error when an invalid api key is provided', async () => {
     vi.mocked(InvalidApiKeyErrorMessage).mockReturnValue({
       message: outputContent`Invalid Client ID`,
       tryMessage: outputContent`You can find the Client ID in the app settings in the Partners Dashboard.`,

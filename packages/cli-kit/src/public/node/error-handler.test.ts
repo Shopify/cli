@@ -87,7 +87,7 @@ beforeEach(() => {
 })
 
 describe('errorHandler', async () => {
-  test('finishes the execution without exiting the proccess when cancel execution exception is raised', async () => {
+  test('finishes the execution without exiting the process when cancel execution exception is raised', async () => {
     // Given
     vi.spyOn(process, 'exit').mockResolvedValue(null as never)
 
@@ -98,7 +98,7 @@ describe('errorHandler', async () => {
     expect(process.exit).toBeCalledTimes(0)
   })
 
-  test('finishes the execution without exiting the proccess and display a custom message when cancel execution exception is raised with a message', async () => {
+  test('finishes the execution without exiting the process and display a custom message when cancel execution exception is raised with a message', async () => {
     // Given
     vi.spyOn(process, 'exit').mockResolvedValue(null as never)
     const outputMock = mockAndCaptureOutput()
@@ -111,7 +111,7 @@ describe('errorHandler', async () => {
     expect(process.exit).toBeCalledTimes(0)
   })
 
-  test('finishes the execution without exiting the proccess when AbortSilentError is raised', async () => {
+  test('finishes the execution without exiting the process when AbortSilentError is raised', async () => {
     // Given
     vi.spyOn(process, 'exit').mockResolvedValue(null as never)
     const outputMock = mockAndCaptureOutput()

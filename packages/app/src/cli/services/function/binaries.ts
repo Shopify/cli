@@ -1,3 +1,4 @@
+import {extractFileFromPackageTarball} from './npm-package-tarball.js'
 import {joinPath, dirname} from '@shopify/cli-kit/node/path'
 import {chmod, createFileWriteStream, fileExists, mkdir, removeFile, renameFile} from '@shopify/cli-kit/node/fs'
 import {randomUUID} from '@shopify/cli-kit/node/crypto'
@@ -5,6 +6,7 @@ import {outputDebug} from '@shopify/cli-kit/node/output'
 import {performActionWithRetryAfterRecovery} from '@shopify/cli-kit/common/retry'
 import {fetch} from '@shopify/cli-kit/node/http'
 import {versionSatisfies} from '@shopify/cli-kit/node/node-package-manager'
+import registryUrl from 'registry-url'
 import {PipelineSource} from 'stream'
 import {pipeline} from 'stream/promises'
 import stream from 'node:stream/promises'
@@ -21,6 +23,16 @@ export const PREFERRED_JAVY_VERSION = '9.1.0'
 export const PREFERRED_JAVY_PLUGIN_VERSION = '4'
 
 const BINARYEN_VERSION = '123.0.0'
+// The `dist.integrity` that the npm registry publishes for binaryen@BINARYEN_VERSION. Update both together.
+const BINARYEN_TARBALL_INTEGRITY =
+  'sha512-/hls/a309aZCc0itqP6uhoR+5DsKSlJVfB8Opd2BY9Ndghs84IScTunlyidyF4r2Xe3lQttnfBNIDjaNpj6mTw=='
+// Several times the size of the binaryen tarball, so that a bad registry mirror can't fill the disk.
+const BINARYEN_TARBALL_MAX_BYTES = 100 * 1024 * 1024
+
+const PUBLIC_NPM_REGISTRY = 'https://registry.npmjs.org/'
+
+// A download attempt fails when the server sends no data for this long, so that a stalled server can't block it forever.
+const DOWNLOAD_IDLE_TIMEOUT_MS = 30 * 1000
 
 export const V1_TRAMPOLINE_VERSION = '1.0.2'
 export const V2_TRAMPOLINE_VERSION = '2.0.1'
@@ -31,6 +43,8 @@ interface DownloadableBinary {
   version: string
 
   downloadUrl(processPlatform: string, processArch: string): string
+  // Where to download the binary from when `downloadUrl` fails.
+  fallbackDownloadUrl?(): string
   processResponse(responseStream: PipelineSource<unknown>, outputStream: fs.WriteStream): Promise<void>
 }
 
@@ -166,23 +180,57 @@ class JavyPlugin implements DownloadableBinary {
   }
 }
 
+// wasm-opt comes from the binaryen npm package, so it downloads from the same registry as the CLI's own packages.
 class WasmOptExecutable implements DownloadableBinary {
   readonly name: string
   readonly version: string
   readonly path: string
+  private readonly tarballIntegrity: string
 
-  constructor(name: string, version: string) {
+  constructor(name: string, version: string, tarballIntegrity: string) {
     this.name = name
     this.version = version
+    this.tarballIntegrity = tarballIntegrity
     this.path = joinPath(dirname(fileURLToPath(import.meta.url)), '..', 'bin', name)
   }
 
   downloadUrl(_processPlatform: string, _processArch: string) {
-    return `https://cdn.jsdelivr.net/npm/binaryen@${this.version}/bin/wasm-opt`
+    return binaryenTarballUrl(configuredNpmRegistry(), this.version)
+  }
+
+  fallbackDownloadUrl() {
+    return binaryenTarballUrl(PUBLIC_NPM_REGISTRY, this.version)
   }
 
   async processResponse(responseStream: PipelineSource<unknown>, outputStream: fs.WriteStream): Promise<void> {
-    await stream.pipeline(responseStream, outputStream)
+    await extractFileFromPackageTarball(responseStream, outputStream, {
+      filePath: 'package/bin/wasm-opt',
+      integrity: this.tarballIntegrity,
+      maxBytes: BINARYEN_TARBALL_MAX_BYTES,
+    })
+  }
+}
+
+function binaryenTarballUrl(registry: string, version: string) {
+  return `${registry}binaryen/-/binaryen-${version}.tgz`
+}
+
+// The registry from the user's npm configuration, without credentials: the tarball's integrity is checked instead.
+function configuredNpmRegistry(): string {
+  try {
+    const registry = new URL(registryUrl())
+    registry.username = ''
+    registry.password = ''
+    registry.search = ''
+    registry.hash = ''
+    if (!registry.pathname.endsWith('/')) {
+      registry.pathname += '/'
+    }
+    return registry.href
+    // An unreadable npm configuration must not prevent the download from the public registry.
+    // eslint-disable-next-line no-catch-all/no-catch-all
+  } catch {
+    return PUBLIC_NPM_REGISTRY
   }
 }
 
@@ -212,7 +260,7 @@ export function functionRunnerBinary(version: string = PREFERRED_FUNCTION_RUNNER
 
 export function wasmOptBinary() {
   if (!_wasmOpt) {
-    _wasmOpt = new WasmOptExecutable('wasm-opt.cjs', BINARYEN_VERSION)
+    _wasmOpt = new WasmOptExecutable('wasm-opt.cjs', BINARYEN_VERSION, BINARYEN_TARBALL_INTEGRITY)
   }
 
   return _wasmOpt
@@ -274,40 +322,83 @@ export async function downloadBinary(bin: DownloadableBinary) {
 }
 
 async function performDownload(bin: DownloadableBinary) {
-  const url = bin.downloadUrl(process.platform, process.arch)
-  outputDebug(`Downloading ${bin.name} ${bin.version} from ${url} to ${bin.path}`)
   const dir = dirname(bin.path)
   if (!(await fileExists(dir))) {
     await mkdir(dir)
   }
+  const url = bin.downloadUrl(process.platform, process.arch)
+  const fallbackUrl = bin.fallbackDownloadUrl?.()
+  try {
+    await downloadFromUrl(bin, url)
+  } catch (error) {
+    if (!fallbackUrl || fallbackUrl === url) throw error
+    outputDebug(`Downloading ${bin.name} from ${url} failed, so trying ${fallbackUrl}`)
+    await downloadFromUrl(bin, fallbackUrl)
+  }
+}
+
+async function downloadFromUrl(bin: DownloadableBinary, url: string) {
+  outputDebug(`Downloading ${bin.name} ${bin.version} from ${url} to ${bin.path}`)
   await performActionWithRetryAfterRecovery(
     async () => {
-      const resp = await fetch(url, undefined, 'slow-request')
-      if (resp.status !== 200) {
-        throw new Error(`Downloading ${bin.name} failed with status code of ${resp.status}`)
-      }
-
-      const responseStream = resp.body
-      if (responseStream === null) {
-        throw new Error(`Downloading ${bin.name} failed with empty response body`)
-      }
-
-      // Download next to the binary and rename the file into place only after it's fully processed. The rename
-      // is atomic because both paths are on the same file system, so no CLI process can see or execute a
-      // binary that is still open for writing, which fails with ETXTBSY on Linux.
-      const tmpFile = `${bin.path}.${randomUUID()}.download`
+      const idleTimeout = startIdleTimeout(DOWNLOAD_IDLE_TIMEOUT_MS)
       try {
-        const outputStream = createFileWriteStream(tmpFile)
-        await bin.processResponse(responseStream, outputStream)
-        await chmod(tmpFile, 0o775)
-        await moveIntoPlace(bin, tmpFile)
+        const resp = await fetch(url, {signal: idleTimeout.signal}, 'slow-request')
+        if (resp.status !== 200) {
+          throw new Error(`Downloading ${bin.name} failed with status code of ${resp.status}`)
+        }
+
+        const responseStream = resp.body
+        if (responseStream === null) {
+          throw new Error(`Downloading ${bin.name} failed with empty response body`)
+        }
+
+        // Download next to the binary and rename the file into place only after it's fully processed. The rename
+        // is atomic because both paths are on the same file system, so no CLI process can see or execute a
+        // binary that is still open for writing, which fails with ETXTBSY on Linux.
+        const tmpFile = `${bin.path}.${randomUUID()}.download`
+        try {
+          const outputStream = createFileWriteStream(tmpFile)
+          await bin.processResponse(restartOnEachChunk(responseStream, idleTimeout), outputStream)
+          await chmod(tmpFile, 0o775)
+          await moveIntoPlace(bin, tmpFile)
+        } finally {
+          await removeFile(tmpFile)
+        }
       } finally {
-        await removeFile(tmpFile)
+        idleTimeout.stop()
       }
     },
     async () => {},
     2,
   )
+}
+
+interface IdleTimeout {
+  // Aborts the request, and with it the response stream, when the timeout passes.
+  signal: AbortSignal
+  restart(): void
+  stop(): void
+}
+
+function startIdleTimeout(timeoutMs: number): IdleTimeout {
+  const controller = new AbortController()
+  let timer = setTimeout(() => controller.abort(), timeoutMs)
+  return {
+    signal: controller.signal,
+    restart: () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => controller.abort(), timeoutMs)
+    },
+    stop: () => clearTimeout(timer),
+  }
+}
+
+async function* restartOnEachChunk(source: AsyncIterable<unknown>, idleTimeout: IdleTimeout) {
+  for await (const chunk of source) {
+    idleTimeout.restart()
+    yield chunk
+  }
 }
 
 async function moveIntoPlace(bin: DownloadableBinary, tmpFile: string) {

@@ -113,7 +113,7 @@ describe('getConnectionDoneHandler()', () => {
       }),
     )
   })
-  test('on client connection registers a message handler for incomming messages', () => {
+  test('on client connection registers a message handler for incoming messages', () => {
     const wss = getMockWebsocketServer()
     const options = getMockSetupWebSocketConnectionOptions()
     const ws = getMockWebsocket()
@@ -170,7 +170,7 @@ describe('getConnectionDoneHandler()', () => {
   })
 })
 describe('getOnMessageHandler()', () => {
-  test('on an incomming update message updates the app and the extensions', () => {
+  test('on an incoming update message updates the app and the extensions', () => {
     const wss = getMockWebsocketServer()
     const options = getMockSetupWebSocketConnectionOptions()
     const eventApp = {apiKey: 'test-app-api-key'}
@@ -218,7 +218,7 @@ describe('getOnMessageHandler()', () => {
 
     expect(options.payloadStore.updateExtensions).not.toHaveBeenCalled()
   })
-  test('on an incomming dispatch notify clients', () => {
+  test('on an incoming dispatch notify clients', () => {
     const wss = getMockWebsocketServer()
     const options = getMockSetupWebSocketConnectionOptions()
     const data = JSON.stringify({

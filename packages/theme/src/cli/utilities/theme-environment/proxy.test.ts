@@ -551,7 +551,7 @@ describe('dev proxy', () => {
      * "Sign in with Shop" users face an error if the rendering happens via the
      * SFR API (as it results in a broken 200, instead of a 302)
      */
-    test('should proxy the /account requests as it may result on a 302 that must be followd', () => {
+    test('should proxy the /account requests as it may result on a 302 that must be followed', () => {
       const event = createH3Event('GET', '/account')
       expect(canProxyRequest(event)).toBeTruthy()
     })

@@ -116,7 +116,7 @@ describe('hookStart', () => {
     }
   })
 
-  test('throws if a connection is stablished but we didnt find a URL', async () => {
+  test('throws if a connection is established but we didnt find a URL', async () => {
     // Given
     vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
       const writable = options?.stdout as Writable

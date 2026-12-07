@@ -366,7 +366,7 @@ describe('Storefront API', () => {
       })
     })
 
-    test('throws error when pasword page does not return a 302', async () => {
+    test('throws error when password page does not return a 302', async () => {
       // Given: password redirects correctly but _shopify_essential doesn't change (shouldn't happen)
       const sameEssential = ':AABBCCDDEEFFGGHH==123:'
 
