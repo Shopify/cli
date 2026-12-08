@@ -197,6 +197,47 @@ test('does not select a higher stable release in the current major than the late
   )
 })
 
+test('does not select a release whose engines exclude the running Node version', async () => {
+  const unsupportedVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () =>
+      HttpResponse.json({
+        'dist-tags': {latest: unsupportedVersion},
+        versions: {
+          [currentMajorVersion]: {version: currentMajorVersion, engines: {node: `>=${process.versions.node}`}},
+          [unsupportedVersion]: {version: unsupportedVersion, engines: {node: `>${process.versions.node}`}},
+        },
+      }),
+    ),
+    async () => {
+      await expect(checkForCLIVersions()).resolves.toEqual({
+        latest: unsupportedVersion,
+        currentMajor: currentMajorVersion,
+      })
+      expect(versionToAutoUpgrade()).toBe(currentMajorVersion)
+    },
+  )
+})
+
+test('keeps a release that declares no engines eligible', async () => {
+  const newerVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () =>
+      HttpResponse.json({
+        'dist-tags': {latest: newerVersion},
+        versions: {
+          [currentMajorVersion]: {version: currentMajorVersion, engines: {node: `>=${process.versions.node}`}},
+          [newerVersion]: {version: newerVersion},
+        },
+      }),
+    ),
+    async () => {
+      await expect(checkForCLIVersions()).resolves.toEqual({latest: newerVersion, currentMajor: newerVersion})
+      expect(versionToAutoUpgrade()).toBe(newerVersion)
+    },
+  )
+})
+
 test('public ranged checks cannot seed or overwrite the vetted auto-upgrade target with a deprecated release', async () => {
   const deprecatedVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
   let requests = 0
