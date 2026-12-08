@@ -29,23 +29,30 @@ function accessibleShopNode(overrides: Partial<AccessibleShopNode> = {}): Access
   }
 }
 
+function shopConnection(shops: AccessibleShopNode[], hasNextPage = false): AccessibleShops {
+  return {
+    edges: shops.map((node) => ({node})),
+    pageInfo: {hasNextPage},
+  }
+}
+
 function shopPage({
   organizationId = '1234',
   shops = [accessibleShopNode()],
   hasNextPage = false,
+  collaboratorShops,
 }: {
   organizationId?: string
   shops?: AccessibleShopNode[]
   hasNextPage?: boolean
+  collaboratorShops?: AccessibleShops
 } = {}): ListAccessibleShopsQuery {
   return {
     organization: {
       id: organizationId,
       name: 'Ignored response org name',
-      accessibleShops: {
-        edges: shops.map((node) => ({node})),
-        pageInfo: {hasNextPage},
-      },
+      accessibleShops: shopConnection(shops, hasNextPage),
+      ...(collaboratorShops ? {collaboratorShops} : {}),
     },
   }
 }
@@ -63,7 +70,7 @@ describe('listBusinessPlatformStores', () => {
     mockAndCaptureOutput().clear()
   })
 
-  test('fetches active stores for the resolved organization', async () => {
+  test('fetches only the active stores that the resolved organization owns by default', async () => {
     vi.mocked(businessPlatformOrganizationsRequestDoc).mockResolvedValue(shopPage())
 
     const result = await listBusinessPlatformStores({token: 'bp-token', organization})
@@ -88,7 +95,7 @@ describe('listBusinessPlatformStores', () => {
       expect.objectContaining({
         token: 'bp-token',
         organizationId: '1234',
-        variables: {first: 250, filters: [activeStatusFilter]},
+        variables: {first: 250, filters: [activeStatusFilter], includeCollaborators: false},
       }),
     )
     expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledOnce()
@@ -126,6 +133,7 @@ describe('listBusinessPlatformStores', () => {
         variables: {
           first: 250,
           filters: [activeStatusFilter, {field: 'STORE_TYPE', operator: 'EQUALS', value: 'client_transfer'}],
+          includeCollaborators: false,
         },
       }),
     )
@@ -144,6 +152,7 @@ describe('listBusinessPlatformStores', () => {
         variables: {
           first: 250,
           filters: [activeStatusFilter, {field: 'STORE_TYPE', operator: 'EQUALS', value: 'development_superset'}],
+          includeCollaborators: false,
         },
       }),
     )
@@ -210,7 +219,7 @@ describe('listBusinessPlatformStores', () => {
     expect(result.entries.map((entry) => entry.store)).toEqual(['newer.myshopify.com', 'older.myshopify.com'])
     expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledTimes(1)
     expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledWith(
-      expect.objectContaining({variables: {first: 250, filters: [activeStatusFilter]}}),
+      expect.objectContaining({variables: {first: 250, filters: [activeStatusFilter], includeCollaborators: false}}),
     )
   })
 
@@ -240,6 +249,120 @@ describe('listBusinessPlatformStores', () => {
     const result = await listBusinessPlatformStores({token: 'bp-token', organization})
 
     expect(result.entries.map((entry) => entry.store)).toEqual(['a-shop.myshopify.com', 'b-shop.myshopify.com'])
+  })
+
+  test('asks for the collaborator stores when the caller includes them', async () => {
+    vi.mocked(businessPlatformOrganizationsRequestDoc).mockResolvedValue(shopPage())
+
+    await listBusinessPlatformStores({token: 'bp-token', organization, includeCollaborators: true, search: 'outlet'})
+
+    expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledWith(
+      expect.objectContaining({
+        variables: {first: 250, filters: [activeStatusFilter], includeCollaborators: true, search: 'outlet'},
+      }),
+    )
+  })
+
+  test('adds the collaborator stores without duplicates and orders all stores newest first', async () => {
+    vi.mocked(businessPlatformOrganizationsRequestDoc).mockResolvedValue(
+      shopPage({
+        shops: [
+          accessibleShopNode({primaryDomain: 'owned.myshopify.com', createdAt: '2026-02-01T00:00:00Z'}),
+          accessibleShopNode({primaryDomain: 'shared.myshopify.com', createdAt: '2025-06-01T00:00:00Z'}),
+        ],
+        collaboratorShops: shopConnection([
+          accessibleShopNode({
+            name: 'Client Shop',
+            storeType: 'COLLABORATOR',
+            primaryDomain: 'client.myshopify.com',
+            createdAt: '2026-03-01T00:00:00Z',
+          }),
+          accessibleShopNode({primaryDomain: 'shared.myshopify.com', createdAt: '2025-06-01T00:00:00Z'}),
+        ]),
+      }),
+    )
+
+    const result = await listBusinessPlatformStores({token: 'bp-token', organization, includeCollaborators: true})
+
+    expect(result.entries.map((entry) => entry.store)).toEqual([
+      'client.myshopify.com',
+      'owned.myshopify.com',
+      'shared.myshopify.com',
+    ])
+    expect(result.entries[0]).toMatchObject({name: 'Client Shop', type: 'collaborator'})
+    expect(result.hasMore).toBe(false)
+  })
+
+  test('reports hasMore when the collaborator stores have more than the fetched page', async () => {
+    vi.mocked(businessPlatformOrganizationsRequestDoc).mockResolvedValue(
+      shopPage({collaboratorShops: shopConnection([], true)}),
+    )
+
+    const result = await listBusinessPlatformStores({token: 'bp-token', organization, includeCollaborators: true})
+
+    expect(result.hasMore).toBe(true)
+  })
+
+  test('keeps the 250 newest stores when the owned and collaborator stores together have more', async () => {
+    const ownedShops = Array.from({length: 250}, (_, index) =>
+      accessibleShopNode({
+        primaryDomain: `owned-${index}.myshopify.com`,
+        createdAt: new Date(Date.UTC(2025, 0, 1, 0, index)).toISOString(),
+      }),
+    )
+    vi.mocked(businessPlatformOrganizationsRequestDoc).mockResolvedValue(
+      shopPage({
+        shops: ownedShops,
+        collaboratorShops: shopConnection([
+          accessibleShopNode({
+            storeType: 'COLLABORATOR',
+            primaryDomain: 'client.myshopify.com',
+            createdAt: '2026-03-01T00:00:00.000Z',
+          }),
+        ]),
+      }),
+    )
+
+    const result = await listBusinessPlatformStores({token: 'bp-token', organization, includeCollaborators: true})
+    const stores = result.entries.map((entry) => entry.store)
+
+    expect(stores).toHaveLength(250)
+    expect(stores[0]).toBe('client.myshopify.com')
+    expect(stores[1]).toBe('owned-249.myshopify.com')
+    expect(stores.at(-1)).toBe('owned-1.myshopify.com')
+    expect(stores).not.toContain('owned-0.myshopify.com')
+    expect(result.hasMore).toBe(true)
+  })
+
+  test.each([
+    ['dev', 'development_superset'],
+    ['collaborator', 'collaborator'],
+  ] as const)('leaves out the collaborator stores when the store type is %s', async (storeType, filterValue) => {
+    vi.mocked(businessPlatformOrganizationsRequestDoc).mockResolvedValue(shopPage())
+
+    await listBusinessPlatformStores({token: 'bp-token', organization, storeType, includeCollaborators: true})
+
+    expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledWith(
+      expect.objectContaining({
+        variables: {
+          first: 250,
+          filters: [activeStatusFilter, {field: 'STORE_TYPE', operator: 'EQUALS', value: filterValue}],
+          includeCollaborators: false,
+        },
+      }),
+    )
+  })
+
+  test('sends the search term to Business Platform', async () => {
+    vi.mocked(businessPlatformOrganizationsRequestDoc).mockResolvedValue(shopPage())
+
+    await listBusinessPlatformStores({token: 'bp-token', organization, search: 'outlet'})
+
+    expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledWith(
+      expect.objectContaining({
+        variables: {first: 250, filters: [activeStatusFilter], includeCollaborators: false, search: 'outlet'},
+      }),
+    )
   })
 
   test('reports hasMore when the selected organization has more stores than the fetched page', async () => {

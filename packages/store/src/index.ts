@@ -14,6 +14,7 @@ import StoreList from './cli/commands/store/list.js'
 import StoreOpen from './cli/commands/store/open.js'
 
 export {loadAdminSessionFromStoreAuth} from './cli/services/store/auth/admin-session.js'
+export {listBusinessPlatformStores} from './cli/services/store/list/bp-source.js'
 
 const COMMANDS = {
   'store:auth:list': StoreAuthList,
