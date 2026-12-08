@@ -60,12 +60,14 @@ const STOREFRONT_CRAWLER_SIGNATURE_GENERATE_MUTATION = `
 
 /**
  * Fetches reusable crawler signature headers for a storefront domain, or creates a
- * new signature when needed.
+ * new signature when needed. A Theme Access session can't use these CLI-only fields,
+ * so it gets no headers and sends no request.
  */
 export async function fetchOrCreateCrawlerSignatureHeaders(
   adminSession: AdminSession,
   domainHost = adminSession.storeFqdn,
 ): Promise<CrawlerSignatureHeaders | undefined> {
+  if (adminSession.token.startsWith('shptka_')) return undefined
   try {
     const reusableSignatureResponse = await adminRequest<StorefrontCrawlerSignaturesResponse>(
       STOREFRONT_CRAWLER_SIGNATURES_QUERY,
