@@ -1,5 +1,14 @@
 # @shopify/cli
 
+## 5.2.3
+
+### Patch Changes
+
+- Auto-upgrade no longer installs a release that doesn't support your Node version
+- Remove Shopify tokens and Theme Access passwords from the error reports and usage analytics that the CLI sends, also from the details that plugins add to error reports.
+- `shopify upgrade` and the upgrade notice no longer offer a release that needs a newer Node, and the daily notice, even with auto-upgrade on, says which Node the latest release needs
+- Auto-upgrade, `shopify upgrade` and the upgrade notice no longer pick a release your Node doesn't support from a stale update check or one cached by an older CLI or another Node version
+
 ## 5.2.2
 
 ## 5.2.1

@@ -1,5 +1,16 @@
 # @shopify/app
 
+## 5.2.3
+
+### Patch Changes
+
+- Fix `app dev` on Windows not reloading the app when `shopify.app.toml` changes
+- Updated dependencies
+  - @shopify/cli-kit@5.2.3
+  - @shopify/organizations@5.2.3
+  - @shopify/plugin-cloudflare@5.2.3
+  - @shopify/theme@5.2.3
+
 ## 5.2.2
 
 ### Patch Changes
