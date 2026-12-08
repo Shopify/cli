@@ -101,6 +101,15 @@ describe('errorGroupingHash — message fallback', () => {
   test('returns undefined for a non-Error value', () => {
     expect(errorGroupingHash(undefined, 'cli')).toBeUndefined()
   })
+
+  test('builds the hash from the message without its Shopify tokens', () => {
+    const error = new Error('Invalid value "shpat_fake_token_value" for header "X-Shopify-Access-Token"')
+
+    const hash = errorGroupingHash(error, 'theme')
+
+    expect(hash).toEqual('theme:authentication:invalid-value-for-header-x-shopify-access')
+    expect(hash).not.toMatch(/shpat|fake|token-value/)
+  })
 })
 
 describe('errorGroupingHash — multi-error & nested codes (review #3/#5)', () => {
