@@ -1,5 +1,11 @@
 import {checkForCLIVersions, getCachedCurrentMajorCLIVersion} from './cli-version-check.js'
-import {getCLIVersionCacheKey, resolveCLIRegistry} from './cli-version-cache.js'
+import {
+  cliNodeRangeCacheValue,
+  getCLINodeRangeCacheKey,
+  getCLIUpgradeTargetCacheKey,
+  getCLIVersionCacheKey,
+  resolveCLIRegistry,
+} from './cli-version-cache.js'
 import * as confStore from './conf-store.js'
 import {CLI_KIT_VERSION} from '../../public/common/version.js'
 import {inTemporaryDirectory} from '../../public/node/fs.js'
@@ -40,7 +46,8 @@ const metadata = {
   ),
 }
 const latestCacheKey = getCLIVersionCacheKey('https://registry.npmjs.org/')
-const currentMajorCacheKey = getCLIVersionCacheKey('https://registry.npmjs.org/', currentMajorRange)
+const currentMajorCacheKey = getCLIUpgradeTargetCacheKey('https://registry.npmjs.org/', currentMajorRange)
+const nodeRangeCacheKey = getCLINodeRangeCacheKey('https://registry.npmjs.org/')
 
 beforeEach(() => {
   vi.stubEnv('SHOPIFY_CLI_FORCE_AUTO_UPGRADE', undefined)
@@ -197,6 +204,248 @@ test('does not select a higher stable release in the current major than the late
   )
 })
 
+test('does not select a release whose engines exclude the running Node version', async () => {
+  const unsupportedVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () =>
+      HttpResponse.json({
+        'dist-tags': {latest: unsupportedVersion},
+        versions: {
+          [currentMajorVersion]: {version: currentMajorVersion, engines: {node: `>=${process.versions.node}`}},
+          [unsupportedVersion]: {version: unsupportedVersion, engines: {node: `>${process.versions.node}`}},
+        },
+      }),
+    ),
+    async () => {
+      await expect(checkForCLIVersions()).resolves.toEqual({
+        latest: unsupportedVersion,
+        currentMajor: currentMajorVersion,
+        latestNodeRange: `>${process.versions.node}`,
+      })
+      expect(versionToAutoUpgrade()).toBe(currentMajorVersion)
+    },
+  )
+})
+
+test('keeps a release that declares no engines eligible', async () => {
+  const newerVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () =>
+      HttpResponse.json({
+        'dist-tags': {latest: newerVersion},
+        versions: {
+          [currentMajorVersion]: {version: currentMajorVersion, engines: {node: `>=${process.versions.node}`}},
+          [newerVersion]: {version: newerVersion},
+        },
+      }),
+    ),
+    async () => {
+      await expect(checkForCLIVersions()).resolves.toEqual({latest: newerVersion, currentMajor: newerVersion})
+      expect(versionToAutoUpgrade()).toBe(newerVersion)
+    },
+  )
+})
+
+test('ignores the current-major target that a CLI without the Node check cached', async () => {
+  const unsupportedVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  let requests = 0
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () => {
+      requests += 1
+      return HttpResponse.json({
+        'dist-tags': {latest: unsupportedVersion},
+        versions: {
+          [currentMajorVersion]: {version: currentMajorVersion, engines: {node: `>=${process.versions.node}`}},
+          [unsupportedVersion]: {version: unsupportedVersion, engines: {node: `>${process.versions.node}`}},
+        },
+      })
+    }),
+    async () => {
+      // An older CLI on the same machine, such as one that a project pins, caches its unchecked pick here.
+      confStore.cacheStore(latestCacheKey, unsupportedVersion)
+      confStore.cacheStore(getCLIVersionCacheKey('https://registry.npmjs.org/', currentMajorRange), unsupportedVersion)
+      expect(getCachedCurrentMajorCLIVersion()).toBeUndefined()
+      expect(versionToAutoUpgrade()).toBeUndefined()
+
+      await checkForNewVersionInBackground()
+      await checkForCLIVersions()
+      expect(requests).toBe(1)
+      expect(versionToAutoUpgrade()).toBe(currentMajorVersion)
+    },
+  )
+})
+
+test('picks the current-major target again after a switch to a Node version that the cached one excludes', async () => {
+  const newerVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  const runningNode = Object.getOwnPropertyDescriptor(process, 'version')!
+  const useNode = (version: string) => Object.defineProperty(process, 'version', {...runningNode, value: version})
+  let requests = 0
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () => {
+      requests += 1
+      return HttpResponse.json({
+        'dist-tags': {latest: newerVersion},
+        versions: {
+          [currentMajorVersion]: {version: currentMajorVersion},
+          [newerVersion]: {version: newerVersion, engines: {node: '>=24.5.0'}},
+        },
+      })
+    }),
+    async () => {
+      try {
+        useNode('v24.5.0')
+        await checkForCLIVersions()
+        expect(versionToAutoUpgrade()).toBe(newerVersion)
+
+        useNode('v24.4.0')
+        expect(versionToAutoUpgrade()).toBeUndefined()
+        await checkForCLIVersions()
+        expect(versionToAutoUpgrade()).toBe(currentMajorVersion)
+        expect(requests).toBe(2)
+      } finally {
+        Object.defineProperty(process, 'version', runningNode)
+      }
+    },
+  )
+})
+
+test('caches the Node range that the latest release needs with the versions', async () => {
+  const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  let requests = 0
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () => {
+      requests += 1
+      return HttpResponse.json({
+        'dist-tags': {latest},
+        versions: {[latest]: {version: latest, engines: {node: '>=22.20.0'}}},
+      })
+    }),
+    async () => {
+      const versions = {latest, currentMajor: latest, latestNodeRange: '>=22.20.0'}
+      await expect(checkForCLIVersions()).resolves.toEqual(versions)
+      await expect(checkForCLIVersions()).resolves.toEqual(versions)
+      expect(requests).toBe(1)
+    },
+  )
+})
+
+test('looks the versions up again once another lookup caches a new latest release without its Node range', async () => {
+  const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  const refreshedLatest = new SemVer(latest).inc('patch').version
+  let publishedLatest = latest
+  let requests = 0
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () => {
+      requests += 1
+      return HttpResponse.json({
+        'dist-tags': {latest: publishedLatest},
+        versions: {
+          [latest]: {version: latest, engines: {node: '>=0.10.0'}},
+          [refreshedLatest]: {version: refreshedLatest, engines: {node: '>=0.12.0'}},
+        },
+      })
+    }),
+    async () => {
+      await checkForCLIVersions()
+      // An older CLI, or the generic latest-version lookup, refreshes the same entry and caches no Node range.
+      publishedLatest = refreshedLatest
+      confStore.cacheStore(latestCacheKey, refreshedLatest)
+
+      await expect(checkForCLIVersions()).resolves.toEqual({
+        latest: refreshedLatest,
+        currentMajor: refreshedLatest,
+        latestNodeRange: '>=0.12.0',
+      })
+      expect(requests).toBe(2)
+    },
+  )
+})
+
+test('a refresh looks the versions up again despite a fresh cache or a recent failure', async () => {
+  const floorRaise = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  const refreshed = {
+    latest: floorRaise,
+    currentMajor: currentMajorVersion,
+    latestNodeRange: `>${process.versions.node}`,
+  }
+  let publishedLatest = currentMajorVersion
+  let registryFails = false
+  let requests = 0
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () => {
+      requests += 1
+      if (registryFails) return new HttpResponse(null, {status: 503})
+      return HttpResponse.json({
+        'dist-tags': {latest: publishedLatest},
+        versions: {
+          [currentMajorVersion]: {version: currentMajorVersion},
+          [floorRaise]: {version: floorRaise, engines: {node: `>${process.versions.node}`}},
+        },
+      })
+    }),
+    async () => {
+      await checkForCLIVersions()
+      // A release that raises the Node floor ships after the cached lookup.
+      publishedLatest = floorRaise
+      await expect(checkForCLIVersions()).resolves.toEqual({
+        latest: currentMajorVersion,
+        currentMajor: currentMajorVersion,
+      })
+      expect(requests).toBe(1)
+
+      await expect(checkForCLIVersions({refresh: true})).resolves.toEqual(refreshed)
+      expect(requests).toBe(2)
+
+      registryFails = true
+      await expect(checkForCLIVersions({refresh: true})).resolves.toEqual({})
+      // A failed refresh leaves the cached lookup for a manual upgrade to fall back on.
+      await expect(checkForCLIVersions()).resolves.toEqual(refreshed)
+      expect(requests).toBe(3)
+      registryFails = false
+      await expect(checkForCLIVersions({refresh: true})).resolves.toEqual(refreshed)
+      expect(requests).toBe(4)
+    },
+  )
+})
+
+test('after a Node switch and a failed refresh, the cached latest release and its Node range stay readable', async () => {
+  const floorRaise = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  const runningNode = Object.getOwnPropertyDescriptor(process, 'version')!
+  const useNode = (version: string) => Object.defineProperty(process, 'version', {...runningNode, value: version})
+  let registryFails = false
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () => {
+      if (registryFails) return new HttpResponse(null, {status: 503})
+      return HttpResponse.json({
+        'dist-tags': {latest: floorRaise},
+        versions: {
+          [currentMajorVersion]: {version: currentMajorVersion},
+          [floorRaise]: {version: floorRaise, engines: {node: '>=24.5.0'}},
+        },
+      })
+    }),
+    async () => {
+      try {
+        useNode('v24.5.0')
+        await checkForCLIVersions()
+        // The same user switches to an older Node, where only an older CLI's unchecked pick is cached as a target.
+        useNode('v24.4.0')
+        confStore.cacheStore(getCLIVersionCacheKey('https://registry.npmjs.org/', currentMajorRange), floorRaise)
+        registryFails = true
+        await expect(checkForCLIVersions({refresh: true})).resolves.toEqual({})
+
+        await expect(checkForCLIVersions()).resolves.toEqual({})
+        await expect(checkForCLIVersions({includeCurrentMajor: false})).resolves.toEqual({
+          latest: floorRaise,
+          latestNodeRange: '>=24.5.0',
+        })
+      } finally {
+        Object.defineProperty(process, 'version', runningNode)
+      }
+    },
+  )
+})
+
 test('public ranged checks cannot seed or overwrite the vetted auto-upgrade target with a deprecated release', async () => {
   const deprecatedVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
   let requests = 0
@@ -339,7 +588,11 @@ test.each([true, false])(
     try {
       await withCache(async (storage) => {
         confStore.cacheStore(getCLIVersionCacheKey(secondRegistry), CLI_KIT_VERSION)
-        confStore.cacheStore(getCLIVersionCacheKey(secondRegistry, currentMajorRange), CLI_KIT_VERSION)
+        confStore.cacheStore(
+          getCLINodeRangeCacheKey(secondRegistry),
+          cliNodeRangeCacheValue(CLI_KIT_VERSION, undefined),
+        )
+        confStore.cacheStore(getCLIUpgradeTargetCacheKey(secondRegistry, currentMajorRange), CLI_KIT_VERSION)
         vi.mocked(registryUrl).mockReturnValueOnce('https://registry.npmjs.org/').mockReturnValue(secondRegistry)
 
         // Both source resolutions finish before either caller resumes its cache reads.
@@ -547,10 +800,28 @@ test('does not refresh a missing major cache when auto-upgrade is disabled and l
   const fetch = vi.spyOn(httpClient, 'fetch')
   await withCache(async () => {
     confStore.cacheStore(latestCacheKey, nextMajorVersion)
+    confStore.cacheStore(nodeRangeCacheKey, cliNodeRangeCacheValue(nextMajorVersion, undefined))
     await checkForNewVersionInBackground()
     expect(versionToAutoUpgrade()).toBeUndefined()
     expect(fetch).not.toHaveBeenCalled()
   })
+})
+
+test('looks up the Node range of a latest release that another lookup cached when auto-upgrade is disabled', async () => {
+  vi.mocked(confStore.getAutoUpgradeEnabled).mockReturnValue(false)
+  let requests = 0
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () => {
+      requests += 1
+      return HttpResponse.json(metadata)
+    }),
+    async () => {
+      confStore.cacheStore(latestCacheKey, nextMajorVersion)
+      await checkForNewVersionInBackground()
+      await checkForCLIVersions({includeCurrentMajor: false})
+      expect(requests).toBe(1)
+    },
+  )
 })
 
 test('reads a fresh current-major version even when latest is not cached', async () => {

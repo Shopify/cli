@@ -13,6 +13,7 @@ import {
 import {outputDebug, outputInfo} from './output.js'
 import {getEnvironmentData} from '../../private/node/analytics.js'
 import {resolveErrorGrouping} from '../../private/node/analytics/error-grouping.js'
+import {redactShopifyTokens, redactShopifyTokensInValue} from '../../private/node/analytics/redact.js'
 import {isLocalEnvironment} from '../../private/node/context/service.js'
 import {bugsnagApiKey, reportingRateLimit} from '../../private/node/constants.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
@@ -98,7 +99,7 @@ export async function sendErrorToBugsnag(
 
     if (error instanceof Error) {
       report = true
-      reportableError = new Error(error.message)
+      reportableError = new Error(redactShopifyTokens(error.message))
       stacktrace = error.stack
 
       /**
@@ -110,7 +111,7 @@ export async function sendErrorToBugsnag(
        */
     } else if (typeof error === 'string' && error.trim().length !== 0) {
       report = true
-      reportableError = new Error(error)
+      reportableError = new Error(redactShopifyTokens(error))
       stacktrace = reportableError.stack
     } else {
       report = false
@@ -124,7 +125,7 @@ export async function sendErrorToBugsnag(
         return `    at ${item.callee} (${filePath}:${item.line}:${item.column})`
       })
       .join('\n')
-    reportableError.stack = `Error: ${reportableError.message}\n${formattedStacktrace}`
+    reportableError.stack = redactShopifyTokens(`Error: ${reportableError.message}\n${formattedStacktrace}`)
 
     let withinRateLimit = false
     await runWithRateLimit({
@@ -178,6 +179,7 @@ export async function sendErrorToBugsnag(
             error_code: signals.code,
             error_class: signals.errorClass,
           })
+          redactBugsnagEvent(event)
         }
         const errorHandler = (error: unknown) => {
           if (error) {
@@ -197,6 +199,28 @@ export async function sendErrorToBugsnag(
     outputDebug(`Error reporting to Bugsnag: ${err}`)
     return {error, reported: false, unhandled: undefined}
   }
+}
+
+/**
+ * Removes Shopify credentials from the errors, the breadcrumbs and the metadata of a Bugsnag event.
+ * Each stack frame can carry the source lines around it. Bugsnag records console output as
+ * breadcrumbs, and the CLI prints an error there before it reports it. Plugins share the CLI's
+ * Bugsnag client and add their own metadata to it, so the metadata can hold values that the CLI
+ * never saw.
+ *
+ * @param event - The event to redact before Bugsnag sends it.
+ */
+function redactBugsnagEvent(event: Event): void {
+  event.errors.forEach((error) => {
+    error.errorMessage = redactShopifyTokens(error.errorMessage)
+    error.stacktrace = redactShopifyTokensInValue(error.stacktrace)
+  })
+  // A copy, because the event shares its breadcrumb objects with the client.
+  event.breadcrumbs = redactShopifyTokensInValue(event.breadcrumbs)
+  // Bugsnag has no public way to list the metadata sections of an event. The event holds its own copy
+  // of the sections, so replacing it leaves the client's metadata as it is.
+  const eventWithMetadata = event as unknown as {_metadata: {[section: string]: unknown}}
+  eventWithMetadata._metadata = redactShopifyTokensInValue(eventWithMetadata._metadata)
 }
 
 /**
@@ -262,6 +286,7 @@ export async function registerCleanBugsnagErrorsFromWithinPlugins(config: Interf
     } catch (metadataError) {
       outputDebug(`There was an error adding metadata to the Bugsnag report; Ignoring and carrying on ${metadataError}`)
     }
+    redactBugsnagEvent(event)
   })
 }
 

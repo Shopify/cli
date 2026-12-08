@@ -1,5 +1,16 @@
 # @shopify/app
 
+## 5.2.2
+
+### Patch Changes
+
+- Update function-runner to v9.2.4, which fixes GHSA-rm8f-vcr6-px49 and GHSA-r867-x5wq-42pr.
+- Updated dependencies
+  - @shopify/organizations@5.2.2
+  - @shopify/cli-kit@5.2.2
+  - @shopify/theme@5.2.2
+  - @shopify/plugin-cloudflare@5.2.2
+
 ## 5.2.1
 
 ### Patch Changes
