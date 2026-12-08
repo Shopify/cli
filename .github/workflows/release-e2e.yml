@@ -22,8 +22,6 @@ on:
     types: [opened, synchronize, reopened, edited]
     branches:
       - 'stable/**'
-      # DRAFT-ONLY: lets this draft pull request run the workflow on itself.
-      - main
   workflow_dispatch:
     inputs:
       branch-or-tag:
