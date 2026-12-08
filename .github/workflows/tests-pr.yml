@@ -240,6 +240,9 @@ jobs:
       E2E_ACCOUNT_PASSWORD: ${{ secrets.E2E_ACCOUNT_PASSWORD }}
       E2E_ORG_ID: ${{ secrets.E2E_ORG_ID }}
       E2E_LOADTEST_HEADER: ${{ secrets.E2E_LOADTEST_HEADER }}
+      E2E_TEST_ACCOUNT_ID: ${{ secrets.E2E_TEST_ACCOUNT_ID }}
+      E2E_TEST_ACCOUNT_READER_SECRET: ${{ secrets.E2E_TEST_ACCOUNT_READER_SECRET }}
+      E2E_TEST_ACCOUNT_TOKEN_SECRET: ${{ secrets.E2E_TEST_ACCOUNT_TOKEN_SECRET }}
       E2E_SHARD: ${{ matrix.shard }}
     strategy:
       fail-fast: false
