@@ -94,6 +94,41 @@ describe('fetchOrCreateCrawlerSignatureHeaders', () => {
     )
   })
 
+  test('skips the request for a Theme Access session', async () => {
+    const themeAccessSession = {...adminSession, token: 'shptka_token'}
+
+    await expect(fetchOrCreateCrawlerSignatureHeaders(themeAccessSession)).resolves.toBeUndefined()
+    expect(adminRequest).not.toHaveBeenCalled()
+  })
+
+  test('still requests crawler signatures for a custom app session', async () => {
+    const customAppSession = {...adminSession, token: 'shpat_abc123'}
+    vi.mocked(adminRequest).mockResolvedValueOnce({
+      storefrontCrawlerSignatures: {
+        edges: [
+          {
+            node: crawlerSignature,
+          },
+        ],
+      },
+    })
+
+    const headers = await fetchOrCreateCrawlerSignatureHeaders(customAppSession)
+
+    expect(headers).toEqual({
+      Signature: 'signature-value',
+      'Signature-Input': 'signature-input-value',
+      'Signature-Agent': 'signature-agent-value',
+    })
+    expect(adminRequest).toHaveBeenCalledTimes(1)
+    expect(adminRequest).toHaveBeenCalledWith(
+      expect.stringContaining('storefrontCrawlerSignatures'),
+      customAppSession,
+      expect.anything(),
+      'unstable',
+    )
+  })
+
   test('creates a Shopify CLI crawler signature when no reusable signature exists', async () => {
     vi.mocked(adminRequest)
       .mockResolvedValueOnce(emptyCrawlerSignaturesResponse)
