@@ -27,6 +27,10 @@ export function getCLIVersionCacheKey(registry: string, versionRange?: string): 
   return `npm-package-@shopify/cli${versionRange ? `@${versionRange}` : ''}:registry:${hashString(registry)}`
 }
 
+export function getCLINodeRangeCacheKey(registry: string): PackageVersionKey {
+  return `${getCLIVersionCacheKey(registry)}:node`
+}
+
 export function getPublicCLIVersionCacheKey(registry: string, versionRange?: string): PackageVersionKey {
   const latestCacheKey = getCLIVersionCacheKey(registry)
   // Generic range results are not vetted for deprecation and must not feed auto-upgrades.
@@ -45,4 +49,37 @@ export function getCachedCLIVersion(versionRange?: string, registry = currentReg
     return cached.value
   }
   return undefined
+}
+
+/**
+ * The cache entry for the Node range in a release's `engines`. It names the release, because other lookups refresh
+ * the latest version on their own and must not inherit another release's range.
+ *
+ * @param version - The release the range belongs to.
+ * @param nodeRange - Its `engines.node`, if it declares one.
+ * @returns The value to cache under {@link getCLINodeRangeCacheKey}.
+ */
+export function cliNodeRangeCacheValue(version: string, nodeRange: string | undefined): string {
+  return `${version} ${nodeRange ?? ''}`
+}
+
+/**
+ * The Node range in the `engines` of `version`, from a fresh entry the version lookup cached for that release.
+ * Undefined when the release declares none, or when nothing fresh is cached for it.
+ */
+export function getCachedCLINodeRange(version: string, registry = currentRegistry): string | undefined {
+  if (!registry) return undefined
+  const cached = cacheRetrieve(getCLINodeRangeCacheKey(registry))
+  if (!cached || Date.now() - cached.timestamp >= cacheExpiryMs) return undefined
+  const separator = cached.value.indexOf(' ')
+  if (separator === -1 || cached.value.slice(0, separator) !== version) return undefined
+  return cached.value.slice(separator + 1) || undefined
+}
+
+/**
+ * Whether a release whose `engines.node` is `nodeRange` supports the running Node. A release that declares no range
+ * supports it.
+ */
+export function supportsRunningNode(nodeRange: string | undefined): boolean {
+  return nodeRange === undefined || satisfies(process.version, nodeRange, {includePrerelease: true})
 }

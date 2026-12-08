@@ -31,7 +31,11 @@ import {inTemporaryDirectory, writeFile} from './fs.js'
 import {joinPath} from './path.js'
 import {LocalStorage} from './local-storage.js'
 import {getAutoUpgradeEnabled, runAtMinimumInterval, type ConfSchema} from '../../private/node/conf-store.js'
-import {checkForCLIVersions, getCachedCurrentMajorCLIVersion} from '../../private/node/cli-version-check.js'
+import {
+  checkForCLIVersions,
+  getCachedCurrentMajorCLIVersion,
+  getCachedLatestCLINodeRange,
+} from '../../private/node/cli-version-check.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {SemVer} from 'semver'
 import {vi, describe, test, expect, beforeEach, afterEach} from 'vitest'
@@ -436,6 +440,72 @@ describe('runCLIUpgrade', () => {
     )
   })
 
+  test('installs the newest release that supports the running Node when latest needs a newer one', async () => {
+    // Given
+    const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    const supportedVersion = new SemVer(CLI_KIT_VERSION).inc('patch').version
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+    vi.mocked(exec).mockResolvedValue()
+    vi.mocked(checkForCLIVersions).mockResolvedValue({
+      latest,
+      currentMajor: supportedVersion,
+      latestNodeRange: `>${process.versions.node}`,
+    })
+    vi.mocked(globalCLIVersion).mockResolvedValue(supportedVersion)
+    const outputMock = mockAndCaptureOutput()
+    outputMock.clear()
+
+    // When
+    await runCLIUpgrade()
+
+    // Then
+    expect(exec).toHaveBeenCalledWith('npm', ['install', '-g', `@shopify/cli@${supportedVersion}`], {stdio: 'inherit'})
+    expect(outputMock.info()).toContain(
+      `Version ${latest} needs Node >${process.versions.node}, and this is Node ${process.versions.node}.`,
+    )
+    expect(checkForNewVersion).not.toHaveBeenCalled()
+  })
+
+  test('says which Node latest needs instead of upgrading when no newer release supports the running Node', async () => {
+    // Given
+    const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+    vi.mocked(checkForCLIVersions).mockResolvedValue({
+      latest,
+      currentMajor: CLI_KIT_VERSION,
+      latestNodeRange: `>${process.versions.node}`,
+    })
+
+    // When/Then
+    await expect(runCLIUpgrade()).rejects.toThrow(
+      `Version ${latest} needs Node >${process.versions.node}, and this is Node ${process.versions.node}.`,
+    )
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  test('installs latest when it supports the running Node', async () => {
+    // Given
+    const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+    vi.mocked(exec).mockResolvedValue()
+    vi.mocked(checkForCLIVersions).mockResolvedValue({
+      latest,
+      currentMajor: latest,
+      latestNodeRange: `>=${process.versions.node}`,
+    })
+    vi.mocked(checkForNewVersion).mockResolvedValue(latest)
+    vi.mocked(globalCLIVersion).mockResolvedValue(latest)
+
+    // When
+    await runCLIUpgrade()
+
+    // Then
+    expect(exec).toHaveBeenCalledWith('npm', ['install', '-g', '@shopify/cli@latest'], {stdio: 'inherit'})
+  })
+
   test('throws when the installed version cannot be verified', async () => {
     // Given
     vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
@@ -570,6 +640,51 @@ describe('warnIfUpgradeAvailable', () => {
       expect(warning).toContain(`npm install -g @shopify/cli@${nextPatch}`)
       expect(warning).not.toContain('This is a major version')
     }
+  })
+
+  test('says once a day which Node the latest release needs, even with auto-upgrade on', async () => {
+    const nextMinor = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    vi.mocked(getAutoUpgradeEnabled).mockReturnValue(true)
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMinor)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(`>${process.versions.node}`)
+
+    await warnIfUpgradeAvailable()
+
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('warn-on-available-upgrade', {days: 1}, expect.any(Function))
+    const warning = mockAndCaptureOutput().warn()
+    expect(warning).toContain(
+      `Version ${nextMinor} needs Node >${process.versions.node}, and this is Node ${process.versions.node}.`,
+    )
+    expect(warning).not.toContain(`@shopify/cli@${nextMinor}`)
+  })
+
+  test('offers the newest release that supports the running Node when auto-upgrade is disabled', async () => {
+    const nextMinor = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    const nextPatch = new SemVer(CLI_KIT_VERSION).inc('patch').version
+    vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMinor)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(`>${process.versions.node}`)
+    vi.mocked(getCachedCurrentMajorCLIVersion).mockReturnValue(nextPatch)
+
+    await warnIfUpgradeAvailable()
+
+    const warning = mockAndCaptureOutput().warn()
+    expect(warning).toContain(`npm install -g @shopify/cli@${nextPatch}`)
+    expect(warning).toContain(`Version ${nextMinor} needs Node >${process.versions.node}`)
+    expect(warning).not.toContain(`@shopify/cli@${nextMinor}`)
+  })
+
+  test('keeps the Homebrew notice when the latest release needs a newer Node', async () => {
+    const nextMajor = new SemVer(CLI_KIT_VERSION).inc('major').version
+    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('homebrew')
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(`>${process.versions.node}`)
+
+    await warnIfUpgradeAvailable()
+
+    const warning = mockAndCaptureOutput().warn()
+    expect(warning).toContain(`Version ${nextMajor} available!`)
+    expect(warning).not.toContain('needs Node')
   })
 
   test.each(['CI', 'prerelease'])('skips notices in %s', async (environment) => {
