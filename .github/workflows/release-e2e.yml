@@ -9,6 +9,11 @@ name: Release E2E
 # it. Commits whose E2E harness can't test an installed CLI run it from source instead, with a
 # warning.
 #
+# One job logs in, and the test jobs reuse its session, because logins from CI runners are
+# rate-limited and some runners often hit the limit. The login job encrypts the harness's login with
+# E2E_SESSION_KEY and passes it on as an artifact kept for a day. If it fails, a second job tries once
+# more on another runner.
+#
 # `edited` covers a pull request retargeted to a stable line. It runs on every edit: skipping the
 # gate on the others would record a skipped "Release E2E", which counts as passing and replaces the
 # last run.
@@ -117,9 +122,158 @@ jobs:
         with:
           artifact-name: release-e2e-cli-${{ needs.commit.outputs.sha }}
 
+  login:
+    name: Log in to the test account
+    needs: commit
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      E2E_ACCOUNT_EMAIL: ${{ secrets.E2E_ACCOUNT_EMAIL }}
+      E2E_ACCOUNT_PASSWORD: ${{ secrets.E2E_ACCOUNT_PASSWORD }}
+      E2E_ORG_ID: ${{ secrets.E2E_ORG_ID }}
+      E2E_LOADTEST_HEADER: ${{ secrets.E2E_LOADTEST_HEADER }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.commit.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify the checked-out commit
+        env:
+          SHA: ${{ needs.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA=$(git rev-parse HEAD)
+          if [ "$HEAD_SHA" != "$SHA" ]; then
+            echo "::error::Checked out $HEAD_SHA instead of $SHA."
+            exit 1
+          fi
+
+      - name: Setup deps
+        uses: ./.github/actions/setup-cli-deps
+        with:
+          node-version: ${{ env.PLAYWRIGHT_NODE_VERSION }}
+
+      - name: Build
+        run: pnpm nx run-many --all --target=build --output-style=stream
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium
+        working-directory: packages/e2e
+
+      - name: Rebuild node-pty
+        run: pnpm rebuild node-pty
+
+      # A login retried on the same runner meets the same rate limit, so Playwright doesn't retry it.
+      - name: Log in
+        working-directory: packages/e2e
+        run: pnpm exec playwright test --project remote-auth --retries 0
+
+      # The script comes from this workflow's commit, which can be newer than the commit under test.
+      - name: Get this workflow's login script
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-e2e-workflow
+          sparse-checkout: .github/scripts/release-e2e-session.mjs
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Encrypt the login
+        env:
+          E2E_SESSION_KEY: ${{ secrets.E2E_SESSION_KEY }}
+        run: node .release-e2e-workflow/.github/scripts/release-e2e-session.mjs pack .e2e-tmp/global-auth "$RUNNER_TEMP/release-e2e-login.bin"
+
+      - name: Upload the encrypted login
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-e2e-login
+          path: ${{ runner.temp }}/release-e2e-login.bin
+          retention-days: 1
+          if-no-files-found: error
+          # A re-run of all jobs logs in again and replaces the earlier login.
+          overwrite: true
+
+  login-again:
+    name: Log in again on another runner
+    needs: [commit, login]
+    if: ${{ !cancelled() && needs.login.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      E2E_ACCOUNT_EMAIL: ${{ secrets.E2E_ACCOUNT_EMAIL }}
+      E2E_ACCOUNT_PASSWORD: ${{ secrets.E2E_ACCOUNT_PASSWORD }}
+      E2E_ORG_ID: ${{ secrets.E2E_ORG_ID }}
+      E2E_LOADTEST_HEADER: ${{ secrets.E2E_LOADTEST_HEADER }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.commit.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify the checked-out commit
+        env:
+          SHA: ${{ needs.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA=$(git rev-parse HEAD)
+          if [ "$HEAD_SHA" != "$SHA" ]; then
+            echo "::error::Checked out $HEAD_SHA instead of $SHA."
+            exit 1
+          fi
+
+      - name: Setup deps
+        uses: ./.github/actions/setup-cli-deps
+        with:
+          node-version: ${{ env.PLAYWRIGHT_NODE_VERSION }}
+
+      - name: Build
+        run: pnpm nx run-many --all --target=build --output-style=stream
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install chromium
+        working-directory: packages/e2e
+
+      - name: Rebuild node-pty
+        run: pnpm rebuild node-pty
+
+      - name: Log in
+        working-directory: packages/e2e
+        run: pnpm exec playwright test --project remote-auth --retries 0
+
+      - name: Get this workflow's login script
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-e2e-workflow
+          sparse-checkout: .github/scripts/release-e2e-session.mjs
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Encrypt the login
+        env:
+          E2E_SESSION_KEY: ${{ secrets.E2E_SESSION_KEY }}
+        run: node .release-e2e-workflow/.github/scripts/release-e2e-session.mjs pack .e2e-tmp/global-auth "$RUNNER_TEMP/release-e2e-login.bin"
+
+      - name: Upload the encrypted login
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-e2e-login
+          path: ${{ runner.temp }}/release-e2e-login.bin
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
   e2e:
     name: E2E on ${{ matrix.system }} (shard ${{ matrix.shard }})
-    needs: [commit, tarball]
+    needs: [commit, tarball, login, login-again]
+    # One of the two logins is enough.
+    if: ${{ !cancelled() && needs.tarball.result == 'success' && (needs.login.result == 'success' || needs.login-again.result == 'success') }}
     runs-on: ${{ matrix.os }}
     # Leave room for setup, the local tests, reports and cleanup around the remote tests' global
     # timeout.
@@ -148,10 +302,6 @@ jobs:
       E2E_LOADTEST_HEADER: ${{ secrets.E2E_LOADTEST_HEADER }}
       E2E_SHARD: ${{ matrix.leg }}/6
       E2E_PACKAGE_MANAGER: ${{ matrix.package-manager }}
-      # A failed login fails every test in the job, so a release run retries it longer than the PR
-      # workflow does.
-      E2E_AUTH_ATTEMPTS: '4'
-      E2E_AUTH_RETRY_DELAY_MS: '30000'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -233,9 +383,35 @@ jobs:
         working-directory: packages/e2e
         run: pnpm exec playwright test --project local --retries 1
 
+      - name: Get this workflow's login script
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-e2e-workflow
+          sparse-checkout: .github/scripts/release-e2e-session.mjs
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download this run's login
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@v4
+        with:
+          name: release-e2e-login
+          path: ${{ runner.temp }}/release-e2e-login
+
+      - name: Use this run's login
+        id: login
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          E2E_SESSION_KEY: ${{ secrets.E2E_SESSION_KEY }}
+        run: node .release-e2e-workflow/.github/scripts/release-e2e-session.mjs unpack "$RUNNER_TEMP/release-e2e-login/release-e2e-login.bin" .e2e-tmp/global-auth
+
       - name: Run remote E2E tests
         id: e2e
-        if: ${{ !cancelled() && steps.cli.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.cli.outcome != 'failure' && steps.login.outcome == 'success' }}
         shell: bash
         working-directory: packages/e2e
         env:
@@ -244,12 +420,13 @@ jobs:
         run: |
           set -euo pipefail
           # Slower systems and one retry need more than the config's 20-minute global timeout.
-          ARGS=(--project remote --shard "$SHARD" --retries 1 --global-timeout 2100000)
+          # --no-deps skips the login project, so the tests use this run's login.
+          ARGS=(--project remote --no-deps --shard "$SHARD" --retries 1 --global-timeout 2100000)
           if [ -n "$SKIP" ]; then ARGS+=(--grep-invert "$SKIP"); fi
           pnpm exec playwright test "${ARGS[@]}"
 
-      # An installed CLI can upgrade itself. The harness turns that off before the login, the one CLI
-      # run without CI; this catches anything else that replaced the CLI under test.
+      # An installed CLI can upgrade itself after a command run without CI. The tests run every
+      # command with CI and log in elsewhere; this catches anything that replaced the CLI under test.
       - name: Check the CLI under test is still the tarball's
         if: ${{ !cancelled() && steps.cli.outcome == 'success' }}
         shell: bash
