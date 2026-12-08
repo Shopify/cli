@@ -169,6 +169,9 @@ jobs:
         run: pnpm rebuild node-pty
 
       # A login retried on the same runner meets the same rate limit, so Playwright doesn't retry it.
+      - name: 'DRAFT-ONLY: fail before logging in'
+        run: exit 1
+
       - name: Log in
         working-directory: packages/e2e
         run: pnpm exec playwright test --project remote-auth --retries 0
@@ -242,6 +245,9 @@ jobs:
 
       - name: Rebuild node-pty
         run: pnpm rebuild node-pty
+
+      - name: 'DRAFT-ONLY: fail before logging in'
+        run: exit 1
 
       - name: Log in
         working-directory: packages/e2e
