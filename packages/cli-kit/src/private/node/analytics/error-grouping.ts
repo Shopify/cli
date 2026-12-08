@@ -1,5 +1,6 @@
 import {categorizeError, ErrorCategory, formatErrorMessage} from './error-categorizer.js'
 import {graphQLErrorCodes, isPermissionCode, isRateLimitCode} from './graphql-error-codes.js'
+import {redactShopifyTokens} from './redact.js'
 import {GraphQLClientError} from '../api/headers.js'
 import {slugify} from '../../../public/common/string.js'
 import {ClientError} from 'graphql-request'
@@ -77,7 +78,8 @@ export function errorGroupingSignals(error: unknown): ErrorGroupingSignals {
  * @returns The resolved hash (or `undefined`), category, and structured signals.
  */
 export function resolveErrorGrouping(error: unknown, sliceName: string): ResolvedErrorGrouping {
-  const message = errorMessage(error)
+  // The hash keeps part of the message, so a token in the message would reach the report.
+  const message = redactShopifyTokens(errorMessage(error))
   // Object signals are authoritative; message-derived signals fill gaps (e.g. 5xx errors that the
   // API layer flattens into an AbortError, dropping the structured status field). Merge field by
   // field so an absent object signal never clobbers one recovered from the message.
