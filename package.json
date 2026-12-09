@@ -100,10 +100,10 @@
     "peerDependencyRules": {
       "allowedVersions": {
         "@shopify/cli-hydrogen>@graphql-codegen/cli": "6.0.1",
-        "@shopify/polaris>react": "19.2.4",
-        "@shopify/polaris>react-dom": "19.2.4",
+        "@shopify/polaris>react": "19.2.9",
+        "@shopify/polaris>react-dom": "19.2.9",
         "react-dom>react": "18.3.1",
-        "use-resize-observer>react-dom": "19.2.4"
+        "use-resize-observer>react-dom": "19.2.9"
       }
     },
     "onlyBuiltDependencies": [
@@ -121,6 +121,8 @@
     }
   },
   "resolutions": {
+    "@changesets/apply-release-plan>prettier": "3.7.1",
+    "@changesets/write>prettier": "3.7.1",
     "@types/react": "18.3.12",
     "vite": "6.4.5",
     "smol-toml": "1.9.0",

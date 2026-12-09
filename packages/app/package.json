@@ -76,7 +76,7 @@
     "json-schema-to-typescript": "15.0.4",
     "prettier": "3.8.4",
     "proper-lockfile": "4.1.2",
-    "react": "19.2.4",
+    "react": "19.2.9",
     "registry-url": "6.0.1",
     "which": "4.0.0",
     "ws": "8.21.0"
