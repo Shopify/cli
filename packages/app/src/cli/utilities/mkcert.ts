@@ -14,6 +14,18 @@ const MKCERT_VERSION = 'v1.4.4'
 const MKCERT_REPO = 'FiloSottile/mkcert'
 const mkcertSnippet = outputToken.genericShellCommand('mkcert')
 
+// SHA-256 digests of the mkcert release assets that the CLI downloads, so that the CLI never saves or runs a
+// changed or replaced binary. Update them together with MKCERT_VERSION.
+const MKCERT_SHA256_DIGESTS = {
+  'darwin-amd64': 'a32dfab51f1845d51e810db8e47dcf0e6b51ae3422426514bf5a2b8302e97d4e',
+  'darwin-arm64': 'c8af0df44bce04359794dad8ea28d750437411d632748049d08644ffb66a60c6',
+  'linux-amd64': '6d31c65b03972c6dc4a14ab429f2928300518b26503f58723e532d1b0a3bbb52',
+  'linux-arm64': 'b98f2cc69fd9147fe4d405d859c57504571adec0d3611c3eefd04107c7ac00d0',
+  'windows-amd64.exe': 'd2660b50a9ed59eada480750561c96abc2ed4c9a38c6a24d93e30e0977631398',
+} as const
+
+type MkcertAssetSuffix = keyof typeof MKCERT_SHA256_DIGESTS
+
 /**
  * Gets the path to the mkcert binary.
  *
@@ -54,26 +66,30 @@ async function getMkcertPath(
  * Downloads the mkcert binary for the specified platform and architecture
  * File is downloaded to the target path
  * If the file already exists, it won't be downloaded again
+ * The file is saved only if its SHA-256 digest matches the pinned digest of the release asset
  */
 async function downloadMkcert(targetPath: string, platform: NodeJS.Platform, arch: NodeJS.Architecture): Promise<void> {
-  let assetName: string
+  let assetSuffix: MkcertAssetSuffix
 
   // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- default throws for unsupported platforms
   switch (platform) {
     case 'darwin':
-      assetName = arch === 'arm64' ? `mkcert-${MKCERT_VERSION}-darwin-arm64` : `mkcert-${MKCERT_VERSION}-darwin-amd64`
+      assetSuffix = arch === 'arm64' ? 'darwin-arm64' : 'darwin-amd64'
       break
     case 'linux':
-      assetName = arch === 'arm64' ? `mkcert-${MKCERT_VERSION}-linux-arm64` : `mkcert-${MKCERT_VERSION}-linux-amd64`
+      assetSuffix = arch === 'arm64' ? 'linux-arm64' : 'linux-amd64'
       break
     case 'win32':
-      assetName = `mkcert-${MKCERT_VERSION}-windows-amd64.exe`
+      assetSuffix = 'windows-amd64.exe'
       break
     default:
       throw new BugError(`Unsupported platform: ${platform}`)
   }
 
-  await downloadGitHubRelease(MKCERT_REPO, MKCERT_VERSION, assetName, targetPath)
+  const assetName = `mkcert-${MKCERT_VERSION}-${assetSuffix}`
+  await downloadGitHubRelease(MKCERT_REPO, MKCERT_VERSION, assetName, targetPath, {
+    sha256: MKCERT_SHA256_DIGESTS[assetSuffix],
+  })
 
   outputDebug(outputContent`${mkcertSnippet} saved to ${outputToken.path(targetPath)}`)
 }
