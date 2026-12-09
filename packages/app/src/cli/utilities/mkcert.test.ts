@@ -1,7 +1,7 @@
 import {generateCertificate} from './mkcert.js'
 import {generateCertificatePrompt} from '../prompts/dev.js'
 import * as fs from '@shopify/cli-kit/node/fs'
-import {mkdir, writeFile} from '@shopify/cli-kit/node/fs'
+import {fileExists, mkdir, writeFile} from '@shopify/cli-kit/node/fs'
 import {describe, vi, expect, beforeEach, afterEach, MockInstance} from 'vitest'
 import {exec, isWsl} from '@shopify/cli-kit/node/system'
 import {joinPath} from '@shopify/cli-kit/node/path'
@@ -129,6 +129,7 @@ describe('mkcert', () => {
         'v1.4.4',
         expect.any(String),
         mkcertDefaultPath,
+        {sha256: expect.any(String)},
       )
     })
 
@@ -157,6 +158,7 @@ describe('mkcert', () => {
         'v1.4.4',
         expect.any(String),
         mkcertDefaultPath,
+        {sha256: expect.any(String)},
       )
     })
 
@@ -188,6 +190,7 @@ describe('mkcert', () => {
         'v1.4.4',
         expect.any(String),
         mkcertDefaultPath,
+        {sha256: expect.any(String)},
       )
 
       // Verify WSL warning was shown and keypress was called
@@ -201,6 +204,86 @@ describe('mkcert', () => {
       })
       expect(keypress).toHaveBeenCalled()
     })
+
+    testWithTempDir.for([
+      {
+        platform: 'darwin',
+        arch: 'arm64',
+        assetName: 'mkcert-v1.4.4-darwin-arm64',
+        sha256: 'c8af0df44bce04359794dad8ea28d750437411d632748049d08644ffb66a60c6',
+      },
+      {
+        platform: 'darwin',
+        arch: 'x64',
+        assetName: 'mkcert-v1.4.4-darwin-amd64',
+        sha256: 'a32dfab51f1845d51e810db8e47dcf0e6b51ae3422426514bf5a2b8302e97d4e',
+      },
+      {
+        platform: 'linux',
+        arch: 'arm64',
+        assetName: 'mkcert-v1.4.4-linux-arm64',
+        sha256: 'b98f2cc69fd9147fe4d405d859c57504571adec0d3611c3eefd04107c7ac00d0',
+      },
+      {
+        platform: 'linux',
+        arch: 'x64',
+        assetName: 'mkcert-v1.4.4-linux-amd64',
+        sha256: '6d31c65b03972c6dc4a14ab429f2928300518b26503f58723e532d1b0a3bbb52',
+      },
+      {
+        platform: 'win32',
+        arch: 'x64',
+        assetName: 'mkcert-v1.4.4-windows-amd64.exe',
+        sha256: 'd2660b50a9ed59eada480750561c96abc2ed4c9a38c6a24d93e30e0977631398',
+      },
+    ] as const)(
+      'downloads $assetName with its pinned SHA-256 digest',
+      async ({platform, arch, assetName, sha256}, {tempDir}) => {
+        // GIVEN
+        const appDirectory = tempDir
+        vi.mocked(exec).mockImplementation(async () => {
+          await mkdir(joinPath(appDirectory, '.shopify'))
+          await writeFile(joinPath(appDirectory, '.shopify', 'localhost-key.pem'), 'key')
+          await writeFile(joinPath(appDirectory, '.shopify', 'localhost.pem'), 'cert')
+        })
+        vi.mocked(generateCertificatePrompt).mockResolvedValue(true)
+
+        // WHEN
+        await generateCertificate({appDirectory, platform, arch})
+
+        // THEN
+        expect(downloadGitHubRelease).toHaveBeenCalledWith(
+          'FiloSottile/mkcert',
+          'v1.4.4',
+          assetName,
+          expect.any(String),
+          {sha256},
+        )
+      },
+    )
+
+    testWithTempDir(
+      'does not save or run a downloaded mkcert whose SHA-256 digest does not match',
+      async ({tempDir}) => {
+        // GIVEN
+        const actualGitHub =
+          await vi.importActual<typeof import('@shopify/cli-kit/node/github')>('@shopify/cli-kit/node/github')
+        vi.mocked(downloadGitHubRelease).mockImplementation(actualGitHub.downloadGitHubRelease)
+        vi.mocked(fetch).mockResolvedValue({
+          ok: true,
+          arrayBuffer: async () => Buffer.from('a binary that is not the mkcert release'),
+        } as unknown as Response)
+        vi.mocked(generateCertificatePrompt).mockResolvedValue(true)
+
+        // WHEN
+        const result = generateCertificate({appDirectory: tempDir, platform: 'linux', arch: 'x64'})
+
+        // THEN
+        await expect(result).rejects.toThrow(AbortError)
+        expect(exec).not.toHaveBeenCalled()
+        await expect(fileExists(joinPath(tempDir, '.shopify', 'mkcert'))).resolves.toBe(false)
+      },
+    )
 
     testWithTempDir('skips certificate generation if the user does not confirm', async ({tempDir}) => {
       const appDirectory = tempDir

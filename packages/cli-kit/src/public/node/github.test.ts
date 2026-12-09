@@ -9,7 +9,7 @@ import {fetch, downloadFile} from './http.js'
 import {AbortError} from './error.js'
 import {testWithTempDir} from './testing/test-with-temp-dir.js'
 import {joinPath} from './path.js'
-import {readFile} from './fs.js'
+import {fileExists, readFile} from './fs.js'
 import {isExecutable} from 'is-executable'
 import {describe, expect, test, vi} from 'vitest'
 import {Response} from 'node-fetch'
@@ -206,6 +206,45 @@ describe('downloadGitHubRelease', () => {
     const downloadIsExecutable = await isExecutable(targetPath)
     expect(downloadIsExecutable).toBeTruthy()
   })
+
+  testWithTempDir('saves the release asset when its SHA-256 digest matches', async ({tempDir}) => {
+    // GIVEN
+    const mockResponse = {
+      ok: true,
+      arrayBuffer: vi.fn().mockResolvedValue(Buffer.from('hello')),
+    }
+    vi.mocked(fetch).mockResolvedValue(mockResponse as any)
+    const targetPath = joinPath(tempDir, 'downloads', 'test-asset')
+    const sha256OfHello = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'
+
+    // WHEN
+    await downloadGitHubRelease(repo, version, asset, targetPath, {sha256: sha256OfHello})
+
+    // THEN
+    await expect(readFile(targetPath)).resolves.toEqual('hello')
+  })
+
+  testWithTempDir(
+    'throws an AbortError and saves nothing when the SHA-256 digest of the release asset does not match',
+    async ({tempDir}) => {
+      // GIVEN
+      const mockResponse = {
+        ok: true,
+        arrayBuffer: vi.fn().mockResolvedValue(Buffer.from('a changed asset')),
+      }
+      vi.mocked(fetch).mockResolvedValue(mockResponse as any)
+      const targetPath = joinPath(tempDir, 'downloads', 'test-asset')
+      const sha256OfHello = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'
+
+      // WHEN
+      const result = downloadGitHubRelease(repo, version, asset, targetPath, {sha256: sha256OfHello})
+
+      // THEN
+      await expect(result).rejects.toThrow(AbortError)
+      await expect(result).rejects.toThrow(/SHA-256 digest doesn't match/)
+      await expect(fileExists(targetPath)).resolves.toBe(false)
+    },
+  )
 
   testWithTempDir('throws an AbortError when the network is down', async ({tempDir}) => {
     // GIVEN
