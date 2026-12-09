@@ -6,10 +6,12 @@
  */
 
 import {isVisibleWithin} from './browser.js'
-import {executables, globalLog} from './env.js'
+import {executables, globalLog, installedCliBin} from './env.js'
 import {authStatePaths} from './auth-state.js'
 import {
   AuthSetupError,
+  failureDetails,
+  failureWithLandingPage,
   isExpectedAuthDestination,
   readAuthConfig,
   readAuthRetryOptions,
@@ -78,22 +80,20 @@ export async function prepareGlobalAuth() {
       dispose: async ({browser}) => browser.close(),
       onRetry: (failure, nextAttempt) => {
         process.stdout.write(
-          `[e2e][auth] retry stage=${failure.stage} reason=${failure.reason}${statusSuffix(failure)} next_attempt=${nextAttempt}\n`,
+          `[e2e][auth] retry stage=${failure.stage} reason=${failure.reason}${failureDetails(failure)} next_attempt=${nextAttempt}\n`,
         )
       },
       ...retryOptions,
     })
   } catch (error) {
     const failure = error instanceof AuthSetupError ? error : new AuthSetupError('browser-login', 'unexpected-error')
-    process.stderr.write(`[e2e][auth] failed stage=${failure.stage} reason=${failure.reason}${statusSuffix(failure)}\n`)
+    process.stderr.write(
+      `[e2e][auth] failed stage=${failure.stage} reason=${failure.reason}${failureDetails(failure)}\n`,
+    )
     throw failure
   }
 
   globalLog('auth', 'complete')
-}
-
-function statusSuffix(failure: AuthSetupError): string {
-  return failure.status === undefined ? '' : ` status=${failure.status}`
 }
 
 function resetAuthDirectories(authDir: string, xdgEnv: Record<string, string>): void {
@@ -117,6 +117,16 @@ async function authenticateOnce({
     env: processEnv,
     reject: false,
   })
+
+  // The login runs without CI so the CLI prompts, which would also let an installed CLI upgrade
+  // itself to the newest release after the login and replace the CLI under test.
+  if (installedCliBin()) {
+    try {
+      await execa('node', [executables.cli, 'config', 'autoupgrade', 'off'], {env: processEnv})
+    } catch (_error) {
+      throw new AuthSetupError('configuration', 'autoupgrade-off')
+    }
+  }
 
   const spawnEnv: {[key: string]: string} = {}
   for (const [key, value] of Object.entries(processEnv)) {
@@ -174,8 +184,8 @@ async function authenticateOnce({
 
       try {
         await waitForText(() => output, 'Logged in', BROWSER_TIMEOUT.max)
-      } catch (_error) {
-        throw new AuthSetupError('browser-login', 'cli-confirmation-timeout')
+      } catch (error) {
+        throw failureWithLandingPage(error, page.url(), 'browser-login', 'cli-confirmation-timeout')
       }
 
       return {browser, context, page}
@@ -209,10 +219,7 @@ async function prewarmBrowserSession(page: Page, authConfig: AuthConfig): Promis
       // eslint-disable-next-line no-await-in-loop
       await visitAndHandleAccountPicker(page, destination, authConfig.email)
     } catch (error) {
-      if (error instanceof AuthSetupError) {
-        throw error
-      }
-      throw new AuthSetupError('session-prewarm', `${destination.label}-unexpected-error`)
+      throw failureWithLandingPage(error, page.url(), 'session-prewarm', `${destination.label}-unexpected-error`)
     }
   }
 

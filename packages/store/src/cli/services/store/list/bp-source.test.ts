@@ -64,6 +64,11 @@ function latestBusinessPlatformRequestOptions() {
 }
 
 const activeStatusFilter = {field: 'STORE_STATUS', operator: 'EQUALS', value: 'active'}
+const collaboratorStoreFilters = [
+  activeStatusFilter,
+  {field: 'STORE_TYPE', operator: 'EQUALS', value: 'collaborator'},
+  {field: 'COLLABORATOR_RELATIONSHIP_STATUS', operator: 'EQUALS', value: 'active'},
+]
 
 describe('listBusinessPlatformStores', () => {
   beforeEach(() => {
@@ -95,7 +100,12 @@ describe('listBusinessPlatformStores', () => {
       expect.objectContaining({
         token: 'bp-token',
         organizationId: '1234',
-        variables: {first: 250, filters: [activeStatusFilter], includeCollaborators: false},
+        variables: {
+          first: 250,
+          filters: [activeStatusFilter],
+          includeCollaborators: false,
+          collaboratorFilters: collaboratorStoreFilters,
+        },
       }),
     )
     expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledOnce()
@@ -134,6 +144,7 @@ describe('listBusinessPlatformStores', () => {
           first: 250,
           filters: [activeStatusFilter, {field: 'STORE_TYPE', operator: 'EQUALS', value: 'client_transfer'}],
           includeCollaborators: false,
+          collaboratorFilters: collaboratorStoreFilters,
         },
       }),
     )
@@ -153,6 +164,28 @@ describe('listBusinessPlatformStores', () => {
           first: 250,
           filters: [activeStatusFilter, {field: 'STORE_TYPE', operator: 'EQUALS', value: 'development_superset'}],
           includeCollaborators: false,
+          collaboratorFilters: collaboratorStoreFilters,
+        },
+      }),
+    )
+  })
+
+  test('asks only for the collaborator stores with active access for the collaborator store type', async () => {
+    vi.mocked(businessPlatformOrganizationsRequestDoc).mockResolvedValue(shopPage())
+
+    await listBusinessPlatformStores({token: 'bp-token', organization, storeType: 'collaborator'})
+
+    expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledWith(
+      expect.objectContaining({
+        variables: {
+          first: 250,
+          filters: [
+            activeStatusFilter,
+            {field: 'STORE_TYPE', operator: 'EQUALS', value: 'collaborator'},
+            {field: 'COLLABORATOR_RELATIONSHIP_STATUS', operator: 'EQUALS', value: 'active'},
+          ],
+          includeCollaborators: false,
+          collaboratorFilters: collaboratorStoreFilters,
         },
       }),
     )
@@ -219,7 +252,14 @@ describe('listBusinessPlatformStores', () => {
     expect(result.entries.map((entry) => entry.store)).toEqual(['newer.myshopify.com', 'older.myshopify.com'])
     expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledTimes(1)
     expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledWith(
-      expect.objectContaining({variables: {first: 250, filters: [activeStatusFilter], includeCollaborators: false}}),
+      expect.objectContaining({
+        variables: {
+          first: 250,
+          filters: [activeStatusFilter],
+          includeCollaborators: false,
+          collaboratorFilters: collaboratorStoreFilters,
+        },
+      }),
     )
   })
 
@@ -258,7 +298,13 @@ describe('listBusinessPlatformStores', () => {
 
     expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledWith(
       expect.objectContaining({
-        variables: {first: 250, filters: [activeStatusFilter], includeCollaborators: true, search: 'outlet'},
+        variables: {
+          first: 250,
+          filters: [activeStatusFilter],
+          includeCollaborators: true,
+          collaboratorFilters: collaboratorStoreFilters,
+          search: 'outlet',
+        },
       }),
     )
   })
@@ -335,9 +381,9 @@ describe('listBusinessPlatformStores', () => {
   })
 
   test.each([
-    ['dev', 'development_superset'],
-    ['collaborator', 'collaborator'],
-  ] as const)('leaves out the collaborator stores when the store type is %s', async (storeType, filterValue) => {
+    ['dev', [activeStatusFilter, {field: 'STORE_TYPE', operator: 'EQUALS', value: 'development_superset'}]],
+    ['collaborator', collaboratorStoreFilters],
+  ] as const)('leaves out the collaborator stores when the store type is %s', async (storeType, filters) => {
     vi.mocked(businessPlatformOrganizationsRequestDoc).mockResolvedValue(shopPage())
 
     await listBusinessPlatformStores({token: 'bp-token', organization, storeType, includeCollaborators: true})
@@ -346,11 +392,24 @@ describe('listBusinessPlatformStores', () => {
       expect.objectContaining({
         variables: {
           first: 250,
-          filters: [activeStatusFilter, {field: 'STORE_TYPE', operator: 'EQUALS', value: filterValue}],
+          filters,
           includeCollaborators: false,
+          collaboratorFilters: collaboratorStoreFilters,
         },
       }),
     )
+  })
+
+  test('filters the included collaborator stores the same way as the collaborator store type', async () => {
+    vi.mocked(businessPlatformOrganizationsRequestDoc).mockResolvedValue(shopPage())
+
+    await listBusinessPlatformStores({token: 'bp-token', organization, storeType: 'collaborator'})
+    await listBusinessPlatformStores({token: 'bp-token', organization, includeCollaborators: true})
+
+    const [storeTypeRequest, includeCollaboratorsRequest] = vi
+      .mocked(businessPlatformOrganizationsRequestDoc)
+      .mock.calls.map(([requestOptions]) => requestOptions)
+    expect(includeCollaboratorsRequest?.variables?.collaboratorFilters).toEqual(storeTypeRequest?.variables?.filters)
   })
 
   test('sends the search term to Business Platform', async () => {
@@ -360,7 +419,13 @@ describe('listBusinessPlatformStores', () => {
 
     expect(businessPlatformOrganizationsRequestDoc).toHaveBeenCalledWith(
       expect.objectContaining({
-        variables: {first: 250, filters: [activeStatusFilter], includeCollaborators: false, search: 'outlet'},
+        variables: {
+          first: 250,
+          filters: [activeStatusFilter],
+          includeCollaborators: false,
+          collaboratorFilters: collaboratorStoreFilters,
+          search: 'outlet',
+        },
       }),
     )
   })

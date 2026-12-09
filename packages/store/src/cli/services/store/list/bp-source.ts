@@ -45,9 +45,9 @@ export async function listBusinessPlatformStores(
 // Fetches one server-sorted page of the selected organization's newest stores. The page size is the
 // maximum number of stores we can display, and hasMore reflects whether more stores exist beyond it.
 // With includeCollaborators and no storeType, a second page has the stores that the organization can
-// access as a collaborator, which Business Platform returns only for the collaborator store type. A
-// storeType leaves that page out: its stores aren't of the requested type, and for the collaborator
-// type the first page already lists them.
+// access as a collaborator, which Business Platform returns only for the collaborator store type, so
+// that page uses the filters of that store type. A storeType leaves that page out: its stores aren't
+// of the requested type, and for the collaborator type the first page already lists them.
 async function fetchOrganizationStores({
   token,
   organization,
@@ -64,6 +64,7 @@ async function fetchOrganizationStores({
       first: STORE_LIST_LIMIT,
       filters: shopFilters(storeType),
       includeCollaborators: includeCollaborators && !storeType,
+      collaboratorFilters: shopFilters('collaborator'),
       ...(search ? {search} : {}),
     },
     unauthorizedHandler,
@@ -80,11 +81,17 @@ async function fetchOrganizationStores({
   }
 }
 
+// Business Platform also returns the collaborator stores whose access is pending or expired unless the
+// relationship status filter asks for the active ones.
 function shopFilters(storeType: StoreTypeFilter | undefined): ShopFilterInput[] {
   const filters: ShopFilterInput[] = [{field: 'STORE_STATUS', operator: 'EQUALS', value: 'active'}]
 
   if (storeType) {
     filters.push({field: 'STORE_TYPE', operator: 'EQUALS', value: storeTypeFilterValue(storeType)})
+  }
+
+  if (storeType === 'collaborator') {
+    filters.push({field: 'COLLABORATOR_RELATIONSHIP_STATUS', operator: 'EQUALS', value: 'active'})
   }
 
   return filters

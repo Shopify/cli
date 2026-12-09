@@ -3,6 +3,7 @@ query ListAccessibleShops(
   $filters: [ShopFilterInput!]
   $search: String
   $includeCollaborators: Boolean!
+  $collaboratorFilters: [ShopFilterInput!]!
 ) {
   organization {
     id
@@ -25,15 +26,12 @@ query ListAccessibleShops(
       }
     }
     # Without a store type filter, Business Platform returns only the stores that the organization owns. It returns
-    # the stores that the organization can access as a collaborator only for the collaborator store type.
+    # the stores that the organization can access as a collaborator only for the collaborator store type, so
+    # $collaboratorFilters holds the filters of that store type.
     collaboratorShops: accessibleShops(
       first: $first
       sort: SHOP_CREATED_AT_DESC
-      filters: [
-        {field: STORE_STATUS, operator: EQUALS, value: "active"}
-        {field: STORE_TYPE, operator: EQUALS, value: "collaborator"}
-        {field: COLLABORATOR_RELATIONSHIP_STATUS, operator: EQUALS, value: "active"}
-      ]
+      filters: $collaboratorFilters
       search: $search
     ) @include(if: $includeCollaborators) {
       edges {
