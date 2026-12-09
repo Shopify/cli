@@ -21,9 +21,11 @@ export class AuthSetupError extends Error {
   readonly retryable: boolean
   /** The HTTP status of a failed page load. The error carries nothing else from the response. */
   readonly status?: number
+  /** Where the browser was when a login step failed, as `describeLandingPage` names it. */
+  readonly landingPage?: string
 
-  constructor(stage: AuthStage, reason: string, status?: number) {
-    super(`[e2e][auth] failed stage=${stage} reason=${reason}${status === undefined ? '' : ` status=${status}`}`)
+  constructor(stage: AuthStage, reason: string, status?: number, landingPage?: string) {
+    super(`[e2e][auth] failed stage=${stage} reason=${reason}${failureDetails({status, landingPage})}`)
     this.name = 'AuthSetupError'
     this.stage = stage
     this.reason = reason
@@ -31,7 +33,46 @@ export class AuthSetupError extends Error {
     // would only add to it.
     this.retryable = status !== 429 && status !== 403 && isRetryableAuthFailure(stage, reason)
     this.status = status
+    this.landingPage = landingPage
   }
+}
+
+/** The `status=` and `landed_on=` fields of an auth log line, each only when known. */
+export function failureDetails({status, landingPage}: {status?: number; landingPage?: string}): string {
+  const statusField = status === undefined ? '' : ` status=${status}`
+  const landingPageField = landingPage === undefined ? '' : ` landed_on=${landingPage}`
+  return `${statusField}${landingPageField}`
+}
+
+/**
+ * Names a page by its host and first path segment only, such as `accounts.shopify.com/lookup`.
+ * E2E logs are public, and the rest of a URL can carry store handles, organization IDs or tokens.
+ * A page that isn't on the web, such as `about:blank` or a `data:` URL, is named by its scheme.
+ */
+export function describeLandingPage(rawUrl: string): string | undefined {
+  try {
+    const url = new URL(rawUrl)
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return url.protocol
+    const firstSegment = url.pathname.split('/')[1]
+    return firstSegment ? `${url.hostname}/${firstSegment}` : url.hostname
+    // eslint-disable-next-line no-catch-all/no-catch-all
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The error for a failed login step that had a page open, with the page the browser stopped on. An
+ * error that isn't an `AuthSetupError` becomes one with the given stage and reason, without its message.
+ */
+export function failureWithLandingPage(
+  error: unknown,
+  pageUrl: string,
+  stage: AuthStage,
+  reason: string,
+): AuthSetupError {
+  const failure = error instanceof AuthSetupError ? error : new AuthSetupError(stage, reason)
+  return new AuthSetupError(failure.stage, failure.reason, failure.status, describeLandingPage(pageUrl))
 }
 
 export interface AuthRetryOptions {
