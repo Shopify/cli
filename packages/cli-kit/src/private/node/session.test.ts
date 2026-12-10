@@ -1,5 +1,6 @@
 import {
   ensureAuthenticated,
+  getCredentialAuthMethod,
   getLastSeenAuthMethod,
   getLastSeenUserIdAfterAuth,
   getLastSeenUserIdWithKindAfterAuth,
@@ -810,6 +811,61 @@ describe('getLastSeenAuthMethod', () => {
     // Then
     expect(method).toBe('none')
     expect(getCurrentSessionId).toHaveBeenCalledOnce()
+  })
+})
+
+describe('getCredentialAuthMethod', () => {
+  beforeEach(() => {
+    vi.mocked(getCurrentSessionId).mockReturnValue(undefined)
+    vi.mocked(getAppAutomationToken).mockReturnValue(undefined)
+    vi.mocked(themeToken).mockReturnValue(undefined)
+  })
+
+  test('returns the automation token method over a cached session', () => {
+    // Given
+    vi.mocked(getCurrentSessionId).mockReturnValue('stored-user-id')
+    vi.mocked(getAppAutomationToken).mockReturnValue('service-account-token-789')
+    vi.mocked(automationTokenAuthMethod).mockReturnValue('service_account_token')
+
+    // When
+    const method = getCredentialAuthMethod()
+
+    // Then
+    expect(method).toBe('service_account_token')
+  })
+
+  test('returns the automation token method over a theme token', () => {
+    // Given
+    vi.mocked(getAppAutomationToken).mockReturnValue('partners-token-456')
+    vi.mocked(automationTokenAuthMethod).mockReturnValue('partners_token')
+    vi.mocked(themeToken).mockReturnValue('shptka_theme-token-123')
+
+    // When
+    const method = getCredentialAuthMethod()
+
+    // Then
+    expect(method).toBe('partners_token')
+  })
+
+  test('returns theme_access_token for a Theme Access password and custom_app_token for another password', () => {
+    // Given
+    vi.mocked(themeToken).mockReturnValueOnce('shptka_theme-token-123').mockReturnValueOnce('theme-token-123')
+
+    // When
+    const themeAccessMethod = getCredentialAuthMethod()
+    const customAppMethod = getCredentialAuthMethod()
+
+    // Then
+    expect(themeAccessMethod).toBe('theme_access_token')
+    expect(customAppMethod).toBe('custom_app_token')
+  })
+
+  test('returns undefined when no token variable is set', () => {
+    // When
+    const method = getCredentialAuthMethod()
+
+    // Then
+    expect(method).toBeUndefined()
   })
 })
 

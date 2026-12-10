@@ -1,5 +1,6 @@
 import {isLocalEnvironment} from './context/service.js'
 import {isUnitTest} from '../../public/node/context/local.js'
+import {randomUUID} from '../../public/node/crypto.js'
 import {LocalStorage} from '../../public/node/local-storage.js'
 import {outputContent, outputDebug} from '../../public/node/output.js'
 
@@ -33,6 +34,7 @@ export interface ConfSchema {
   currentDevSessionId?: string
   cache?: Cache
   autoUpgradeEnabled?: boolean
+  cliInstallId?: string
 }
 
 let _instance: LocalStorage<ConfSchema> | undefined
@@ -109,6 +111,22 @@ export function setCurrentSessionId(sessionId: string, config: LocalStorage<Conf
 export function removeCurrentSessionId(config: LocalStorage<ConfSchema> = cliKitStore()): void {
   outputDebug(outputContent`Removing current session ID...`)
   config.delete(currentSessionIdKey())
+}
+
+/**
+ * Returns the random ID for the CLI installation. Creates and stores the ID on first use.
+ *
+ * The ID does not identify a device or person. The ID stays the same until you delete the CLI's configuration file.
+ *
+ * @param config - The CLI's local storage. Defaults to the CLI's own storage.
+ * @returns The installation ID.
+ */
+export function getOrCreateCliInstallId(config: LocalStorage<ConfSchema> = cliKitStore()): string {
+  const storedId = config.get('cliInstallId')
+  if (storedId) return storedId
+  const newId = randomUUID()
+  config.set('cliInstallId', newId)
+  return newId
 }
 
 type CacheValueForKey<TKey extends keyof Cache> = NonNullable<Cache[TKey]>['value']

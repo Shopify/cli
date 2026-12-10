@@ -16,12 +16,24 @@ import {getEnvironmentData, getSensitiveEnvironmentData} from '../../private/nod
 import {redactShopifyTokens} from '../../private/node/analytics/redact.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {recordMetrics} from '../../private/node/otel-metrics.js'
-import {runWithRateLimit} from '../../private/node/conf-store.js'
+import {
+  getCurrentSessionId,
+  getOrCreateCliInstallId,
+  runWithRateLimit,
+  type ConfSchema,
+} from '../../private/node/conf-store.js'
 import {reportingRateLimit} from '../../private/node/constants.js'
-import {getLastSeenUserIdAfterAuth} from '../../private/node/session.js'
+import {
+  getCredentialAuthMethod,
+  getLastSeenUserIdWithKindAfterAuth,
+  type UserIdKind,
+} from '../../private/node/session.js'
 import {requestIdsCollection} from '../../private/node/request-ids.js'
+import {eventCollectorAnalyticsEnabled} from '../../private/node/analytics/event-collector/opt-in.js'
 
 import {Interfaces} from '@oclif/core'
+import type {LocalStorage} from './local-storage.js'
+import type {EventCollectorOnlyData} from '../../private/node/analytics/event-collector/index.js'
 
 export type CommandExitMode =
   // The command completed successfully
@@ -37,22 +49,51 @@ interface ReportAnalyticsEventOptions {
   exitMode: CommandExitMode
 }
 
+/**
+ * The command analytics payload and what its user ID identifies. One decision sets both, so the event collector write
+ * never labels an ID that the payload does not carry.
+ */
+interface BuiltPayload {
+  payload: AnalyticsPayload
+  userIdKind: UserIdKind | undefined
+}
+
 type MonorailCommandPayload = Schemas[typeof MONORAIL_COMMAND_TOPIC]
 interface AnalyticsPayload {
   public: MonorailCommandPayload['public'] & {cmd_all_exit: CommandExitMode}
   sensitive: MonorailCommandPayload['sensitive']
+  eventCollector?: EventCollectorOnlyData
+}
+
+interface AnalyticsDestinations {
+  skipMonorailAnalytics: boolean
+  skipEventCollectorAnalytics: boolean
+  skipMetricAnalytics: boolean
 }
 
 async function sendAnalyticsEvent(
   payload: AnalyticsPayload,
-  skipMonorailAnalytics: boolean,
-  skipMetricAnalytics: boolean,
+  {skipMonorailAnalytics, skipEventCollectorAnalytics, skipMetricAnalytics}: AnalyticsDestinations,
 ): Promise<void> {
   const doMonorail = async () => {
     if (skipMonorailAnalytics) return
     const response = await publishMonorailEvent(MONORAIL_COMMAND_TOPIC, payload.public, payload.sensitive)
     if (response.type === 'error') {
       outputDebug(response.message)
+    }
+  }
+
+  // The event collector write catches all of its own errors, including a failed import. The event collector write
+  // never stops the Monorail write and never changes the exit code.
+  const doEventCollector = async () => {
+    if (skipEventCollectorAnalytics) return
+    try {
+      const {publishEventCollectorEvent} = await import('../../private/node/analytics/event-collector/index.js')
+      await publishEventCollectorEvent(payload)
+      // eslint-disable-next-line no-catch-all/no-catch-all
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      outputDebug(`Failed to report usage analytics to the event collector: ${message}`)
     }
   }
 
@@ -77,7 +118,7 @@ async function sendAnalyticsEvent(
     )
   }
 
-  await Promise.all([doMonorail(), doOpenTelemetry()])
+  await Promise.all([doMonorail(), doEventCollector(), doOpenTelemetry()])
 }
 
 export async function sendAnalyticsEventFromStdin(): Promise<void> {
@@ -86,13 +127,15 @@ export async function sendAnalyticsEventFromStdin(): Promise<void> {
     const payloadStr = await readStdinString()
     if (payloadStr === undefined) throw new Error('No analytics payload received from stdin')
 
-    const {payload, skipMonorailAnalytics, skipMetricAnalytics} = JSON.parse(payloadStr) as {
-      payload: AnalyticsPayload
-      skipMonorailAnalytics: boolean
-      skipMetricAnalytics: boolean
-    }
+    const {payload, skipMonorailAnalytics, skipEventCollectorAnalytics, skipMetricAnalytics} = JSON.parse(
+      payloadStr,
+    ) as {payload: AnalyticsPayload} & Partial<AnalyticsDestinations>
 
-    await sendAnalyticsEvent(payload, skipMonorailAnalytics, skipMetricAnalytics)
+    await sendAnalyticsEvent(payload, {
+      skipMonorailAnalytics: skipMonorailAnalytics ?? false,
+      skipEventCollectorAnalytics: skipEventCollectorAnalytics ?? true,
+      skipMetricAnalytics: skipMetricAnalytics ?? false,
+    })
     // eslint-disable-next-line no-catch-all/no-catch-all
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -106,34 +149,54 @@ export async function sendAnalyticsEventFromStdin(): Promise<void> {
  *
  * The payload for an event includes both generic data, and data gathered from installed plug-ins.
  *
+ * @param options - The command's oclif configuration, exit mode, and error message, if any.
+ * @param storage - Local storage for the analytics rate-limit record and the signed-in CLI session ID.
+ * Defaults to the CLI's own storage. Tests use storage in a temporary directory.
  */
-export async function reportAnalyticsEvent(options: ReportAnalyticsEventOptions): Promise<void> {
+export async function reportAnalyticsEvent(
+  options: ReportAnalyticsEventOptions,
+  storage?: LocalStorage<ConfSchema>,
+): Promise<void> {
   try {
     const commandStartOptions = metadata.getAllSensitiveMetadata().commandStartOptions
     if (commandStartOptions?.startCommand === 'send-analytics') return
 
-    const payload = await buildPayload(options)
-    if (payload === undefined) return
+    const builtPayload = await buildPayload(options)
+    if (builtPayload === undefined) return
+    const {payload, userIdKind} = builtPayload
 
     let withinRateLimit = false
-    await runWithRateLimit({
-      key: 'report-analytics-event',
-      ...reportingRateLimit,
-      task: async () => {
-        withinRateLimit = true
+    await runWithRateLimit(
+      {
+        key: 'report-analytics-event',
+        ...reportingRateLimit,
+        task: async () => {
+          withinRateLimit = true
+        },
       },
-    })
+      storage,
+    )
     if (!withinRateLimit) {
       outputDebug(outputContent`Skipping command analytics due to rate limiting, payload: ${outputToken.json(payload)}`)
       return
     }
 
-    const skipMonorailAnalytics = !alwaysLogAnalytics() && analyticsDisabled()
+    const analyticsAllowed = alwaysLogAnalytics() || !analyticsDisabled()
+    const skipMonorailAnalytics = !analyticsAllowed
     const skipMetricAnalytics = !alwaysLogMetrics() && analyticsDisabled()
     if (skipMonorailAnalytics && skipMetricAnalytics) {
       outputDebug(outputContent`Skipping command analytics, payload: ${outputToken.json(payload)}`)
       return
     }
+    const eventCollectorOnlyData =
+      analyticsAllowed && eventCollectorAnalyticsEnabled()
+        ? getEventCollectorOnlyDataOrSkip(userIdKind, storage)
+        : undefined
+    const skipEventCollectorAnalytics = eventCollectorOnlyData === undefined
+    const destinations = {skipMonorailAnalytics, skipEventCollectorAnalytics, skipMetricAnalytics}
+    const sentPayload: AnalyticsPayload = eventCollectorOnlyData
+      ? {...payload, eventCollector: sanitizePayload(eventCollectorOnlyData)}
+      : payload
 
     const [{platformAndArch}, {isInsideContainer}] = await Promise.all([import('./os.js'), import('./system.js')])
     const sendInBackground =
@@ -142,10 +205,19 @@ export async function reportAnalyticsEvent(options: ReportAnalyticsEventOptions)
       !ciPlatform().isCI &&
       !isInsideContainer()
     const deliveryDescription = sendInBackground ? ' in background' : ''
-    outputDebug(outputContent`Sending command analytics${deliveryDescription}, payload: ${outputToken.json(payload)}`)
+    // Event collector data contains installation and signed-in account IDs.
+    // Log only field names because verbose output is often shared in public.
+    const eventCollectorDescription = eventCollectorOnlyData
+      ? `, event collector fields: ${Object.keys(eventCollectorOnlyData).join(', ')}`
+      : ''
+    outputDebug(
+      outputContent`Sending command analytics${deliveryDescription}, payload: ${outputToken.json(
+        payload,
+      )}${eventCollectorDescription}`,
+    )
 
     if (!sendInBackground) {
-      await sendAnalyticsEvent(payload, skipMonorailAnalytics, skipMetricAnalytics)
+      await sendAnalyticsEvent(sentPayload, destinations)
       return
     }
 
@@ -159,7 +231,7 @@ export async function reportAnalyticsEvent(options: ReportAnalyticsEventOptions)
     const analyticsProcess = exec(nodeBinary, args, {
       background: true,
       env: {...process.env, SHOPIFY_CLI_NO_ANALYTICS: '1'},
-      input: JSON.stringify({payload, skipMonorailAnalytics, skipMetricAnalytics}),
+      input: JSON.stringify({payload: sentPayload, ...destinations}),
       externalErrorHandler: async (error: unknown) => {
         outputDebug(`Failed to send analytics in background: ${(error as Error).message}`)
       },
@@ -182,7 +254,7 @@ async function buildPayload({
   config,
   errorMessage,
   exitMode,
-}: ReportAnalyticsEventOptions): Promise<AnalyticsPayload | undefined> {
+}: ReportAnalyticsEventOptions): Promise<BuiltPayload | undefined> {
   const {commandStartOptions, environmentFlags, graphqlExecute, ...sensitiveMetadata} =
     metadata.getAllSensitiveMetadata()
   if (commandStartOptions === undefined) {
@@ -219,6 +291,7 @@ async function buildPayload({
   }, 0)
   const wallClockElapsed = currentTime - startTime
   const totalTimeWithoutSubtimers = wallClockElapsed - totalTimeFromSubtimers
+  const user = await getLastSeenUserIdWithKindAfterAuth()
 
   const payload = {
     public: {
@@ -236,7 +309,7 @@ async function buildPayload({
       ...publicMetadata,
       cmd_all_timing_active_ms: totalTimeWithoutSubtimers,
       cmd_all_exit: exitMode,
-      user_id: await getLastSeenUserIdAfterAuth(),
+      user_id: user.id,
       request_ids: requestIdsCollection.getRequestIds(),
     },
     sensitive: {
@@ -264,7 +337,55 @@ async function buildPayload({
     }
   })
 
-  return sanitizePayload(payload)
+  return {payload: sanitizePayload(payload), userIdKind: user.kind}
+}
+
+/**
+ * Builds the data that only the event collector write uses. The first call stores the CLI installation ID, so call
+ * this function only when the event collector write is on.
+ *
+ * @param userIdKind - What the payload's user ID identifies. The kind and ID come from the same decision.
+ * @param storage - The CLI's local storage. Defaults to the CLI's own storage.
+ * @returns The event collector data.
+ */
+function getEventCollectorOnlyData(
+  userIdKind: UserIdKind | undefined,
+  storage?: LocalStorage<ConfSchema>,
+): EventCollectorOnlyData {
+  const loggedInUserId = getCurrentSessionId(storage)
+  const {commandStartOptions} = metadata.getAllSensitiveMetadata()
+  const withholdsErrorMessage = commandStartOptions?.withholdsErrorMessageFromAnalytics === true
+  const credentialAuthMethod = userIdKind === 'credential' ? getCredentialAuthMethod() : undefined
+  return {
+    device_install_id: getOrCreateCliInstallId(storage),
+    ...(loggedInUserId && {logged_in_user_id: loggedInUserId}),
+    ...(userIdKind && {user_id_kind: userIdKind}),
+    ...(credentialAuthMethod && {credential_auth_method: credentialAuthMethod}),
+    ...(withholdsErrorMessage && {withholds_error_message: true}),
+  }
+}
+
+/**
+ * Builds the data that only the event collector write uses, or skips the event collector write when building the data
+ * fails. The first call stores the CLI installation ID in the configuration file, and a failed write must not stop the
+ * Monorail write.
+ *
+ * @param userIdKind - What the payload's user ID identifies. The kind and ID come from the same decision.
+ * @param storage - The CLI's local storage. Defaults to the CLI's own storage.
+ * @returns The event collector data, or `undefined` to skip the event collector write.
+ */
+function getEventCollectorOnlyDataOrSkip(
+  userIdKind: UserIdKind | undefined,
+  storage?: LocalStorage<ConfSchema>,
+): EventCollectorOnlyData | undefined {
+  try {
+    return getEventCollectorOnlyData(userIdKind, storage)
+    // eslint-disable-next-line no-catch-all/no-catch-all
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    outputDebug(`Skipping the event collector write: ${message}`)
+    return undefined
+  }
 }
 
 function sanitizePayload<T>(payload: T): T {

@@ -15,6 +15,7 @@ export const logsFolder = () => {
 export const environmentVariables = {
   alwaysLogAnalytics: 'SHOPIFY_CLI_ALWAYS_LOG_ANALYTICS',
   alwaysLogMetrics: 'SHOPIFY_CLI_ALWAYS_LOG_METRICS',
+  eventCollectorAnalytics: 'SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS',
   deviceAuth: 'SHOPIFY_CLI_DEVICE_AUTH',
   doctor: 'SHOPIFY_CLI_DOCTOR',
   enableCliRedirect: 'SHOPIFY_CLI_ENABLE_CLI_REDIRECT',

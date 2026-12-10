@@ -8,6 +8,7 @@ import {
 } from './analytics.js'
 import * as os from './os.js'
 import {
+  alwaysLogAnalytics,
   analyticsDisabled,
   ciPlatform,
   cloudEnvironment,
@@ -15,19 +16,26 @@ import {
   isShopify,
   isUnitTest,
   macAddress,
+  themeToken,
 } from './context/local.js'
 import {inTemporaryDirectory, touchFile, mkdir} from './fs.js'
 import {joinPath, dirname} from './path.js'
-import {publishMonorailEvent} from './monorail.js'
+import {MONORAIL_COMMAND_TOPIC, publishMonorailEvent} from './monorail.js'
 import {mockAndCaptureOutput} from './testing/output.js'
 import {addPublicMetadata, addSensitiveMetadata} from './metadata.js'
 import {sendErrorToBugsnag} from './error-handler.js'
-import {hashString} from './crypto.js'
+import {hashString, nonRandomUUID, randomUUID} from './crypto.js'
 import {exec, isInsideContainer, readStdinString} from './system.js'
+import {fetch} from './http.js'
+import {LocalStorage} from './local-storage.js'
 import * as store from '../../private/node/analytics/storage.js'
 import {startAnalytics} from '../../private/node/analytics.js'
+import {reportingRateLimit} from '../../private/node/constants.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {setLastSeenAuthMethod, setLastSeenUserIdAfterAuth} from '../../private/node/session.js'
+import {setCurrentSessionId, type ConfSchema} from '../../private/node/conf-store.js'
+import {EVENT_COLLECTOR_URL, publishEventCollectorEvent} from '../../private/node/analytics/event-collector/index.js'
+import {eventCollectorAnalyticsEnabled} from '../../private/node/analytics/event-collector/opt-in.js'
 import {test, expect, describe, vi, beforeEach, afterEach, MockedFunction} from 'vitest'
 import type BaseCommand from './base-command.js'
 
@@ -38,9 +46,12 @@ vi.mock('../../private/node/analytics/storage.js')
 vi.mock('../../public/node/crypto.js')
 vi.mock('../../version.js')
 vi.mock('./monorail.js')
+vi.mock('../../private/node/analytics/event-collector/index.js')
+vi.mock('../../private/node/analytics/event-collector/opt-in.js')
 vi.mock('./cli.js')
 vi.mock('./error-handler.js')
 vi.mock('./system.js')
+vi.mock('./http.js')
 
 function restoreEnvVariable(key: string, value: string | undefined): void {
   if (value === undefined) {
@@ -53,7 +64,9 @@ function restoreEnvVariable(key: string, value: string | undefined): void {
 describe('event tracking', () => {
   const currentDate = new Date(Date.UTC(2022, 1, 1, 10, 0, 0))
   let publishEventMock: MockedFunction<typeof publishMonorailEvent>
+  let publishEventCollectorMock: MockedFunction<typeof publishEventCollectorEvent>
   let execMock: MockedFunction<typeof exec>
+  const installId = '0f8fad5b-d9cb-469f-a165-70867728950e'
 
   beforeEach(() => {
     vi.setSystemTime(currentDate)
@@ -63,24 +76,31 @@ describe('event tracking', () => {
     vi.mocked(ciPlatform).mockReturnValue({isCI: false})
     vi.mocked(macAddress).mockResolvedValue('macAddress')
     vi.mocked(hashString).mockReturnValue('hashed-macaddress')
+    vi.mocked(randomUUID).mockReturnValue(installId)
     vi.mocked(isUnitTest).mockReturnValue(true)
     vi.mocked(cloudEnvironment).mockReturnValue({platform: 'localhost', editor: false})
     vi.mocked(os.platformAndArch).mockReturnValue({platform: 'darwin', arch: 'arm64'})
     vi.mocked(isInsideContainer).mockReturnValue(false)
     publishEventMock = vi.mocked(publishMonorailEvent).mockReturnValue(Promise.resolve({type: 'ok'}))
+    publishEventCollectorMock = vi.mocked(publishEventCollectorEvent).mockResolvedValue({type: 'ok'})
+    vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(false)
     execMock = vi.mocked(exec).mockResolvedValue(undefined)
   })
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers()
+    setLastSeenUserIdAfterAuth('', undefined)
   })
 
-  async function inProjectWithFile(file: string, execute: (args: string[]) => Promise<void>): Promise<void> {
+  async function inProjectWithFile(
+    file: string,
+    execute: (args: string[], storage: LocalStorage<ConfSchema>) => Promise<void>,
+  ): Promise<void> {
     await inTemporaryDirectory(async (tmpDir) => {
       const packageJsonPath = joinPath(tmpDir, `web/${file}`)
       await mkdir(dirname(packageJsonPath))
       await touchFile(packageJsonPath)
-      await execute(['--path', tmpDir])
+      await execute(['--path', tmpDir], new LocalStorage<ConfSchema>({cwd: joinPath(tmpDir, 'local-storage')}))
     })
   }
 
@@ -208,6 +228,908 @@ describe('event tracking', () => {
       // Then
       expect(execMock).not.toHaveBeenCalled()
       expect(publishEventMock).toHaveBeenCalledOnce()
+    })
+  })
+
+  test('sends the Monorail payload to the event collector when opted in', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      const commandContent = {command: 'info', topic: 'app'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      vi.mocked(os.platformAndArch).mockReturnValue({platform: 'windows', arch: 'arm64'})
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      expect(publishEventCollectorMock).toHaveBeenCalledOnce()
+      const [, monorailPublic, monorailSensitive] = publishEventMock.mock.calls[0]!
+      expect(publishEventCollectorMock).toHaveBeenCalledWith({
+        public: monorailPublic,
+        sensitive: monorailSensitive,
+        eventCollector: {device_install_id: installId},
+      })
+    })
+  })
+
+  test('sends the same Monorail payload whether the event collector write is off or on', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      const commandContent = {command: 'info', topic: 'app'}
+      vi.mocked(os.platformAndArch).mockReturnValue({platform: 'windows', arch: 'arm64'})
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      const monorailCall = (index: number) => {
+        const [topic, publicData, sensitiveData] = publishEventMock.mock.calls[index]!
+        return {
+          topic,
+          publicData,
+          sensitiveData: {...sensitiveData, metadata: JSON.parse(String(sensitiveData.metadata))},
+        }
+      }
+
+      // When
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledTimes(2)
+      expect(publishEventCollectorMock).toHaveBeenCalledOnce()
+      expect(monorailCall(1)).toStrictEqual(monorailCall(0))
+    })
+  })
+
+  test('logs only the names of the event collector fields in verbose output', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      const loggedInUserId = '0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0'
+      setCurrentSessionId(loggedInUserId, storage)
+      setLastSeenUserIdAfterAuth('73491055', 'store_admin_user')
+      await startAnalytics({
+        commandContent: {command: 'info', topic: 'app'},
+        args,
+        currentTime: currentDate.getTime() - 100,
+      })
+      vi.mocked(os.platformAndArch).mockReturnValue({platform: 'windows', arch: 'arm64'})
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      const outputMock = mockAndCaptureOutput()
+      outputMock.clear()
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+
+      // Then
+      expect(publishEventCollectorMock).toHaveBeenCalledOnce()
+      expect(outputMock.debug()).toContain('event collector fields: device_install_id, logged_in_user_id, user_id_kind')
+      expect(outputMock.debug()).not.toContain(installId)
+      expect(outputMock.debug()).not.toContain(loggedInUserId)
+    })
+  })
+
+  test('sends the account logged in to the CLI to the event collector only, when a store user ID replaced it', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      const loggedInUserId = '0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0'
+      setCurrentSessionId(loggedInUserId, storage)
+      setLastSeenUserIdAfterAuth('73491055', 'store_admin_user')
+      const commandContent = {command: 'execute', topic: 'store'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(false)
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const [, monorailPublic, monorailSensitive] = publishEventMock.mock.calls[0]!
+      expect(monorailPublic.user_id).toBe('73491055')
+      expect(JSON.stringify(publishEventMock.mock.calls[0])).not.toContain(loggedInUserId)
+      expect(JSON.stringify(publishEventMock.mock.calls[0])).not.toContain('store_admin_user')
+      expect(publishEventCollectorMock).toHaveBeenCalledWith({
+        public: monorailPublic,
+        sensitive: monorailSensitive,
+        eventCollector: {
+          device_install_id: installId,
+          logged_in_user_id: loggedInUserId,
+          user_id_kind: 'store_admin_user',
+        },
+      })
+    })
+  })
+
+  test('does not read the account logged in to the CLI unless opted in to the event collector', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      setCurrentSessionId('0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0', storage)
+      setLastSeenUserIdAfterAuth('73491055', 'store_admin_user')
+      const commandContent = {command: 'execute', topic: 'store'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+
+      // Then
+      const payloadInput = execMock.mock.calls[0]![2]?.input
+      expect(JSON.parse(payloadInput!).payload).not.toHaveProperty('eventCollector')
+    })
+  })
+
+  test('sends the kind of the user ID to the event collector only', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      setLastSeenUserIdAfterAuth('73491055', 'preview_store_shop')
+      const commandContent = {command: 'execute', topic: 'store'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(false)
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const [, monorailPublic, monorailSensitive] = publishEventMock.mock.calls[0]!
+      expect(monorailPublic.user_id).toBe('73491055')
+      expect(JSON.stringify(publishEventMock.mock.calls[0])).not.toContain('preview_store_shop')
+      expect(JSON.stringify(publishEventMock.mock.calls[0])).not.toContain('userIdKind')
+      expect(publishEventCollectorMock).toHaveBeenCalledWith({
+        public: monorailPublic,
+        sensitive: monorailSensitive,
+        eventCollector: {device_install_id: installId, user_id_kind: 'preview_store_shop'},
+      })
+    })
+  })
+
+  test('labels the token pseudonym as a credential when a token variable replaces a recorded store user ID', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      setLastSeenUserIdAfterAuth('73491055', 'store_admin_user')
+      vi.mocked(themeToken).mockReturnValue('theme-token')
+      vi.mocked(nonRandomUUID).mockReturnValue('7c9e6679-7425-40de-944b-e07fc1f90ae7')
+      const commandContent = {command: 'execute', topic: 'store'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(false)
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      const [, monorailPublic, monorailSensitive] = publishEventMock.mock.calls[0]!
+      expect(nonRandomUUID).toHaveBeenCalledWith('theme-token')
+      expect(monorailPublic.user_id).toBe('7c9e6679-7425-40de-944b-e07fc1f90ae7')
+      expect(publishEventCollectorMock).toHaveBeenCalledWith({
+        public: monorailPublic,
+        sensitive: monorailSensitive,
+        eventCollector: {
+          device_install_id: installId,
+          user_id_kind: 'credential',
+          credential_auth_method: 'custom_app_token',
+        },
+      })
+    })
+  })
+
+  test('stores the CLI installation ID only when opted in to the event collector', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      const commandContent = {command: 'info', topic: 'app'}
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+
+      // Then
+      expect(storage.get('cliInstallId')).toBeUndefined()
+      expect(JSON.parse(execMock.mock.calls[0]![2]!.input!).payload).not.toHaveProperty('eventCollector')
+
+      // When
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+
+      // Then
+      expect(storage.get('cliInstallId')).toBe(installId)
+    })
+  })
+
+  test('sends the stored CLI installation ID to the event collector in CI', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      storage.set('cliInstallId', '3f2504e0-4f89-41d3-9a0c-0305e82c3301')
+      vi.mocked(ciPlatform).mockReturnValue({isCI: true, name: 'github', metadata: {}})
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      const commandContent = {command: 'info', topic: 'app'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+
+      // Then
+      expect(execMock).not.toHaveBeenCalled()
+      expect(randomUUID).not.toHaveBeenCalled()
+      expect(publishEventCollectorMock).toHaveBeenCalledWith(
+        expect.objectContaining({eventCollector: {device_install_id: '3f2504e0-4f89-41d3-9a0c-0305e82c3301'}}),
+      )
+    })
+  })
+
+  test('tells the event collector only that a command withholds its error messages', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      const commandContent = {command: 'execute', topic: 'store'}
+      const commandClass = {withholdsErrorMessageFromAnalytics: true} as unknown as typeof BaseCommand
+      await startAnalytics({commandContent, args, commandClass, currentTime: currentDate.getTime() - 100})
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent(
+        {config, exitMode: 'expected_error', errorMessage: 'Invalid JSON in --variables flag'},
+        storage,
+      )
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(false)
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const [, monorailPublic, monorailSensitive] = publishEventMock.mock.calls[0]!
+      expect(JSON.stringify(publishEventMock.mock.calls[0])).not.toMatch(/withholds/i)
+      expect(monorailSensitive).toMatchObject({error_message: 'Invalid JSON in --variables flag'})
+      expect(publishEventCollectorMock).toHaveBeenCalledWith({
+        public: monorailPublic,
+        sensitive: monorailSensitive,
+        eventCollector: {device_install_id: installId, withholds_error_message: true},
+      })
+    })
+  })
+
+  test('passes the event collector opt-in to the background analytics process', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      const commandContent = {command: 'info', topic: 'app'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+      expect(publishEventCollectorMock).not.toHaveBeenCalled()
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(false)
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      expect(publishEventCollectorMock).toHaveBeenCalledOnce()
+      const [, monorailPublic, monorailSensitive] = publishEventMock.mock.calls[0]!
+      expect(publishEventCollectorMock).toHaveBeenCalledWith({
+        public: monorailPublic,
+        sensitive: monorailSensitive,
+        eventCollector: {device_install_id: installId},
+      })
+    })
+  })
+
+  test('does not send to the event collector unless opted in', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      const commandContent = {command: 'info', topic: 'app'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      expect(publishEventCollectorMock).not.toHaveBeenCalled()
+    })
+  })
+
+  test('does not send to the event collector when the background process gets no opt-in decision', async () => {
+    // Given
+    const payload = {public: {command: 'info', cli_version: CLI_KIT_VERSION}, sensitive: {args: ''}}
+    vi.mocked(readStdinString).mockResolvedValueOnce(
+      JSON.stringify({payload, skipMonorailAnalytics: false, skipMetricAnalytics: false}),
+    )
+
+    // When
+    await sendAnalyticsEventFromStdin()
+
+    // Then
+    expect(publishEventMock).toHaveBeenCalledOnce()
+    expect(publishEventCollectorMock).not.toHaveBeenCalled()
+    expect(sendErrorToBugsnag).not.toHaveBeenCalled()
+  })
+
+  describe('when the event collector fails', () => {
+    type FetchResponse = Awaited<ReturnType<typeof fetch>>
+    const failures = [
+      {
+        name: 'times out',
+        failCollectorRequest: () =>
+          vi
+            .mocked(fetch)
+            .mockRejectedValue(new DOMException('The operation was aborted due to timeout', 'TimeoutError')),
+        debugMessage:
+          'Failed to report usage analytics to the event collector: The operation was aborted due to timeout',
+      },
+      {
+        name: 'rejects the event with a client error',
+        failCollectorRequest: () =>
+          vi.mocked(fetch).mockResolvedValue({status: 400, statusText: 'Bad Request'} as FetchResponse),
+        debugMessage: 'Failed to report usage analytics to the event collector: 400 Bad Request',
+      },
+      {
+        name: 'answers with a server error',
+        failCollectorRequest: () =>
+          vi.mocked(fetch).mockResolvedValue({status: 503, statusText: 'Service Unavailable'} as FetchResponse),
+        debugMessage: 'Failed to report usage analytics to the event collector: 503 Service Unavailable',
+      },
+    ]
+
+    async function sendToTheEventCollector(): Promise<void> {
+      const actual = await vi.importActual<typeof import('../../private/node/analytics/event-collector/index.js')>(
+        '../../private/node/analytics/event-collector/index.js',
+      )
+      publishEventCollectorMock.mockImplementation(actual.publishEventCollectorEvent)
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+    }
+
+    function expectMonorailToGetTheCommandEvent(command: string): void {
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      expect(publishEventCollectorMock).toHaveBeenCalledOnce()
+      const source = publishEventCollectorMock.mock.calls[0]![0]
+      expect(source.public.command).toBe(command)
+      expect(publishEventMock).toHaveBeenCalledWith(MONORAIL_COMMAND_TOPIC, source.public, source.sensitive)
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(vi.mocked(fetch).mock.calls[0]![0]).toBe(EVENT_COLLECTOR_URL)
+    }
+
+    test.each(failures)(
+      'still sends to Monorail in-process when the collector $name',
+      async ({name, failCollectorRequest, debugMessage}) => {
+        await inProjectWithFile('package.json', async (args, storage) => {
+          // Given
+          const command = `foreground ${name}`
+          await startAnalytics({
+            commandContent: {command, topic: 'app'},
+            args,
+            currentTime: currentDate.getTime() - 100,
+          })
+          vi.mocked(os.platformAndArch).mockReturnValue({platform: 'windows', arch: 'arm64'})
+          await sendToTheEventCollector()
+          failCollectorRequest()
+          const outputMock = mockAndCaptureOutput()
+          outputMock.clear()
+          const exitCode = process.exitCode
+          const config = {
+            runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+            plugins: [],
+          } as any
+
+          // When
+          await expect(reportAnalyticsEvent({config, exitMode: 'ok'}, storage)).resolves.toBeUndefined()
+
+          // Then
+          expectMonorailToGetTheCommandEvent(command)
+          expect(outputMock.debug()).toContain(debugMessage)
+          expect(sendErrorToBugsnag).not.toHaveBeenCalled()
+          expect(process.exitCode).toBe(exitCode)
+        })
+      },
+    )
+
+    test.each(failures)(
+      'still sends to Monorail in the background process when the collector $name',
+      async ({name, failCollectorRequest, debugMessage}) => {
+        await inProjectWithFile('package.json', async (args, storage) => {
+          // Given
+          const command = `background ${name}`
+          await startAnalytics({
+            commandContent: {command, topic: 'app'},
+            args,
+            currentTime: currentDate.getTime() - 100,
+          })
+          await sendToTheEventCollector()
+          failCollectorRequest()
+          const outputMock = mockAndCaptureOutput()
+          outputMock.clear()
+          const exitCode = process.exitCode
+          const config = {
+            runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+            plugins: [],
+          } as any
+
+          // When
+          await expect(reportAnalyticsEvent({config, exitMode: 'ok'}, storage)).resolves.toBeUndefined()
+          vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(false)
+          await sendReportedAnalyticsPayload()
+
+          // Then
+          expectMonorailToGetTheCommandEvent(command)
+          expect(outputMock.debug()).toContain(debugMessage)
+          expect(outputMock.debug()).not.toContain('Failed to send analytics in background')
+          expect(sendErrorToBugsnag).not.toHaveBeenCalled()
+          expect(process.exitCode).toBe(exitCode)
+        })
+      },
+    )
+
+    test('still sends to the collector when Monorail fails', async () => {
+      await inProjectWithFile('package.json', async (args, storage) => {
+        // Given
+        const command = 'monorail failure'
+        await startAnalytics({commandContent: {command, topic: 'app'}, args, currentTime: currentDate.getTime() - 100})
+        vi.mocked(os.platformAndArch).mockReturnValue({platform: 'windows', arch: 'arm64'})
+        await sendToTheEventCollector()
+        vi.mocked(fetch).mockResolvedValue({status: 200} as FetchResponse)
+        publishEventMock.mockResolvedValue({type: 'error', message: 'Failed to report usage analytics: 500'})
+        const outputMock = mockAndCaptureOutput()
+        outputMock.clear()
+        const config = {
+          runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+          plugins: [],
+        } as any
+
+        // When
+        await expect(reportAnalyticsEvent({config, exitMode: 'ok'}, storage)).resolves.toBeUndefined()
+
+        // Then
+        expectMonorailToGetTheCommandEvent(command)
+        expect(outputMock.debug()).toContain('Analytics event sent to the event collector')
+        expect(sendErrorToBugsnag).not.toHaveBeenCalled()
+      })
+    })
+
+    test('still sends to Monorail when the event is too large for the collector', async () => {
+      await inProjectWithFile('package.json', async (args, storage) => {
+        // Given
+        const command = 'oversized event'
+        await startAnalytics({commandContent: {command, topic: 'app'}, args, currentTime: currentDate.getTime() - 100})
+        vi.mocked(os.platformAndArch).mockReturnValue({platform: 'windows', arch: 'arm64'})
+        await sendToTheEventCollector()
+        vi.mocked(fetch).mockResolvedValue({status: 200} as FetchResponse)
+        const largeList = JSON.stringify(Array.from({length: 200}, (_, index) => `${index}-`.padEnd(128, '\u65E5')))
+        const deployLists = {
+          cmd_deploy_config_modules_breakdown: largeList,
+          cmd_deploy_config_modules_updated: largeList,
+          cmd_deploy_config_modules_added: largeList,
+          cmd_deploy_config_modules_deleted: largeList,
+        }
+        const outputMock = mockAndCaptureOutput()
+        outputMock.clear()
+        const exitCode = process.exitCode
+        // The app plugin reports deployment lists through the public command metadata hook.
+        const config = {
+          runHook: vi.fn(async (event: string) => ({
+            successes:
+              event === 'public_command_metadata' ? [{plugin: {name: '@shopify/cli'}, result: deployLists}] : [],
+            failures: [],
+          })),
+          plugins: [],
+        } as any
+
+        // When
+        await expect(reportAnalyticsEvent({config, exitMode: 'ok'}, storage)).resolves.toBeUndefined()
+
+        // Then
+        expect(publishEventMock).toHaveBeenCalledOnce()
+        expect(publishEventCollectorMock).toHaveBeenCalledOnce()
+        const source = publishEventCollectorMock.mock.calls[0]![0]
+        expect(publishEventMock).toHaveBeenCalledWith(MONORAIL_COMMAND_TOPIC, source.public, source.sensitive)
+        expect(source.public).toMatchObject(deployLists)
+        expect(fetch).not.toHaveBeenCalled()
+        expect(outputMock.debug()).toContain(
+          'Command event not sent to the event collector: it is larger than 300000 bytes',
+        )
+        expect(sendErrorToBugsnag).not.toHaveBeenCalled()
+        expect(process.exitCode).toBe(exitCode)
+      })
+    })
+    test('still completes the Monorail write when the event collector code fails to load', async () => {
+      await inProjectWithFile('package.json', async (args, storage) => {
+        // Given
+        const command = 'event collector import failure'
+        await startAnalytics({commandContent: {command, topic: 'app'}, args, currentTime: currentDate.getTime() - 100})
+        vi.mocked(os.platformAndArch).mockReturnValue({platform: 'windows', arch: 'arm64'})
+        vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+        let monorailWriteCompleted = false
+        publishEventMock.mockImplementation(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          monorailWriteCompleted = true
+          return {type: 'ok'}
+        })
+        const eventCollectorModulePath = '../../private/node/analytics/event-collector/index.js'
+        const eventCollectorModule = await import(eventCollectorModulePath)
+        vi.doMock(eventCollectorModulePath, () => {
+          throw new Error('Cannot load the event collector code')
+        })
+        const outputMock = mockAndCaptureOutput()
+        outputMock.clear()
+        const exitCode = process.exitCode
+        const config = {
+          runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+          plugins: [],
+        } as any
+
+        // When
+        try {
+          await expect(reportAnalyticsEvent({config, exitMode: 'ok'}, storage)).resolves.toBeUndefined()
+        } finally {
+          vi.doMock(eventCollectorModulePath, () => eventCollectorModule)
+        }
+
+        // Then
+        expect(monorailWriteCompleted).toBe(true)
+        expect(publishEventMock).toHaveBeenCalledOnce()
+        expect(publishEventMock.mock.calls[0]![1].command).toBe(command)
+        expect(publishEventCollectorMock).not.toHaveBeenCalled()
+        expect(outputMock.debug()).toContain('Failed to report usage analytics to the event collector:')
+        expect(sendErrorToBugsnag).not.toHaveBeenCalled()
+        expect(process.exitCode).toBe(exitCode)
+      })
+    })
+
+    test('still sends to Monorail, and skips the event collector, when the CLI installation ID cannot be stored', async () => {
+      await inProjectWithFile('package.json', async (args, storage) => {
+        // Given
+        const command = 'installation ID write failure'
+        await startAnalytics({commandContent: {command, topic: 'app'}, args, currentTime: currentDate.getTime() - 100})
+        vi.mocked(os.platformAndArch).mockReturnValue({platform: 'windows', arch: 'arm64'})
+        vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+        const storeValue = storage.set.bind(storage)
+        vi.spyOn(storage, 'set').mockImplementation((key, value) => {
+          if (key === 'cliInstallId') throw new Error('EACCES: permission denied')
+          storeValue(key, value)
+        })
+        const outputMock = mockAndCaptureOutput()
+        outputMock.clear()
+        const exitCode = process.exitCode
+        const config = {
+          runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+          plugins: [],
+        } as any
+
+        // When
+        await expect(reportAnalyticsEvent({config, exitMode: 'ok'}, storage)).resolves.toBeUndefined()
+
+        // Then
+        expect(publishEventMock).toHaveBeenCalledOnce()
+        expect(publishEventMock.mock.calls[0]![1].command).toBe(command)
+        expect(publishEventCollectorMock).not.toHaveBeenCalled()
+        expect(outputMock.debug()).toContain('Skipping the event collector write: EACCES: permission denied')
+        expect(sendErrorToBugsnag).not.toHaveBeenCalled()
+        expect(process.exitCode).toBe(exitCode)
+      })
+    })
+  })
+
+  describe('the analytics policy', () => {
+    type FetchResponse = Awaited<ReturnType<typeof fetch>>
+    type Delivery = 'in-process' | 'in the background process'
+    const deliveries: Delivery[] = ['in-process', 'in the background process']
+    const policyVariables = [
+      'SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS',
+      'SHOPIFY_CLI_ALWAYS_LOG_ANALYTICS',
+      'SHOPIFY_CLI_NO_ANALYTICS',
+      'OPT_OUT_INSTRUMENTATION',
+      'DO_NOT_TRACK',
+      'SHOPIFY_CLI_ENV',
+    ]
+    const optOuts = [
+      {variable: 'SHOPIFY_CLI_NO_ANALYTICS', value: '1'},
+      {variable: 'OPT_OUT_INSTRUMENTATION', value: 'true'},
+      {variable: 'DO_NOT_TRACK', value: '1'},
+      {variable: 'SHOPIFY_CLI_ENV', value: 'development'},
+    ]
+    const optOutsByDelivery = optOuts.flatMap((optOut) => deliveries.map((delivery) => ({...optOut, delivery})))
+
+    beforeEach(async () => {
+      for (const variable of policyVariables) vi.stubEnv(variable, undefined)
+      const local = await vi.importActual<typeof import('./context/local.js')>('./context/local.js')
+      vi.mocked(analyticsDisabled).mockImplementation(local.analyticsDisabled)
+      vi.mocked(alwaysLogAnalytics).mockImplementation(local.alwaysLogAnalytics)
+      const eventCollector = await vi.importActual<
+        typeof import('../../private/node/analytics/event-collector/index.js')
+      >('../../private/node/analytics/event-collector/index.js')
+      const optIn = await vi.importActual<typeof import('../../private/node/analytics/event-collector/opt-in.js')>(
+        '../../private/node/analytics/event-collector/opt-in.js',
+      )
+      vi.mocked(eventCollectorAnalyticsEnabled).mockImplementation(optIn.eventCollectorAnalyticsEnabled)
+      publishEventCollectorMock.mockImplementation(eventCollector.publishEventCollectorEvent)
+      vi.mocked(fetch).mockResolvedValue({status: 200} as FetchResponse)
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    function collectorRequests() {
+      return vi.mocked(fetch).mock.calls.filter(([url]) => url === EVENT_COLLECTOR_URL)
+    }
+
+    function collectorCommandEvent(): {[key: string]: unknown} {
+      const requests = collectorRequests()
+      expect(requests).toHaveLength(1)
+      const body = JSON.parse(requests[0]![1]!.body as string) as {events: {payload: {[key: string]: unknown}}[]}
+      expect(body.events).toHaveLength(1)
+      return body.events[0]!.payload
+    }
+
+    async function reportCommand(
+      command: string,
+      delivery: Delivery,
+      options: {
+        exitMode?: 'ok' | 'expected_error' | 'unexpected_error'
+        errorMessage?: string
+        storage?: LocalStorage<ConfSchema>
+      } = {},
+    ): Promise<void> {
+      await inProjectWithFile('package.json', async (args, storage) => {
+        await startAnalytics({commandContent: {command, topic: 'app'}, args, currentTime: currentDate.getTime() - 100})
+        if (delivery === 'in-process') {
+          vi.mocked(os.platformAndArch).mockReturnValue({platform: 'windows', arch: 'arm64'})
+        }
+        const config = {
+          runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+          plugins: [],
+        } as any
+
+        await reportAnalyticsEvent(
+          {config, exitMode: options.exitMode ?? 'ok', errorMessage: options.errorMessage},
+          options.storage ?? storage,
+        )
+
+        if (delivery === 'in-process') {
+          expect(execMock).not.toHaveBeenCalled()
+        } else if (execMock.mock.calls.length > 0) {
+          await sendReportedAnalyticsPayload()
+        }
+      })
+    }
+
+    function expectBothWrites(): void {
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      expect(collectorRequests()).toHaveLength(1)
+    }
+
+    function expectNoWrites(): void {
+      expect(execMock).not.toHaveBeenCalled()
+      expect(publishEventMock).not.toHaveBeenCalled()
+      expect(publishEventCollectorMock).not.toHaveBeenCalled()
+      expect(fetch).not.toHaveBeenCalled()
+    }
+
+    test.each(deliveries)('sends to both destinations when opted in and nothing opts out (%s)', async (delivery) => {
+      // Given
+      vi.stubEnv('SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS', '1')
+
+      // When
+      await reportCommand(`policy both ${delivery}`, delivery)
+
+      // Then
+      expectBothWrites()
+    })
+
+    test.each(optOutsByDelivery)(
+      'sends to neither destination when $variable is set ($delivery)',
+      async ({variable, value, delivery}) => {
+        // Given
+        vi.stubEnv('SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS', '1')
+        vi.stubEnv(variable, value)
+
+        // When
+        await reportCommand(`policy opt-out ${variable} ${delivery}`, delivery)
+
+        // Then
+        expectNoWrites()
+      },
+    )
+
+    test.each(optOutsByDelivery)(
+      'sends to both destinations when analytics are always logged, even with $variable set ($delivery)',
+      async ({variable, value, delivery}) => {
+        // Given
+        vi.stubEnv('SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS', '1')
+        vi.stubEnv('SHOPIFY_CLI_ALWAYS_LOG_ANALYTICS', '1')
+        vi.stubEnv(variable, value)
+
+        // When
+        await reportCommand(`policy always-log ${variable} ${delivery}`, delivery)
+
+        // Then
+        expectBothWrites()
+      },
+    )
+
+    test.each(deliveries)(
+      'sends only to Monorail when analytics are always logged but the event collector is not opted in (%s)',
+      async (delivery) => {
+        // Given
+        vi.stubEnv('SHOPIFY_CLI_ALWAYS_LOG_ANALYTICS', '1')
+        vi.stubEnv('SHOPIFY_CLI_NO_ANALYTICS', '1')
+
+        // When
+        await reportCommand(`policy always-log without opt-in ${delivery}`, delivery)
+
+        // Then
+        expect(publishEventMock).toHaveBeenCalledOnce()
+        expect(fetch).not.toHaveBeenCalled()
+      },
+    )
+
+    const notOptedIn = [undefined, '', '0', 'false', 'no'].flatMap((value) =>
+      deliveries.map((delivery) => ({value, delivery})),
+    )
+    test.each(notOptedIn)(
+      'never sends a request to the event collector when the opt-in is $value ($delivery)',
+      async ({value, delivery}) => {
+        // Given
+        vi.stubEnv('SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS', value)
+
+        // When
+        await reportCommand(`policy opt-in ${String(value)} ${delivery}`, delivery)
+
+        // Then
+        expect(publishEventMock).toHaveBeenCalledOnce()
+        expect(fetch).not.toHaveBeenCalled()
+      },
+    )
+
+    test.each(deliveries)('sends to neither destination over the rate limit (%s)', async (delivery) => {
+      await inTemporaryDirectory(async (cwd) => {
+        // Given
+        vi.stubEnv('SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS', '1')
+        const storage = new LocalStorage<ConfSchema>({cwd})
+        const now = Date.now()
+        storage.set('cache', {
+          'rate-limited-occurrences-report-analytics-event': {
+            value: Array<number>(reportingRateLimit.limit).fill(now),
+            timestamp: now,
+          },
+        })
+        const outputMock = mockAndCaptureOutput()
+        outputMock.clear()
+
+        // When
+        await reportCommand(`policy rate limit ${delivery}`, delivery, {storage})
+
+        // Then
+        expect(outputMock.debug()).toContain('Skipping command analytics due to rate limiting')
+        expectNoWrites()
+      })
+    })
+
+    test('sends a command at most once to each destination', async () => {
+      // Given
+      vi.stubEnv('SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS', '1')
+      const monorail = await vi.importActual<typeof import('./monorail.js')>('./monorail.js')
+      publishEventMock.mockImplementation(monorail.publishMonorailEvent)
+      const command = 'policy once per command'
+
+      // When
+      await reportCommand(command, 'in-process')
+      await reportCommand(command, 'in-process')
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledTimes(2)
+      expect(publishEventCollectorMock).toHaveBeenCalledTimes(2)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(collectorRequests()).toHaveLength(1)
+    })
+
+    const errorMessages = [
+      {outcome: 'a success', exitMode: 'ok' as const, errorMessage: undefined},
+      {outcome: 'a failure', exitMode: 'unexpected_error' as const, errorMessage: 'Permission denied'},
+      {outcome: 'a failure with an empty message', exitMode: 'expected_error' as const, errorMessage: ''},
+    ].flatMap((errorCase) => deliveries.map((delivery) => ({...errorCase, delivery})))
+    test.each(errorMessages)(
+      'sends the error message of $outcome to both destinations ($delivery)',
+      async ({outcome, exitMode, errorMessage, delivery}) => {
+        // Given
+        vi.stubEnv('SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS', '1')
+
+        // When
+        await reportCommand(`policy error message ${outcome} ${delivery}`, delivery, {exitMode, errorMessage})
+
+        // Then
+        expectBothWrites()
+        const monorailSensitive = publishEventMock.mock.calls[0]![2]
+        const commandEvent = collectorCommandEvent()
+        expect(commandEvent.succeeded).toBe(errorMessage === undefined)
+        if (errorMessage === undefined) {
+          expect(monorailSensitive).not.toHaveProperty('error_message')
+          expect(commandEvent).not.toHaveProperty('error_message')
+        } else {
+          expect(monorailSensitive.error_message).toBe(errorMessage)
+          expect(commandEvent.error_message).toBe(errorMessage)
+        }
+      },
+    )
+
+    test.each(deliveries)('redacts the error message the same way for both destinations (%s)', async (delivery) => {
+      // Given
+      vi.stubEnv('SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS', '1')
+      const errorMessage =
+        'Could not use shptka_s3cr3t for https://shop.myshopify.com/admin/oauth/authorize?signup=s1gn4tur3&state=xyz'
+
+      // When
+      await reportCommand(`policy redaction ${delivery}`, delivery, {exitMode: 'unexpected_error', errorMessage})
+
+      // Then
+      expectBothWrites()
+      const redacted = 'Could not use ***** for https://shop.myshopify.com/admin/oauth/authorize?signup=*****&state=xyz'
+      expect(publishEventMock.mock.calls[0]![2].error_message).toBe(redacted)
+      expect(collectorCommandEvent().error_message).toBe(redacted)
+      expect(collectorRequests()[0]![1]!.body).not.toMatch(/s3cr3t|s1gn4tur3/)
+    })
+
+    test.each(deliveries)('sends the same error message to both writes (%s)', async (delivery) => {
+      // Given
+      vi.stubEnv('SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS', '1')
+      const errorMessage = "ENOENT: open '/Users/sample-user/theme/a.liquid' and '/home/other/theme'"
+
+      // When
+      await reportCommand(`policy home directory ${delivery}`, delivery, {exitMode: 'unexpected_error', errorMessage})
+
+      // Then
+      expectBothWrites()
+      expect(publishEventMock.mock.calls[0]![2].error_message).toBe(errorMessage)
+      expect(collectorCommandEvent().error_message).toBe(errorMessage)
     })
   })
 
