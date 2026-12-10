@@ -1,6 +1,6 @@
 ---
 id: UNSAFE_INNERHTML
-version: 4
+version: 5
 severity: high
 precedence: union
 ---
