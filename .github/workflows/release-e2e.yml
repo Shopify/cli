@@ -6,8 +6,8 @@ name: Release E2E
 # E2E tests.
 #
 # The tests run the @shopify/cli tarball a release would publish, installed globally as users install
-# it. Commits whose E2E harness can't test an installed CLI run it from source instead, with a
-# warning.
+# it. `main` and stable lines from 5.3 on must test it. Older lines and tags run the CLI from source
+# instead, with a warning, when their E2E harness can't test an installed CLI.
 #
 # One job logs in, and the test jobs reuse its session, because logins from CI runners are
 # rate-limited and some runners often hit the limit. The login job encrypts the harness's login with
@@ -84,6 +84,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     outputs:
+      cli: ${{ steps.choose.outputs.cli }}
       tarball: ${{ steps.build.outputs.tarball }}
       version: ${{ steps.build.outputs.version }}
     steps:
@@ -104,23 +105,43 @@ jobs:
             exit 1
           fi
 
-      - name: Check the E2E harness can test an installed CLI
-        id: harness
-        run: |
-          set -euo pipefail
-          if grep -q E2E_CLI_BIN packages/e2e/setup/env.ts && [ -f .github/actions/build-cli-tarball/action.yml ]; then
-            echo "installed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::This commit's E2E harness can't test an installed CLI, so the tests run the CLI from source."
-            echo "installed=false" >> "$GITHUB_OUTPUT"
-          fi
+      # The script comes from this workflow's commit, because older commits under test don't have it.
+      - name: Get this workflow's CLI choice script
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-e2e-workflow
+          sparse-checkout: .github/scripts/release-e2e-cli.mjs
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Fails if the commit can't test the tarball, unless it's on a stable line or tag older than 5.3,
+      # which then tests the CLI from source.
+      - name: Choose the CLI to test
+        id: choose
+        env:
+          # The stable line a pull request goes into, or the branch or tag a dispatch names.
+          TESTED_REF: ${{ github.event_name == 'pull_request' && github.base_ref || inputs.branch-or-tag }}
+        run: node .release-e2e-workflow/.github/scripts/release-e2e-cli.mjs "$TESTED_REF" . >> "$GITHUB_OUTPUT"
 
       - name: Build the release tarball
         id: build
-        if: steps.harness.outputs.installed == 'true'
+        if: steps.choose.outputs.cli == 'tarball'
         uses: ./.github/actions/build-cli-tarball
         with:
           artifact-name: release-e2e-cli-${{ needs.commit.outputs.sha }}
+
+      - name: Check the build named the tarball and its version
+        if: steps.choose.outputs.cli == 'tarball'
+        env:
+          TARBALL: ${{ steps.build.outputs.tarball }}
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          if [ -z "$TARBALL" ] || [ -z "$VERSION" ]; then
+            echo "::error::The tarball build named no tarball or no version, so the test jobs can't install it."
+            exit 1
+          fi
 
   login:
     name: Log in to the test account
@@ -352,8 +373,10 @@ jobs:
         working-directory: packages/e2e
         run: chmod +x "$(node -p "require('path').dirname(require.resolve('node-pty/package.json'))")"/prebuilds/darwin-*/spawn-helper
 
+      # Only a run the tarball job chose to test from source skips the tarball, so nothing else can
+      # fall back to the source CLI.
       - name: Download the release tarball
-        if: needs.tarball.outputs.tarball != ''
+        if: needs.tarball.outputs.cli != 'source'
         uses: actions/download-artifact@v4
         with:
           name: release-e2e-cli-${{ needs.commit.outputs.sha }}
@@ -363,7 +386,7 @@ jobs:
       # does. Patch QA runs that command itself on every system.
       - name: Install the release tarball globally
         id: cli
-        if: needs.tarball.outputs.tarball != ''
+        if: needs.tarball.outputs.cli != 'source'
         shell: bash
         env:
           TARBALL: ${{ runner.temp }}/cli-tarball/${{ needs.tarball.outputs.tarball }}
