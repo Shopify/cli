@@ -222,7 +222,12 @@ jobs:
 
   e2e-tests:
     name: "E2E tests (shard ${{ matrix.shard }})"
-    if: github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository
+    # Pull requests into a stable line run these tests on Linux, Windows and macOS in release-e2e.yml,
+    # so they skip them here rather than run them twice.
+    if: >-
+      github.event_name == 'merge_group' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.event.pull_request.base.ref, 'stable/'))
     # Gate on build and type-check so a PR that doesn't compile never reaches
     # Playwright — those failures belong to the build lane, not to E2E.
     needs: [type-check, bundle]
@@ -235,6 +240,9 @@ jobs:
       E2E_ACCOUNT_PASSWORD: ${{ secrets.E2E_ACCOUNT_PASSWORD }}
       E2E_ORG_ID: ${{ secrets.E2E_ORG_ID }}
       E2E_LOADTEST_HEADER: ${{ secrets.E2E_LOADTEST_HEADER }}
+      E2E_TEST_ACCOUNT_ID: ${{ secrets.E2E_TEST_ACCOUNT_ID }}
+      E2E_TEST_ACCOUNT_READER_SECRET: ${{ secrets.E2E_TEST_ACCOUNT_READER_SECRET }}
+      E2E_TEST_ACCOUNT_TOKEN_SECRET: ${{ secrets.E2E_TEST_ACCOUNT_TOKEN_SECRET }}
       E2E_SHARD: ${{ matrix.shard }}
     strategy:
       fail-fast: false
