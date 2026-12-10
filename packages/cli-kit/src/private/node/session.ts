@@ -131,7 +131,7 @@ interface AnalyticsUserId {
   kind: UserIdKind | undefined
 }
 
-type AuthMethod =
+export type AuthMethod =
   | 'partners_token'
   | 'service_account_token'
   | 'device_auth'
@@ -212,15 +212,27 @@ export async function getLastSeenAuthMethod(): Promise<AuthMethod> {
 
   if (getCurrentSessionId()) return 'device_auth'
 
-  const appAutomationToken = getAppAutomationToken()
-  if (appAutomationToken) return automationTokenAuthMethod()
+  return getCredentialAuthMethod() ?? 'none'
+}
+
+/**
+ * Retrieves the authentication method of the token variable that `getLastSeenUserIdWithKindAfterAuth` derives a user ID
+ * of kind `credential` from. Both functions check the variables in the same order:
+ * 1. An automation token: `service_account_token` for SHOPIFY_SERVICE_ACCOUNT_TOKEN, `partners_token` for the app and
+ *    Partner variables.
+ * 2. A theme password: `theme_access_token` for a Theme Access password, `custom_app_token` for any other password.
+ *
+ * @returns The authentication method of the token variable, or `undefined` when no token variable is set.
+ */
+export function getCredentialAuthMethod(): AuthMethod | undefined {
+  if (getAppAutomationToken()) return automationTokenAuthMethod()
 
   const themePassword = themeToken()
   if (themePassword) {
     return isThemeAccessSession({token: themePassword, storeFqdn: ''}) ? 'theme_access_token' : 'custom_app_token'
   }
 
-  return 'none'
+  return undefined
 }
 
 export function setLastSeenAuthMethod(method: AuthMethod) {
