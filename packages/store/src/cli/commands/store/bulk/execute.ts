@@ -2,6 +2,11 @@ import {executeBulkOperation, prepareBulkOperation} from '../../../services/stor
 import {renderExecuteBulkOperationResult} from '../../../services/store/bulk/execute-result.js'
 import {logBulkOperationStart} from '../../../services/store/bulk/progress.js'
 import {executeBulkOperationJsonOutputSchema} from '../../../services/store/bulk/types.js'
+import {
+  recordGraphqlExecuteFlags,
+  recordGraphqlOperationType,
+  recordParsedGraphqlOperationType,
+} from '../../../services/store/execute/analytics.js'
 import StoreCommand from '../../../utilities/store-command.js'
 import {bulkOperationFlags, storeFlags} from '../../../flags.js'
 import {resolveBulkOperationQuery} from '@shopify/cli-kit/node/api/bulk-operations'
@@ -43,8 +48,16 @@ export default class StoreBulkExecute extends StoreCommand {
 
   async run(): Promise<void> {
     const {flags} = await this.parse(StoreBulkExecute)
+    await recordGraphqlExecuteFlags(flags)
 
-    const query = await resolveBulkOperationQuery({query: flags.query, queryFile: flags['query-file']})
+    let query: string
+    try {
+      query = await resolveBulkOperationQuery({query: flags.query, queryFile: flags['query-file']})
+    } catch (error) {
+      await recordParsedGraphqlOperationType(undefined)
+      throw error
+    }
+    await recordGraphqlOperationType(query)
 
     const input = await prepareBulkOperation({
       store: flags.store,

@@ -90,6 +90,7 @@ describe('event tracking', () => {
   afterEach(async () => {
     vi.useRealTimers()
     setLastSeenUserIdAfterAuth('', undefined)
+    await addSensitiveMetadata(() => ({graphqlExecute: undefined}))
   })
 
   async function inProjectWithFile(
@@ -497,6 +498,52 @@ describe('event tracking', () => {
     })
   })
 
+  test('sends how a GraphQL operation was run to the event collector only', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      const commandContent = {command: 'bulk execute', topic: 'store'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      await addSensitiveMetadata(() => ({
+        graphqlExecute: {
+          query_source: 'inline',
+          variables_used: true,
+          allow_mutations_flag_used: true,
+          operation_type: 'mutation',
+        },
+      }))
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(false)
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const [, monorailPublic, monorailSensitive] = publishEventMock.mock.calls[0]!
+      expect(JSON.stringify(publishEventMock.mock.calls[0])).not.toMatch(
+        /graphqlExecute|graphql_execute|operation_type|query_source/,
+      )
+      expect(publishEventCollectorMock).toHaveBeenCalledWith({
+        public: monorailPublic,
+        sensitive: monorailSensitive,
+        eventCollector: {
+          device_install_id: installId,
+          graphql_execute: {
+            query_source: 'inline',
+            variables_used: true,
+            allow_mutations_flag_used: true,
+            operation_type: 'mutation',
+          },
+        },
+      })
+    })
+  })
+
   test('tells the event collector only that a command withholds its error messages', async () => {
     await inProjectWithFile('package.json', async (args, storage) => {
       // Given
@@ -527,6 +574,29 @@ describe('event tracking', () => {
         sensitive: monorailSensitive,
         eventCollector: {device_install_id: installId, withholds_error_message: true},
       })
+    })
+  })
+
+  test('sends nothing about a GraphQL operation unless opted in to the event collector', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      const commandContent = {command: 'execute', topic: 'store'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      await addSensitiveMetadata(() => ({
+        graphqlExecute: {query_source: 'inline', allow_mutations_flag_used: false, operation_type: 'query'},
+      }))
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+
+      // Then
+      const payloadInput = execMock.mock.calls[0]![2]?.input
+      expect(JSON.parse(payloadInput!).payload).not.toHaveProperty('eventCollector')
+      expect(payloadInput).not.toMatch(/graphqlExecute|graphql_execute|operation_type|query_source/)
     })
   })
 
@@ -743,23 +813,28 @@ describe('event tracking', () => {
         vi.mocked(os.platformAndArch).mockReturnValue({platform: 'windows', arch: 'arm64'})
         await sendToTheEventCollector()
         vi.mocked(fetch).mockResolvedValue({status: 200} as FetchResponse)
-        const largeList = JSON.stringify(Array.from({length: 200}, (_, index) => `${index}-`.padEnd(128, '\u65E5')))
-        const deployLists = {
-          cmd_deploy_config_modules_breakdown: largeList,
-          cmd_deploy_config_modules_updated: largeList,
-          cmd_deploy_config_modules_added: largeList,
-          cmd_deploy_config_modules_deleted: largeList,
+        // An event over the size limit always keeps the access scopes and the deployed configuration sections.
+        const longList = (count: number) =>
+          JSON.stringify(Array.from({length: count}, (_, index) => `${index}-${'\u65E5'.repeat(124)}`))
+        const oversized = {
+          app_scopes: longList(500),
+          cmd_deploy_config_modules_breakdown: longList(200),
+          cmd_deploy_config_modules_updated: longList(200),
+          cmd_deploy_config_modules_added: longList(200),
+          cmd_deploy_config_modules_deleted: longList(200),
         }
         const outputMock = mockAndCaptureOutput()
         outputMock.clear()
         const exitCode = process.exitCode
-        // The app plugin reports deployment lists through the public command metadata hook.
+        // The app plug-in reports these fields through the `public_command_metadata` hook.
         const config = {
-          runHook: vi.fn(async (event: string) => ({
-            successes:
-              event === 'public_command_metadata' ? [{plugin: {name: '@shopify/cli'}, result: deployLists}] : [],
-            failures: [],
-          })),
+          runHook: vi
+            .fn()
+            .mockImplementation(async (event: string) =>
+              event === 'public_command_metadata'
+                ? {successes: [{result: oversized, plugin: {name: '@shopify/cli'}}], failures: []}
+                : {successes: [], failures: []},
+            ),
           plugins: [],
         } as any
 
@@ -771,7 +846,7 @@ describe('event tracking', () => {
         expect(publishEventCollectorMock).toHaveBeenCalledOnce()
         const source = publishEventCollectorMock.mock.calls[0]![0]
         expect(publishEventMock).toHaveBeenCalledWith(MONORAIL_COMMAND_TOPIC, source.public, source.sensitive)
-        expect(source.public).toMatchObject(deployLists)
+        expect(source.public).toMatchObject(oversized)
         expect(fetch).not.toHaveBeenCalled()
         expect(outputMock.debug()).toContain(
           'Command event not sent to the event collector: it is larger than 300000 bytes',
@@ -916,11 +991,17 @@ describe('event tracking', () => {
       options: {
         exitMode?: 'ok' | 'expected_error' | 'unexpected_error'
         errorMessage?: string
+        themeEvents?: {name: string; timestamp: number}[]
         storage?: LocalStorage<ConfSchema>
       } = {},
     ): Promise<void> {
       await inProjectWithFile('package.json', async (args, storage) => {
-        await startAnalytics({commandContent: {command, topic: 'app'}, args, currentTime: currentDate.getTime() - 100})
+        const topic = options.themeEvents ? 'theme' : 'app'
+        await startAnalytics({commandContent: {command, topic}, args, currentTime: currentDate.getTime() - 100})
+        if (options.themeEvents) {
+          const themeEvents = JSON.stringify(options.themeEvents)
+          await addPublicMetadata(() => ({cmd_theme_events: themeEvents}))
+        }
         if (delivery === 'in-process') {
           vi.mocked(os.platformAndArch).mockReturnValue({platform: 'windows', arch: 'arm64'})
         }
@@ -1131,6 +1212,29 @@ describe('event tracking', () => {
       expect(publishEventMock.mock.calls[0]![2].error_message).toBe(errorMessage)
       expect(collectorCommandEvent().error_message).toBe(errorMessage)
     })
+
+    test.each(deliveries)(
+      'sends error and retry names without their text to the event collector only (%s)',
+      async (delivery) => {
+        // Given
+        vi.stubEnv('SHOPIFY_CLI_EVENT_COLLECTOR_ANALYTICS', '1')
+        const themeEvents = [
+          {name: 'error:network:http-503-service-unavailable', timestamp: 1643709599950},
+          {name: 'retry:network-retry:socket hang up:attempt:1', timestamp: 1643709599960},
+        ]
+
+        // When
+        await reportCommand(`policy theme event names ${delivery}`, delivery, {themeEvents})
+
+        // Then
+        expectBothWrites()
+        expect(publishEventMock.mock.calls[0]![1].cmd_theme_events).toBe(JSON.stringify(themeEvents))
+        expect(collectorCommandEvent().theme_details).toMatchObject({
+          event_count: 2,
+          events: [{name: 'error:network'}, {name: 'retry:network-retry:attempt:1'}],
+        })
+      },
+    )
   })
 
   test('skips send-analytics before building a payload', async () => {

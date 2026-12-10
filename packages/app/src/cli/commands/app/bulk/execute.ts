@@ -4,7 +4,7 @@ import {executeBulkOperation, prepareBulkOperation} from '../../../services/bulk
 import {executeBulkOperationJsonOutputSchema} from '../../../services/bulk-operations/types.js'
 import {renderExecuteBulkOperationResult} from '../../../services/bulk-operations/execute-result.js'
 import {logBulkOperationStart} from '../../../services/bulk-operations/progress.js'
-import {prepareExecuteContext} from '../../../utilities/execute-command-helpers.js'
+import {prepareExecuteContext, recordGraphqlExecuteFlags} from '../../../utilities/execute-command-helpers.js'
 import {globalFlags, jsonFlag} from '@shopify/cli-kit/node/cli'
 
 export default class BulkExecute extends AppLinkedCommand {
@@ -35,6 +35,7 @@ export default class BulkExecute extends AppLinkedCommand {
 
   async run(): Promise<AppLinkedCommandOutput> {
     const {flags} = await this.parse(BulkExecute)
+    await recordGraphqlExecuteFlags(flags)
 
     const {query, appContextResult, store} = await prepareExecuteContext(flags)
 

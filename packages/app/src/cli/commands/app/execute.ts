@@ -3,7 +3,7 @@ import AppLinkedCommand, {AppLinkedCommandOutput} from '../../utilities/app-link
 import {executeOperation} from '../../services/execute-operation.js'
 import {appExecuteJsonOutputSchema} from '../../services/execute-operation/types.js'
 import {renderExecuteOperationResult} from '../../services/execute-operation/result.js'
-import {prepareExecuteContext} from '../../utilities/execute-command-helpers.js'
+import {prepareExecuteContext, recordGraphqlExecuteFlags} from '../../utilities/execute-command-helpers.js'
 import {globalFlags, jsonFlag} from '@shopify/cli-kit/node/cli'
 
 export default class Execute extends AppLinkedCommand {
@@ -30,6 +30,7 @@ export default class Execute extends AppLinkedCommand {
 
   async run(): Promise<AppLinkedCommandOutput> {
     const {flags} = await this.parse(Execute)
+    await recordGraphqlExecuteFlags(flags)
 
     const {query, appContextResult, store} = await prepareExecuteContext(flags)
 

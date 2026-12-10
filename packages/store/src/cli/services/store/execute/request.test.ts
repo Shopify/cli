@@ -1,9 +1,48 @@
 import {prepareStoreExecuteRequest} from './request.js'
-import {describe, expect, test} from 'vitest'
+import {recordParsedGraphqlOperationType} from './analytics.js'
+import {describe, expect, test, vi} from 'vitest'
 import {inTemporaryDirectory, writeFile} from '@shopify/cli-kit/node/fs'
 import {joinPath} from '@shopify/cli-kit/node/path'
 
+vi.mock('./analytics.js')
+
 describe('prepareStoreExecuteRequest', () => {
+  test('records the kind of the operation it read, for command analytics', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      const queryFile = joinPath(tmpDir, 'operation.graphql')
+      await writeFile(queryFile, 'mutation { shopUpdate { shop { id } } }')
+
+      // When
+      await prepareStoreExecuteRequest({queryFile, allowMutations: true})
+
+      // Then
+      expect(recordParsedGraphqlOperationType).toHaveBeenCalledOnce()
+      expect(recordParsedGraphqlOperationType).toHaveBeenCalledWith(expect.objectContaining({operation: 'mutation'}))
+    })
+  })
+
+  test('records an unknown operation before it rejects one that does not parse', async () => {
+    await expect(prepareStoreExecuteRequest({query: 'query { shop {'})).rejects.toThrow('Invalid GraphQL syntax')
+
+    expect(recordParsedGraphqlOperationType).toHaveBeenCalledOnce()
+    expect(recordParsedGraphqlOperationType).toHaveBeenCalledWith(undefined)
+  })
+
+  test('records an unknown operation before it rejects one that holds several operations', async () => {
+    await expect(prepareStoreExecuteRequest({query: 'query A { a } query B { b }'})).rejects.toThrow()
+
+    expect(recordParsedGraphqlOperationType).toHaveBeenCalledOnce()
+    expect(recordParsedGraphqlOperationType).toHaveBeenCalledWith(undefined)
+  })
+
+  test('records an unknown operation before it rejects an empty query', async () => {
+    await expect(prepareStoreExecuteRequest({query: '  '})).rejects.toThrow('--query flag value is empty')
+
+    expect(recordParsedGraphqlOperationType).toHaveBeenCalledOnce()
+    expect(recordParsedGraphqlOperationType).toHaveBeenCalledWith(undefined)
+  })
+
   test('returns a prepared request for an inline query', async () => {
     const request = await prepareStoreExecuteRequest({
       query: 'query { shop { name } }',

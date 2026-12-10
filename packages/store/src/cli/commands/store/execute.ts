@@ -1,6 +1,7 @@
 import {executeStoreOperation} from '../../services/store/execute/index.js'
 import {writeOrOutputStoreExecuteResult} from '../../services/store/execute/result.js'
 import {storeExecuteJsonOutputSchema} from '../../services/store/execute/types.js'
+import {recordGraphqlExecuteFlags} from '../../services/store/execute/analytics.js'
 import StoreCommand from '../../utilities/store-command.js'
 import {storeFlags} from '../../flags.js'
 import {globalFlags, jsonFlag} from '@shopify/cli-kit/node/cli'
@@ -78,6 +79,7 @@ Mutations are disabled by default. Re-run with \`--allow-mutations\` if you inte
 
   public async run(): Promise<void> {
     const {flags} = await this.parse(StoreExecute)
+    await recordGraphqlExecuteFlags(flags)
 
     const result = await executeStoreOperation({
       store: flags.store,

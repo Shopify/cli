@@ -1,4 +1,4 @@
-import {bool, isRecord, message, parseJson, text, textList, uint32, uint64} from './proto-json.js'
+import {bool, isRecord, message, parseJson, text, textList, truncate, uint32, uint64} from './proto-json.js'
 import {
   credentialPseudonymId,
   truncatedErrorMessage,
@@ -6,8 +6,10 @@ import {
   uuidPattern,
   withheldErrorMessage,
 } from './privacy.js'
+import {themeDetail} from './theme.js'
 import {MONORAIL_COMMAND_TOPIC, type Schemas} from '../../../../public/node/monorail.js'
 import {JsonMap} from '../../../common/json.js'
+import type {Sensitive} from '../../../../public/node/metadata.js'
 import type {AuthMethod, UserIdKind} from '../../session.js'
 
 type MonorailCommandPayload = Schemas[typeof MONORAIL_COMMAND_TOPIC]
@@ -39,6 +41,8 @@ export interface EventCollectorOnlyData {
   user_id_kind?: UserIdKind
   /** For a user ID of kind `credential`: the authentication method of the token variable the ID comes from. */
   credential_auth_method?: AuthMethod
+  /** For a command that runs a GraphQL operation: the source and type of the operation, and the flags used. */
+  graphql_execute?: Sensitive['graphqlExecute']
   /** `true` when the command's error messages can quote user data. The event then leaves the messages out. */
   withholds_error_message?: boolean
 }
@@ -156,7 +160,7 @@ function eventAuthMethod(source: CommandEventSource): string {
   return authMethods[method ?? ''] ?? 'AUTH_METHOD_UNSPECIFIED'
 }
 
-type PublicData = CommandEventSource['public']
+export type PublicData = CommandEventSource['public']
 interface DetailBranch {
   [field: string]: JsonMap
 }
@@ -264,6 +268,7 @@ function appProject(data: PublicData): JsonMap | undefined {
 }
 
 function appCommand(data: PublicData): JsonMap | undefined {
+  const configs = parseJson(data.cmd_app_all_configs_clients)
   return message({
     reset_used: bool(data.cmd_app_reset_used),
     dependency_installation_skipped: bool(data.cmd_app_dependency_installation_skipped),
@@ -273,21 +278,43 @@ function appCommand(data: PublicData): JsonMap | undefined {
     linked_config_source: text(data.cmd_app_linked_config_source, 32),
     linked_config_git_tracked: bool(data.cmd_app_linked_config_git_tracked),
     linked_config_uses_cli_managed_urls: bool(data.cmd_app_linked_config_uses_cli_managed_urls),
+    available_config_count: isRecord(configs) ? Object.keys(configs).length : undefined,
     extensions_binary_from_source: bool(data.cmd_extensions_binary_from_source),
+    config_files: isRecord(configs) ? configFiles(configs, data.cmd_app_linked_config_name) : undefined,
   })
 }
 
-// The schema allows only one command detail, which must match the command family.
+// The files are sorted by name, so the schema's limit of 1,000 files keeps the same files on every run.
+function configFiles(
+  configs: {[fileName: string]: unknown},
+  linkedConfigName: string | null | undefined,
+): JsonMap[] | undefined {
+  const files = Object.entries(configs)
+    .sort(([first], [second]) => compareCodeUnits(first, second))
+    .slice(0, 1000)
+    .map(([fileName, clientId]) => ({
+      file_name: truncate(fileName, 128),
+      client_id: typeof clientId === 'string' ? text(clientId, 64) : undefined,
+      linked: fileName === linkedConfigName,
+    }))
+  return files.length > 0 ? files : undefined
+}
+
+// The schema allows only one command detail, which must match the command family. The function returns the first
+// detail in the list that has data. The GraphQL execute detail comes first, because only the execute commands record
+// it, and an app execute command can also have data for the app details after it.
 function commandDetail(source: CommandEventSource, commandFamily: string): DetailBranch {
   const data = source.public
   const isApp = commandFamily === 'COMMAND_FAMILY_APP'
   const branches: [boolean, string, JsonMap | undefined][] = [
+    [isApp || commandFamily === 'COMMAND_FAMILY_STORE', 'graphql_execute_details', graphqlExecuteDetail(source)],
     [isApp, 'app_dev_details', appDevDetail(source)],
     [isApp, 'app_deploy_details', appDeployDetail(data)],
     [isApp, 'app_generate_extension_details', appGenerateExtensionDetail(data)],
     [isApp || commandFamily === 'COMMAND_FAMILY_OTHER', 'app_init_details', appInitDetail(data)],
     [isApp, 'app_config_validate_details', appConfigValidateDetail(data)],
     [isApp, 'app_security_details', appSecurityDetail(data)],
+    [commandFamily === 'COMMAND_FAMILY_THEME', 'theme_details', themeDetail(data)],
     [commandFamily === 'COMMAND_FAMILY_DOC', 'doc_fetch_details', docFetchDetail(source)],
   ]
   const branch = branches.find(([allowed, , detail]) => allowed && detail !== undefined)
@@ -375,6 +402,35 @@ function docFetchDetail(source: CommandEventSource): JsonMap | undefined {
   const value = flag === '--url' ? args[flagIndex + 1] : flag.slice('--url='.length)
   if (!value || !URL.canParse(value)) return undefined
   return message({url_path: text(new URL(value).pathname, 1024)})
+}
+
+const operationTypes = new Map([
+  ['query', 'OPERATION_TYPE_QUERY'],
+  ['mutation', 'OPERATION_TYPE_MUTATION'],
+  ['unknown', 'OPERATION_TYPE_UNKNOWN'],
+])
+
+const querySources = new Map([
+  ['inline', 'QUERY_SOURCE_INLINE'],
+  ['file', 'QUERY_SOURCE_FILE'],
+])
+
+function graphqlExecuteDetail(source: CommandEventSource): JsonMap | undefined {
+  const detail: unknown = source.eventCollector?.graphql_execute
+  if (!isRecord(detail)) return undefined
+  return message({
+    operation_type: typeof detail.operation_type === 'string' ? operationTypes.get(detail.operation_type) : undefined,
+    query_source: typeof detail.query_source === 'string' ? querySources.get(detail.query_source) : undefined,
+    allow_mutations_flag_used:
+      typeof detail.allow_mutations_flag_used === 'boolean' ? detail.allow_mutations_flag_used : undefined,
+    variables_used: typeof detail.variables_used === 'boolean' ? detail.variables_used : undefined,
+  })
+}
+
+// Compares UTF-16 code units. A locale-aware comparison can order text differently on different machines.
+function compareCodeUnits(first: string, second: string): number {
+  if (first === second) return 0
+  return first < second ? -1 : 1
 }
 
 function splitOnce(value: string, separator: string): [string, string | undefined] {
