@@ -353,7 +353,7 @@ function getEventCollectorOnlyData(
   storage?: LocalStorage<ConfSchema>,
 ): EventCollectorOnlyData {
   const loggedInUserId = getCurrentSessionId(storage)
-  const {commandStartOptions} = metadata.getAllSensitiveMetadata()
+  const {graphqlExecute, commandStartOptions} = metadata.getAllSensitiveMetadata()
   const withholdsErrorMessage = commandStartOptions?.withholdsErrorMessageFromAnalytics === true
   const credentialAuthMethod = userIdKind === 'credential' ? getCredentialAuthMethod() : undefined
   return {
@@ -361,6 +361,7 @@ function getEventCollectorOnlyData(
     ...(loggedInUserId && {logged_in_user_id: loggedInUserId}),
     ...(userIdKind && {user_id_kind: userIdKind}),
     ...(credentialAuthMethod && {credential_auth_method: credentialAuthMethod}),
+    ...(graphqlExecute && {graphql_execute: graphqlExecute}),
     ...(withholdsErrorMessage && {withholds_error_message: true}),
   }
 }

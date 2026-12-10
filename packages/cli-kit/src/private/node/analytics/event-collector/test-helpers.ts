@@ -1,5 +1,5 @@
 import {buildEventEnvelope} from './envelope.js'
-import {type CommandEventSource, type EventCollectorOnlyData} from './command-event.js'
+import {buildCliCommandEvent, type CommandEventSource, type EventCollectorOnlyData} from './command-event.js'
 import {type JsonMap} from '../../../common/json.js'
 
 export const nonRandomUserId = '11111111-2222-3333-4444-55555555555566666666'
@@ -42,7 +42,56 @@ export function commandEventSource(
   }
 }
 
+export interface Theme {
+  [list: string]: unknown
+}
+interface SentEvent {
+  payload: {theme_details?: Theme; [field: string]: unknown}
+}
+
+const sizeTestTime = Date.UTC(2026, 0, 1)
 export const bytes = (value: string) => Buffer.byteLength(value, 'utf8')
+export const sentEvent = (body: string) => (JSON.parse(body) as {events: SentEvent[]}).events[0]!
+export const builtTheme = (source: CommandEventSource) => buildCliCommandEvent(source).theme_details as Theme
+export const themeEvents = (count: number, name: (index: number) => string) =>
+  Array.from({length: count}, (_, index) => ({name: name(index), timestamp: sizeTestTime + index}))
+export const largeThemeEvents = () => themeEvents(1000, (index) => `timing:start:step-${index}:`.padEnd(128, '\u65E5'))
+export const themeErrors = (count: number, messageLength: number) =>
+  Array.from({length: count}, (_, index) => ({
+    category: 'LIQUID',
+    message: `Error ${index} `.padEnd(messageLength, 'x'),
+    timestamp: sizeTestTime + index,
+  }))
+export const themeRetries = (count: number, operationLength: number) =>
+  Array.from({length: count}, (_, index) => ({
+    url: 'https://example.myshopify.com/admin/api/graphql.json',
+    operation: `http-retry-${index}:`.padEnd(operationLength, 'x'),
+    attempts: 2,
+    timestamp: sizeTestTime + index,
+  }))
+export const themeTimings = (count: number) =>
+  Array.from({length: count}, (_, index) => ({event: `theme-service:step-${index}`, duration: 100 + index}))
+interface ThemeRecords {
+  timings?: unknown[]
+  errors?: unknown[]
+  retries?: unknown[]
+  events?: unknown[]
+}
+export const sizedThemeSource = (records: ThemeRecords, publicData: Partial<CommandEventSource['public']> = {}) =>
+  commandEventSource({
+    command: 'theme dev',
+    cmd_all_topic: 'theme',
+    cmd_theme_timings: JSON.stringify(records.timings ?? themeTimings(2)),
+    cmd_theme_errors: JSON.stringify(records.errors ?? themeErrors(2, 40)),
+    cmd_theme_retries: JSON.stringify(records.retries ?? themeRetries(2, 40)),
+    cmd_theme_events: JSON.stringify(records.events ?? themeEvents(2, (index) => `timing:start:step-${index}`)),
+    ...publicData,
+  })
+export const themeLists = ['events', 'retries', 'errors', 'timings'] as const
+export const themeRecordBytes = (theme: Theme) =>
+  themeLists.reduce((total, list) => total + (Array.isArray(theme[list]) ? bytes(JSON.stringify(theme[list])) : 0), 0)
+export const builtRecords = (list: (typeof themeLists)[number], records: unknown[]) =>
+  records.map((record) => (builtTheme(sizedThemeSource({[list]: [record]})) as {[list: string]: unknown[]})[list]![0])
 
 export const sampleCommands: {
   name: string
@@ -75,6 +124,11 @@ export const sampleCommands: {
       project_type: 'node',
       cmd_app_linked_config_used: true,
       cmd_app_linked_config_source: 'cached',
+      cmd_app_all_configs_clients: JSON.stringify({
+        'shopify.app.toml': 'test-api-key',
+        'shopify.app.staging.toml': 'test-staging-api-key',
+      }),
+      cmd_app_linked_config_name: 'shopify.app.toml',
     },
   },
   {
@@ -129,30 +183,79 @@ export const sampleCommands: {
     detail: 'app_security_details',
     public: {cmd_all_topic: 'app security', num_security_findings: 3, num_security_findings_resolved: 1},
   },
-  {name: 'theme dev', family: 'COMMAND_FAMILY_THEME', public: {store_domain: 'example.myshopify.com'}},
+  {
+    name: 'theme dev',
+    family: 'COMMAND_FAMILY_THEME',
+    detail: 'theme_details',
+    public: {
+      store_domain: 'example.myshopify.com',
+      cmd_theme_timings: JSON.stringify([{event: 'theme-service:upload', duration: 120}]),
+      cmd_theme_errors: JSON.stringify([
+        {category: 'NETWORK', message: 'Request failed with status 503', timestamp: 1767225600000},
+      ]),
+      cmd_theme_retries: JSON.stringify([
+        {
+          url: 'https://example.myshopify.com/admin/api/unstable/graphql.json',
+          operation: 'http-retry-1:status:',
+          attempts: 1,
+          timestamp: 1767225600500,
+        },
+      ]),
+      cmd_theme_events: JSON.stringify([
+        {name: 'timing:start:theme-service:upload', timestamp: 1767225599880},
+        {name: 'timing:end:theme-service:upload', timestamp: 1767225600000},
+      ]),
+    },
+  },
   {
     name: 'store execute',
     family: 'COMMAND_FAMILY_STORE',
+    detail: 'graphql_execute_details',
     public: {store_domain: 'example.myshopify.com', store_fqdn_validated: true, store_id: 7, business_platform_id: 42},
-    eventCollector: {withholds_error_message: true},
+    eventCollector: {
+      graphql_execute: {
+        operation_type: 'query',
+        query_source: 'inline',
+        allow_mutations_flag_used: false,
+        variables_used: true,
+      },
+      withholds_error_message: true,
+    },
   },
   {
     name: 'store bulk execute',
     family: 'COMMAND_FAMILY_STORE',
+    detail: 'graphql_execute_details',
     public: {cmd_all_topic: 'store bulk', store_domain: 'example.myshopify.com', store_fqdn_validated: true},
-    eventCollector: {withholds_error_message: true},
+    eventCollector: {
+      graphql_execute: {
+        operation_type: 'mutation',
+        query_source: 'file',
+        allow_mutations_flag_used: true,
+        variables_used: true,
+      },
+      withholds_error_message: true,
+    },
   },
   {
     name: 'app execute',
     family: 'COMMAND_FAMILY_APP',
+    detail: 'graphql_execute_details',
     public: {api_key: 'test-api-key', store_domain: 'example.myshopify.com'},
-    eventCollector: {withholds_error_message: true},
+    eventCollector: {
+      graphql_execute: {operation_type: 'query', query_source: 'file', variables_used: false},
+      withholds_error_message: true,
+    },
   },
   {
     name: 'app bulk execute',
     family: 'COMMAND_FAMILY_APP',
+    detail: 'graphql_execute_details',
     public: {cmd_all_topic: 'app bulk', api_key: 'test-api-key', store_domain: 'example.myshopify.com'},
-    eventCollector: {withholds_error_message: true},
+    eventCollector: {
+      graphql_execute: {operation_type: 'unknown', query_source: 'inline', variables_used: true},
+      withholds_error_message: true,
+    },
   },
   {name: 'hydrogen dev', family: 'COMMAND_FAMILY_HYDROGEN', public: {project_type: 'node'}},
   {name: 'auth login', family: 'COMMAND_FAMILY_AUTH', public: {}},

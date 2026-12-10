@@ -4,6 +4,12 @@ export function byteLength(value: string): number {
   return Buffer.byteLength(value, 'utf8')
 }
 
+// ProtoJSON allows the years 1 to 9999.
+export function timestamp(value: unknown): string | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 253402300799999) return undefined
+  return new Date(Math.floor(value)).toISOString()
+}
+
 export function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
 }

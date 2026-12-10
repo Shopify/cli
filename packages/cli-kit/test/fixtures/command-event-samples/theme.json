@@ -1,0 +1,407 @@
+{
+  "theme dev with one record of each kind": {
+    "@type": "type.googleapis.com/shopify.apps.cli.CliCommandEvent",
+    "command_family": "COMMAND_FAMILY_THEME",
+    "command": "theme dev",
+    "command_topic": "theme",
+    "succeeded": true,
+    "exit_mode": "EXIT_MODE_OK",
+    "started_at": "2026-01-01T00:00:00.000Z",
+    "duration_ms": "1200",
+    "network_duration_ms": "300",
+    "active_duration_ms": "900",
+    "is_employee": false,
+    "auth_method": "AUTH_METHOD_DEVICE_AUTH",
+    "graphql_request_ids": [
+      "request-1",
+      "request-2"
+    ],
+    "runtime": {
+      "cli_version": "3.80.0",
+      "node_version": "22.12.0",
+      "os_platform": "darwin",
+      "cpu_architecture": "arm64"
+    },
+    "environment": {
+      "shell": "zsh",
+      "shopify_plugins": [
+        "@shopify/app",
+        "@shopify/theme"
+      ]
+    },
+    "agent": {
+      "detection_state": "DETECTION_STATE_NONE"
+    },
+    "theme_details": {
+      "timing_count": 1,
+      "error_count": 1,
+      "retry_count": 2,
+      "event_count": 4,
+      "events": [
+        {
+          "name": "timing:start:theme-service:upload",
+          "occurred_at": "2025-12-31T23:59:58.750Z"
+        },
+        {
+          "name": "timing:end:theme-service:upload",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "name": "error:liquid",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "name": "retry:http-retry:attempt:2",
+          "occurred_at": "2026-01-01T00:00:01.000Z"
+        }
+      ],
+      "errors": [
+        {
+          "category": "CATEGORY_LIQUID",
+          "message": "Unknown tag \"render2\"",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "retries": [
+        {
+          "url": "https://example.myshopify.com/admin/api/graphql.json",
+          "operation": "http-retry-2:status:",
+          "attempts": 2,
+          "occurred_at": "2026-01-01T00:00:01.000Z"
+        },
+        {
+          "url": "https://example.myshopify.com/admin/api/graphql.json",
+          "operation": "network-retry",
+          "attempts": 1
+        }
+      ],
+      "timings": [
+        {
+          "step": "theme-service:upload",
+          "duration_ms": "1250"
+        }
+      ]
+    }
+  },
+  "theme dev with an error of each category": {
+    "@type": "type.googleapis.com/shopify.apps.cli.CliCommandEvent",
+    "command_family": "COMMAND_FAMILY_THEME",
+    "command": "theme dev",
+    "command_topic": "theme",
+    "succeeded": true,
+    "exit_mode": "EXIT_MODE_OK",
+    "started_at": "2026-01-01T00:00:00.000Z",
+    "duration_ms": "1200",
+    "network_duration_ms": "300",
+    "active_duration_ms": "900",
+    "is_employee": false,
+    "auth_method": "AUTH_METHOD_DEVICE_AUTH",
+    "graphql_request_ids": [
+      "request-1",
+      "request-2"
+    ],
+    "runtime": {
+      "cli_version": "3.80.0",
+      "node_version": "22.12.0",
+      "os_platform": "darwin",
+      "cpu_architecture": "arm64"
+    },
+    "environment": {
+      "shell": "zsh",
+      "shopify_plugins": [
+        "@shopify/app",
+        "@shopify/theme"
+      ]
+    },
+    "agent": {
+      "detection_state": "DETECTION_STATE_NONE"
+    },
+    "theme_details": {
+      "timing_count": 2,
+      "error_count": 10,
+      "retry_count": 2,
+      "event_count": 2,
+      "events": [
+        {
+          "name": "timing:start:step-0",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "name": "timing:start:step-1",
+          "occurred_at": "2026-01-01T00:00:00.001Z"
+        }
+      ],
+      "errors": [
+        {
+          "category": "CATEGORY_LIQUID",
+          "message": "LIQUID failed",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "category": "CATEGORY_THEME_CHECK",
+          "message": "THEME_CHECK failed",
+          "occurred_at": "2026-01-01T00:00:00.001Z"
+        },
+        {
+          "category": "CATEGORY_NETWORK",
+          "message": "NETWORK failed",
+          "occurred_at": "2026-01-01T00:00:00.002Z"
+        },
+        {
+          "category": "CATEGORY_FILE_SYSTEM",
+          "message": "FILE_SYSTEM failed",
+          "occurred_at": "2026-01-01T00:00:00.003Z"
+        },
+        {
+          "category": "CATEGORY_AUTHENTICATION",
+          "message": "AUTHENTICATION failed",
+          "occurred_at": "2026-01-01T00:00:00.004Z"
+        },
+        {
+          "category": "CATEGORY_VALIDATION",
+          "message": "VALIDATION failed",
+          "occurred_at": "2026-01-01T00:00:00.005Z"
+        },
+        {
+          "category": "CATEGORY_PERMISSION",
+          "message": "PERMISSION failed",
+          "occurred_at": "2026-01-01T00:00:00.006Z"
+        },
+        {
+          "category": "CATEGORY_RATE_LIMIT",
+          "message": "RATE_LIMIT failed",
+          "occurred_at": "2026-01-01T00:00:00.007Z"
+        },
+        {
+          "category": "CATEGORY_JSON",
+          "message": "JSON failed",
+          "occurred_at": "2026-01-01T00:00:00.008Z"
+        },
+        {
+          "category": "CATEGORY_UNKNOWN",
+          "message": "UNKNOWN failed",
+          "occurred_at": "2026-01-01T00:00:00.009Z"
+        }
+      ],
+      "retries": [
+        {
+          "url": "https://example.myshopify.com/admin/api/graphql.json",
+          "operation": "http-retry-0:xxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "attempts": 2,
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        },
+        {
+          "url": "https://example.myshopify.com/admin/api/graphql.json",
+          "operation": "http-retry-1:xxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "attempts": 2,
+          "occurred_at": "2026-01-01T00:00:00.001Z"
+        }
+      ],
+      "timings": [
+        {
+          "step": "theme-service:step-0",
+          "duration_ms": "100"
+        },
+        {
+          "step": "theme-service:step-1",
+          "duration_ms": "101"
+        }
+      ]
+    }
+  },
+  "theme dev with every record value at its limit": {
+    "@type": "type.googleapis.com/shopify.apps.cli.CliCommandEvent",
+    "command_family": "COMMAND_FAMILY_THEME",
+    "command": "theme dev",
+    "command_topic": "theme",
+    "succeeded": true,
+    "exit_mode": "EXIT_MODE_OK",
+    "started_at": "2026-01-01T00:00:00.000Z",
+    "duration_ms": "1200",
+    "network_duration_ms": "300",
+    "active_duration_ms": "900",
+    "is_employee": false,
+    "auth_method": "AUTH_METHOD_DEVICE_AUTH",
+    "graphql_request_ids": [
+      "request-1",
+      "request-2"
+    ],
+    "runtime": {
+      "cli_version": "3.80.0",
+      "node_version": "22.12.0",
+      "os_platform": "darwin",
+      "cpu_architecture": "arm64"
+    },
+    "environment": {
+      "shell": "zsh",
+      "shopify_plugins": [
+        "@shopify/app",
+        "@shopify/theme"
+      ]
+    },
+    "agent": {
+      "detection_state": "DETECTION_STATE_NONE"
+    },
+    "theme_details": {
+      "timing_count": 1,
+      "error_count": 1,
+      "retry_count": 1,
+      "event_count": 1,
+      "events": [
+        {
+          "name": "timing:start:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "errors": [
+        {
+          "category": "CATEGORY_LIQUID",
+          "message": "Liquid syntax error: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "retries": [
+        {
+          "url": "https://example.myshopify.com/admin/api/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "operation": "http-retry-1:status:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "attempts": 2,
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "timings": [
+        {
+          "step": "theme-service:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "duration_ms": "120"
+        }
+      ]
+    }
+  },
+  "theme dev with every record value over its limit": {
+    "@type": "type.googleapis.com/shopify.apps.cli.CliCommandEvent",
+    "command_family": "COMMAND_FAMILY_THEME",
+    "command": "theme dev",
+    "command_topic": "theme",
+    "succeeded": true,
+    "exit_mode": "EXIT_MODE_OK",
+    "started_at": "2026-01-01T00:00:00.000Z",
+    "duration_ms": "1200",
+    "network_duration_ms": "300",
+    "active_duration_ms": "900",
+    "is_employee": false,
+    "auth_method": "AUTH_METHOD_DEVICE_AUTH",
+    "graphql_request_ids": [
+      "request-1",
+      "request-2"
+    ],
+    "runtime": {
+      "cli_version": "3.80.0",
+      "node_version": "22.12.0",
+      "os_platform": "darwin",
+      "cpu_architecture": "arm64"
+    },
+    "environment": {
+      "shell": "zsh",
+      "shopify_plugins": [
+        "@shopify/app",
+        "@shopify/theme"
+      ]
+    },
+    "agent": {
+      "detection_state": "DETECTION_STATE_NONE"
+    },
+    "theme_details": {
+      "timing_count": 1,
+      "error_count": 1,
+      "retry_count": 1,
+      "event_count": 1,
+      "events": [
+        {
+          "name": "timing:start:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "errors": [
+        {
+          "category": "CATEGORY_LIQUID",
+          "message": "Liquid syntax error: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "retries": [
+        {
+          "url": "https://example.myshopify.com/admin/api/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "operation": "http-retry-1:status:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "attempts": 2,
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "timings": [
+        {
+          "step": "theme-service:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "duration_ms": "120"
+        }
+      ]
+    }
+  },
+  "theme dev with records that it cannot use": {
+    "@type": "type.googleapis.com/shopify.apps.cli.CliCommandEvent",
+    "command_family": "COMMAND_FAMILY_THEME",
+    "command": "theme dev",
+    "command_topic": "theme",
+    "succeeded": true,
+    "exit_mode": "EXIT_MODE_OK",
+    "started_at": "2026-01-01T00:00:00.000Z",
+    "duration_ms": "1200",
+    "network_duration_ms": "300",
+    "active_duration_ms": "900",
+    "is_employee": false,
+    "auth_method": "AUTH_METHOD_DEVICE_AUTH",
+    "graphql_request_ids": [
+      "request-1",
+      "request-2"
+    ],
+    "runtime": {
+      "cli_version": "3.80.0",
+      "node_version": "22.12.0",
+      "os_platform": "darwin",
+      "cpu_architecture": "arm64"
+    },
+    "environment": {
+      "shell": "zsh",
+      "shopify_plugins": [
+        "@shopify/app",
+        "@shopify/theme"
+      ]
+    },
+    "agent": {
+      "detection_state": "DETECTION_STATE_NONE"
+    },
+    "theme_details": {
+      "timing_count": 3,
+      "error_count": 3,
+      "retry_count": 2,
+      "event_count": 3,
+      "events": [
+        {
+          "name": "theme-command:start"
+        }
+      ],
+      "errors": [
+        {
+          "message": "No category"
+        }
+      ],
+      "retries": [
+        {
+          "url": "https://example.com/",
+          "attempts": 0
+        }
+      ],
+      "timings": [
+        {
+          "step": "theme-service:sync"
+        }
+      ]
+    }
+  }
+}

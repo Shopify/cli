@@ -78,7 +78,20 @@
     },
     "app_command": {
       "linked_config_used": true,
-      "linked_config_source": "cached"
+      "linked_config_source": "cached",
+      "available_config_count": 2,
+      "config_files": [
+        {
+          "file_name": "shopify.app.staging.toml",
+          "client_id": "test-staging-api-key",
+          "linked": false
+        },
+        {
+          "file_name": "shopify.app.toml",
+          "client_id": "test-api-key",
+          "linked": true
+        }
+      ]
     },
     "app_dev_details": {
       "tunnel_type": "cloudflare",
@@ -167,7 +180,20 @@
     },
     "app_command": {
       "linked_config_used": true,
-      "linked_config_source": "cached"
+      "linked_config_source": "cached",
+      "available_config_count": 2,
+      "config_files": [
+        {
+          "file_name": "shopify.app.staging.toml",
+          "client_id": "test-staging-api-key",
+          "linked": false
+        },
+        {
+          "file_name": "shopify.app.toml",
+          "client_id": "test-api-key",
+          "linked": true
+        }
+      ]
     },
     "app_dev_details": {
       "tunnel_type": "cloudflare",
@@ -820,6 +846,43 @@
     },
     "auto_upgrade": {
       "enabled": true
+    },
+    "theme_details": {
+      "timing_count": 1,
+      "error_count": 1,
+      "retry_count": 1,
+      "event_count": 2,
+      "events": [
+        {
+          "name": "timing:start:theme-service:upload",
+          "occurred_at": "2025-12-31T23:59:59.880Z"
+        },
+        {
+          "name": "timing:end:theme-service:upload",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "errors": [
+        {
+          "category": "CATEGORY_NETWORK",
+          "message": "Request failed with status 503",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "retries": [
+        {
+          "url": "https://example.myshopify.com/admin/api/unstable/graphql.json",
+          "operation": "http-retry-1:status:",
+          "attempts": 1,
+          "occurred_at": "2026-01-01T00:00:00.500Z"
+        }
+      ],
+      "timings": [
+        {
+          "step": "theme-service:upload",
+          "duration_ms": "120"
+        }
+      ]
     }
   },
   "theme dev fails with expected_error, AUTH_METHOD_PARTNERS_TOKEN": {
@@ -874,6 +937,43 @@
     },
     "auto_upgrade": {
       "enabled": true
+    },
+    "theme_details": {
+      "timing_count": 1,
+      "error_count": 1,
+      "retry_count": 1,
+      "event_count": 2,
+      "events": [
+        {
+          "name": "timing:start:theme-service:upload",
+          "occurred_at": "2025-12-31T23:59:59.880Z"
+        },
+        {
+          "name": "timing:end:theme-service:upload",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "errors": [
+        {
+          "category": "CATEGORY_NETWORK",
+          "message": "Request failed with status 503",
+          "occurred_at": "2026-01-01T00:00:00.000Z"
+        }
+      ],
+      "retries": [
+        {
+          "url": "https://example.myshopify.com/admin/api/unstable/graphql.json",
+          "operation": "http-retry-1:status:",
+          "attempts": 1,
+          "occurred_at": "2026-01-01T00:00:00.500Z"
+        }
+      ],
+      "timings": [
+        {
+          "step": "theme-service:upload",
+          "duration_ms": "120"
+        }
+      ]
     }
   },
   "store execute, AUTH_METHOD_NONE": {
@@ -927,6 +1027,12 @@
     },
     "auto_upgrade": {
       "enabled": true
+    },
+    "graphql_execute_details": {
+      "operation_type": "OPERATION_TYPE_QUERY",
+      "query_source": "QUERY_SOURCE_INLINE",
+      "allow_mutations_flag_used": false,
+      "variables_used": true
     }
   },
   "store execute fails with unexpected_error, AUTH_METHOD_SERVICE_ACCOUNT_TOKEN": {
@@ -982,6 +1088,12 @@
     },
     "auto_upgrade": {
       "enabled": true
+    },
+    "graphql_execute_details": {
+      "operation_type": "OPERATION_TYPE_QUERY",
+      "query_source": "QUERY_SOURCE_INLINE",
+      "allow_mutations_flag_used": false,
+      "variables_used": true
     }
   },
   "store bulk execute, AUTH_METHOD_DEVICE_AUTH": {
@@ -1035,6 +1147,12 @@
     },
     "auto_upgrade": {
       "enabled": true
+    },
+    "graphql_execute_details": {
+      "operation_type": "OPERATION_TYPE_MUTATION",
+      "query_source": "QUERY_SOURCE_FILE",
+      "allow_mutations_flag_used": true,
+      "variables_used": true
     }
   },
   "store bulk execute fails with expected_error, AUTH_METHOD_THEME_ACCESS_TOKEN": {
@@ -1090,6 +1208,12 @@
     },
     "auto_upgrade": {
       "enabled": true
+    },
+    "graphql_execute_details": {
+      "operation_type": "OPERATION_TYPE_MUTATION",
+      "query_source": "QUERY_SOURCE_FILE",
+      "allow_mutations_flag_used": true,
+      "variables_used": true
     }
   },
   "app execute, AUTH_METHOD_PARTNERS_TOKEN": {
@@ -1144,6 +1268,11 @@
     },
     "auto_upgrade": {
       "enabled": true
+    },
+    "graphql_execute_details": {
+      "operation_type": "OPERATION_TYPE_QUERY",
+      "query_source": "QUERY_SOURCE_FILE",
+      "variables_used": false
     }
   },
   "app execute fails with unexpected_error, AUTH_METHOD_CUSTOM_APP_TOKEN": {
@@ -1199,6 +1328,11 @@
     },
     "auto_upgrade": {
       "enabled": true
+    },
+    "graphql_execute_details": {
+      "operation_type": "OPERATION_TYPE_QUERY",
+      "query_source": "QUERY_SOURCE_FILE",
+      "variables_used": false
     }
   },
   "app bulk execute, AUTH_METHOD_SERVICE_ACCOUNT_TOKEN": {
@@ -1253,6 +1387,11 @@
     },
     "auto_upgrade": {
       "enabled": true
+    },
+    "graphql_execute_details": {
+      "operation_type": "OPERATION_TYPE_UNKNOWN",
+      "query_source": "QUERY_SOURCE_INLINE",
+      "variables_used": true
     }
   },
   "app bulk execute fails with expected_error, AUTH_METHOD_UNSPECIFIED": {
@@ -1307,6 +1446,11 @@
     },
     "auto_upgrade": {
       "enabled": true
+    },
+    "graphql_execute_details": {
+      "operation_type": "OPERATION_TYPE_UNKNOWN",
+      "query_source": "QUERY_SOURCE_INLINE",
+      "variables_used": true
     }
   },
   "hydrogen dev, AUTH_METHOD_THEME_ACCESS_TOKEN": {
@@ -3030,7 +3174,20 @@
     },
     "app_command": {
       "linked_config_used": true,
-      "linked_config_source": "cached"
+      "linked_config_source": "cached",
+      "available_config_count": 2,
+      "config_files": [
+        {
+          "file_name": "shopify.app.staging.toml",
+          "client_id": "test-staging-api-key",
+          "linked": false
+        },
+        {
+          "file_name": "shopify.app.toml",
+          "client_id": "test-api-key",
+          "linked": true
+        }
+      ]
     },
     "app_dev_details": {
       "tunnel_type": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",

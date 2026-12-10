@@ -1,5 +1,5 @@
 import Execute from './execute.js'
-import {prepareExecuteContext} from '../../utilities/execute-command-helpers.js'
+import {prepareExecuteContext, recordGraphqlExecuteFlags} from '../../utilities/execute-command-helpers.js'
 import {createAdminSessionAsApp, resolveApiVersion} from '../../services/graphql/common.js'
 import {
   testAppLinked,
@@ -67,6 +67,17 @@ async function runCommand(flags: string[]) {
 
 test('withholds its error messages, which can quote the operation or its variables, from command analytics', () => {
   expect(Execute.withholdsErrorMessageFromAnalytics).toBe(true)
+})
+
+test('records how the operation was run for command analytics', async () => {
+  vi.mocked(adminRequestDoc).mockResolvedValue({shop: {name: 'Test shop'}})
+
+  await withCapturedStandardStreams(() => runCommand(['--variables', '{"id":1}', '--json']))
+
+  expect(recordGraphqlExecuteFlags).toHaveBeenCalledOnce()
+  const flags = vi.mocked(recordGraphqlExecuteFlags).mock.calls[0]![0]
+  expect(flags).toMatchObject({query, variables: '{"id":1}'})
+  expect(flags).not.toHaveProperty('allow-mutations')
 })
 
 test('preserves native GraphQL aliases, order, and UTF-8 on stdout and in output files', async () => {

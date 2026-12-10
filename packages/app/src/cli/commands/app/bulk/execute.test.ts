@@ -1,7 +1,7 @@
 import BulkExecute from './execute.js'
 import {renderExecuteBulkOperationResult} from '../../../services/bulk-operations/execute-result.js'
 import {executeBulkOperation, prepareBulkOperation} from '../../../services/bulk-operations/execute-bulk-operation.js'
-import {prepareExecuteContext} from '../../../utilities/execute-command-helpers.js'
+import {prepareExecuteContext, recordGraphqlExecuteFlags} from '../../../utilities/execute-command-helpers.js'
 import {
   testAppLinked,
   testOrganization,
@@ -104,6 +104,27 @@ describe('app bulk execute command', () => {
 
   test('withholds its error messages, which can quote the operation or its variables, from command analytics', () => {
     expect(BulkExecute.withholdsErrorMessageFromAnalytics).toBe(true)
+  })
+
+  test('records how the operation was run for command analytics', async () => {
+    // When
+    await BulkExecute.run([
+      '--query-file',
+      'query.graphql',
+      '--store',
+      'shop.myshopify.com',
+      '--variable-file',
+      'variables.jsonl',
+    ])
+
+    // Then
+    expect(recordGraphqlExecuteFlags).toHaveBeenCalledOnce()
+    const flags = vi.mocked(recordGraphqlExecuteFlags).mock.calls[0]![0]
+    expect(flags).toMatchObject({
+      'query-file': expect.stringContaining('query.graphql'),
+      'variable-file': expect.stringContaining('variables.jsonl'),
+    })
+    expect(flags).not.toHaveProperty('allow-mutations')
   })
 
   test('calls executeBulkOperation with variable-file flag', async () => {

@@ -1,8 +1,10 @@
 import {buildEventEnvelope} from './envelope.js'
 import {byteLength} from './proto-json.js'
+import {trimmableThemeLists} from './theme.js'
 import {fetch, type RequestModeInput} from '../../../../public/node/http.js'
 import {outputDebug} from '../../../../public/node/output.js'
 import {isDevelopment} from '../../../../public/node/context/local.js'
+import {JsonMap} from '../../../common/json.js'
 import {Environment, serviceEnvironment} from '../../context/service.js'
 import type {CommandEventSource} from './command-event.js'
 
@@ -88,12 +90,48 @@ export async function publishEventCollectorEvent(source: CommandEventSource): Pr
 }
 
 /**
- * Builds the request body sent to the event collector.
+ * Builds the request body sent to the event collector. If the body exceeds the size limit, the function leaves out
+ * the oldest theme records, and then the app configuration files from the end of the name order, until the body fits.
+ * The function never leaves out the linked configuration file. The counts of records and files stay exact.
  *
  * @param source - The command analytics payload.
- * @returns The request body, or `undefined` if the body exceeds the event collector's size limit.
+ * @returns The request body, or `undefined` if the body exceeds the size limit even without the theme records and the
+ * app configuration files.
  */
 export function eventCollectorRequestBody(source: CommandEventSource): string | undefined {
-  const body = JSON.stringify({events: [buildEventEnvelope(source)]})
+  const event = buildEventEnvelope(source)
+  let body = JSON.stringify({events: [event]})
+  let excess = byteLength(body) - EVENT_COLLECTOR_MAX_REQUEST_BYTES
+  if (excess <= 0) return body
+
+  const payload = event.payload as JsonMap
+  const theme = payload.theme_details as JsonMap | undefined
+  for (const list of theme ? trimmableThemeLists : []) {
+    const entries = theme?.[list]
+    if (!theme || !Array.isArray(entries)) continue
+    let leftOut = 0
+    let saved = 0
+    while (leftOut < entries.length && saved < excess) {
+      saved += byteLength(JSON.stringify(entries[leftOut])) + 1
+      leftOut += 1
+    }
+    theme[list] = leftOut < entries.length ? (entries.slice(leftOut) as JsonMap[]) : undefined
+    body = JSON.stringify({events: [event]})
+    excess = byteLength(body) - EVENT_COLLECTOR_MAX_REQUEST_BYTES
+    if (excess <= 0) return body
+  }
+
+  const appCommand = payload.app_command as JsonMap | undefined
+  const configFiles = appCommand?.config_files
+  if (!appCommand || !Array.isArray(configFiles)) return undefined
+  const keptFiles = [...configFiles] as JsonMap[]
+  let saved = 0
+  for (let index = keptFiles.length - 1; index >= 0 && saved < excess; index--) {
+    if (keptFiles[index]?.linked === true) continue
+    saved += byteLength(JSON.stringify(keptFiles[index])) + 1
+    keptFiles.splice(index, 1)
+  }
+  appCommand.config_files = keptFiles.length > 0 ? keptFiles : undefined
+  body = JSON.stringify({events: [event]})
   return byteLength(body) <= EVENT_COLLECTOR_MAX_REQUEST_BYTES ? body : undefined
 }

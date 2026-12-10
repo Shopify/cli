@@ -1,3 +1,4 @@
+import {recordParsedGraphqlOperationType} from './analytics.js'
 import {AbortError, BugError} from '@shopify/cli-kit/node/error'
 import {fileExists, readFile} from '@shopify/cli-kit/node/fs'
 import {outputContent, outputToken} from '@shopify/cli-kit/node/output'
@@ -157,8 +158,16 @@ export async function prepareStoreExecuteRequest(input: {
   version?: string
   allowMutations?: boolean
 }): Promise<PreparedStoreExecuteRequest> {
-  const query = await readQuery({query: input.query, queryFile: input.queryFile})
-  const parsedOperation = parseGraphQLOperation(query)
+  let query: string
+  let parsedOperation: ParsedGraphQLOperation
+  try {
+    query = await readQuery({query: input.query, queryFile: input.queryFile})
+    parsedOperation = parseGraphQLOperation(query)
+  } catch (error) {
+    await recordParsedGraphqlOperationType(undefined)
+    throw error
+  }
+  await recordParsedGraphqlOperationType(parsedOperation.operationDefinition)
   validateMutationsAllowed(parsedOperation, input.allowMutations)
   const parsedVariables = await parseVariables(input.variables, input.variableFile)
 

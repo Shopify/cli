@@ -1,4 +1,4 @@
-import {buildCliCommandEvent, type CommandEventSource} from './command-event.js'
+import {buildCliCommandEvent, type CommandEventSource, type EventCollectorOnlyData} from './command-event.js'
 import {
   nonRandomUserId,
   accountUserId,
@@ -168,7 +168,275 @@ describe('buildCliCommandEvent', () => {
   })
 })
 
+describe('the configuration files of an app', () => {
+  test('lists each configuration file by name with its client ID, and marks the linked one', () => {
+    // Given
+    const source = commandEventSource({
+      cmd_app_all_configs_clients: JSON.stringify({
+        'shopify.app.toml': 'client-id-default',
+        'shopify.app.staging.toml': 'client-id-staging',
+        'shopify.app.production.toml': 'client-id-production',
+      }),
+      cmd_app_linked_config_name: 'shopify.app.staging.toml',
+    })
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(event.app_command).toEqual({
+      available_config_count: 3,
+      config_files: [
+        {file_name: 'shopify.app.production.toml', client_id: 'client-id-production', linked: false},
+        {file_name: 'shopify.app.staging.toml', client_id: 'client-id-staging', linked: true},
+        {file_name: 'shopify.app.toml', client_id: 'client-id-default', linked: false},
+      ],
+    })
+  })
+
+  test('marks no file as linked when the command used no linked configuration', () => {
+    // Given
+    const source = commandEventSource({
+      cmd_app_all_configs_clients: JSON.stringify({'shopify.app.toml': 'client-id-default'}),
+    })
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(event.app_command).toEqual({
+      available_config_count: 1,
+      config_files: [{file_name: 'shopify.app.toml', client_id: 'client-id-default', linked: false}],
+    })
+  })
+
+  test('counts no configuration files and lists none for an app without any', () => {
+    // Given
+    const source = commandEventSource({cmd_app_all_configs_clients: JSON.stringify({})})
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(event.app_command).toEqual({available_config_count: 0})
+  })
+
+  test.each([
+    ['is not JSON', '{not json'],
+    ['is a list', JSON.stringify(['shopify.app.toml'])],
+    ['is a string', JSON.stringify('shopify.app.toml')],
+    ['is null', 'null'],
+  ])('sends neither the count nor the files when the recorded list %s', (_, configs) => {
+    // Given
+    const source = commandEventSource({cmd_app_all_configs_clients: configs, cmd_app_linked_config_used: true})
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(event.app_command).toEqual({linked_config_used: true})
+  })
+
+  test('sends a file without a client ID when the recorded client ID is not text', () => {
+    // Given
+    const source = commandEventSource({
+      cmd_app_all_configs_clients: JSON.stringify({'shopify.app.toml': 42, 'shopify.app.dev.toml': ''}),
+      cmd_app_linked_config_name: 'shopify.app.toml',
+    })
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(JSON.parse(JSON.stringify(event.app_command))).toEqual({
+      available_config_count: 2,
+      config_files: [
+        {file_name: 'shopify.app.dev.toml', linked: false},
+        {file_name: 'shopify.app.toml', linked: true},
+      ],
+    })
+  })
+
+  test('keeps the first 1,000 files by name, and counts them all', () => {
+    // Given
+    const fileName = (index: number) => `shopify.app.${String(index).padStart(4, '0')}.toml`
+    const configs = Object.fromEntries(
+      Array.from({length: 1010}, (_, index) => [fileName(1009 - index), `client-id-${index}`]),
+    )
+    const source = commandEventSource({
+      cmd_app_all_configs_clients: JSON.stringify(configs),
+      cmd_app_linked_config_name: fileName(1005),
+    })
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    const appCommand = event.app_command as {
+      available_config_count: number
+      config_files: {file_name: string; linked: boolean}[]
+    }
+    expect(appCommand.available_config_count).toBe(1010)
+    expect(appCommand.config_files).toHaveLength(1000)
+    expect(appCommand.config_files[0]?.file_name).toBe(fileName(0))
+    expect(appCommand.config_files[999]?.file_name).toBe(fileName(999))
+    expect(appCommand.config_files.some((file) => file.linked)).toBe(false)
+  })
+
+  test('truncates file names and client IDs to the bounds of the schema, and still marks the linked file', () => {
+    // Given
+    const longName = `shopify.app.${'\u00e9'.repeat(200)}.toml`
+    const source = commandEventSource({
+      cmd_app_all_configs_clients: JSON.stringify({[longName]: '\u00e9'.repeat(100)}),
+      cmd_app_linked_config_name: longName,
+    })
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    const [file] = (event.app_command as {config_files: {file_name: string; client_id: string; linked: boolean}[]})
+      .config_files
+    expect([...file!.file_name]).toHaveLength(128)
+    expect([...file!.client_id]).toHaveLength(64)
+    expect(file!.linked).toBe(true)
+  })
+})
+
 describe('the GraphQL operation of a command', () => {
+  function executeSource(
+    graphqlExecute: unknown,
+    publicData: Partial<CommandEventSource['public']> = {command: 'store execute', cmd_all_topic: 'store'},
+  ): CommandEventSource {
+    return {
+      ...commandEventSource({cmd_dev_tunnel_type: undefined, ...publicData}),
+      eventCollector: {graphql_execute: graphqlExecute as EventCollectorOnlyData['graphql_execute']},
+    }
+  }
+
+  test.each([
+    {
+      recorded: {
+        operation_type: 'query',
+        query_source: 'inline',
+        allow_mutations_flag_used: false,
+        variables_used: false,
+      },
+      sent: {
+        operation_type: 'OPERATION_TYPE_QUERY',
+        query_source: 'QUERY_SOURCE_INLINE',
+        allow_mutations_flag_used: false,
+        variables_used: false,
+      },
+    },
+    {
+      recorded: {
+        operation_type: 'mutation',
+        query_source: 'file',
+        allow_mutations_flag_used: true,
+        variables_used: true,
+      },
+      sent: {
+        operation_type: 'OPERATION_TYPE_MUTATION',
+        query_source: 'QUERY_SOURCE_FILE',
+        allow_mutations_flag_used: true,
+        variables_used: true,
+      },
+    },
+    {
+      recorded: {operation_type: 'unknown', query_source: 'inline'},
+      sent: {operation_type: 'OPERATION_TYPE_UNKNOWN', query_source: 'QUERY_SOURCE_INLINE'},
+    },
+  ])('sends $sent.operation_type from $sent.query_source', ({recorded, sent}) => {
+    // When
+    const event = buildCliCommandEvent(executeSource(recorded))
+
+    // Then
+    expect(JSON.parse(JSON.stringify(event.graphql_execute_details))).toEqual(sent)
+  })
+
+  test('leaves the mutations flag unset for a command that does not have it', () => {
+    // When
+    const event = buildCliCommandEvent(
+      executeSource(
+        {operation_type: 'query', query_source: 'file', variables_used: true},
+        {command: 'app bulk execute', cmd_all_topic: 'app bulk'},
+      ),
+    )
+
+    // Then
+    expect(event.command_family).toBe('COMMAND_FAMILY_APP')
+    expect(JSON.parse(JSON.stringify(event.graphql_execute_details))).toEqual({
+      operation_type: 'OPERATION_TYPE_QUERY',
+      query_source: 'QUERY_SOURCE_FILE',
+      variables_used: true,
+    })
+  })
+
+  test('is sent on an app execute command that also carries data of other app details', () => {
+    // Given
+    const source = executeSource(
+      {operation_type: 'query', query_source: 'inline', variables_used: false},
+      {
+        command: 'app execute',
+        cmd_all_topic: 'app',
+        cmd_dev_tunnel_type: 'cloudflare',
+        cmd_deploy_flag_message_used: true,
+      },
+    )
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(JSON.parse(JSON.stringify(event.graphql_execute_details))).toEqual({
+      operation_type: 'OPERATION_TYPE_QUERY',
+      query_source: 'QUERY_SOURCE_INLINE',
+      variables_used: false,
+    })
+    expect(event.app_dev_details).toBeUndefined()
+    expect(event.app_deploy_details).toBeUndefined()
+  })
+
+  test.each([
+    {name: 'theme', publicData: {command: 'theme dev', cmd_all_topic: 'theme'}},
+    {name: 'hydrogen', publicData: {command: 'hydrogen dev', cmd_all_topic: 'hydrogen'}},
+    {name: 'other', publicData: {command: 'version', cmd_all_topic: undefined}},
+  ])('is not sent on a $name command, whose family the schema does not allow it on', ({publicData}) => {
+    // When
+    const event = buildCliCommandEvent(executeSource({operation_type: 'query', query_source: 'inline'}, publicData))
+
+    // Then
+    expect(event.graphql_execute_details).toBeUndefined()
+  })
+
+  test('leaves out values it does not know, as a process of another version could record them', () => {
+    // When
+    const event = buildCliCommandEvent(
+      executeSource({
+        operation_type: 'subscription',
+        query_source: 'standard-input',
+        allow_mutations_flag_used: 'true',
+        variables_used: true,
+      }),
+    )
+
+    // Then
+    expect(event.graphql_execute_details).toEqual({variables_used: true})
+  })
+
+  test.each([
+    {name: 'nothing was recorded', recorded: undefined},
+    {name: 'the record is not an object', recorded: 'query'},
+    {name: 'no recorded value is usable', recorded: {operation_type: 'constructor', query_source: 'toString'}},
+  ])('is not sent when $name', ({recorded}) => {
+    // When
+    const event = buildCliCommandEvent(executeSource(recorded))
+
+    // Then
+    expect(event.graphql_execute_details).toBeUndefined()
+  })
+
   const variablesErrorMessage =
     'Invalid JSON in --variables flag: Unexpected token \'e\', "email=sample-user@example.com" is not valid JSON'
   const variablesValue = '{"email": "sample-user@example.com"}'
@@ -186,7 +454,10 @@ describe('the GraphQL operation of a command', () => {
         },
         {error_message: variablesErrorMessage},
       ),
-      eventCollector: {withholds_error_message: true},
+      eventCollector: {
+        graphql_execute: {operation_type: 'query', query_source: 'inline', variables_used: true},
+        withholds_error_message: true,
+      },
     }
 
     // When
@@ -220,7 +491,10 @@ describe('the GraphQL operation of a command', () => {
         },
         {error_message: errorMessage},
       ),
-      eventCollector: {withholds_error_message: true},
+      eventCollector: {
+        graphql_execute: {operation_type: 'query', query_source: 'inline'},
+        withholds_error_message: true,
+      },
     }
 
     // When
@@ -260,6 +534,7 @@ describe('the GraphQL operation of a command', () => {
 
     // Then
     expect(payload.error_message).toBe('')
+    expect(payload.graphql_execute_details).toBeUndefined()
     expect(JSON.stringify(payload)).not.toContain('sample-user@example.com')
   })
 
