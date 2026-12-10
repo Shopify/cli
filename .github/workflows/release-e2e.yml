@@ -409,11 +409,14 @@ jobs:
       # The local project needs no account. It checks the harness and the CLI's basics, such as
       # starting a pseudo-terminal, on each system. It runs whole, once per system, so the remote
       # shards stay even. One retry for both, so a passing retry shows as flaky in the report
-      # instead of failing the release.
+      # instead of failing the release. Its report and results go to folders of their own: the
+      # remote run below replaces playwright-report/ and test-results/.
       - name: Run local E2E tests
         if: matrix.shard == '1/2'
         working-directory: packages/e2e
-        run: pnpm exec playwright test --project local --retries 1
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report-local
+        run: pnpm exec playwright test --project local --retries 1 --output test-results-local
 
       - name: Get this workflow's login script
         if: ${{ !cancelled() }}
@@ -480,7 +483,9 @@ jobs:
           # Playwright traces contain request headers and must not expose E2E_LOADTEST_HEADER.
           path: |
             packages/e2e/playwright-report/
+            packages/e2e/playwright-report-local/
             !packages/e2e/playwright-report/**/*.zip
+            !packages/e2e/playwright-report-local/**/*.zip
           retention-days: 14
 
       - name: Upload test results
@@ -490,7 +495,9 @@ jobs:
           name: release-e2e-results-leg-${{ matrix.leg }}
           path: |
             packages/e2e/test-results/
+            packages/e2e/test-results-local/
             !packages/e2e/test-results/**/trace.zip
+            !packages/e2e/test-results-local/**/trace.zip
           retention-days: 14
 
       - name: Clean up this job's E2E apps
