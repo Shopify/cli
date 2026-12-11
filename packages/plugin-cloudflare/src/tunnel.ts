@@ -147,6 +147,9 @@ class TunnelClientInstance implements TunnelClient {
 
         outputDebug(`Cloudflare tunnel crashed: ${error.message}, restarting...`)
 
+        // This attempt is over: its timeout must not abort the retry's tunnel or overwrite its status.
+        resolved = true
+
         // wait 1 second before restarting the tunnel, to avoid rate limiting
         if (!isUnitTest()) await sleep(1)
         this.tunnel(retries + 1)
