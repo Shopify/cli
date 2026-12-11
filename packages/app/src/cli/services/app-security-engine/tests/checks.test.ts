@@ -185,7 +185,7 @@ describe('agent checks', () => {
     expect(metafield.prompt).toContain("Writing to the `$app` namespace isn't safe by itself.")
 
     const authorization = checks.get('MISSING_AUTHORIZATION_CHECK')!
-    expect(authorization.version).toBe(3)
+    expect(authorization.version).toBe(4)
     expect(authorization.prompt).toContain('not a finding by itself')
     expect(authorization.prompt).toContain('sessionToken.sub')
     expect(authorization.prompt).toContain('belongs to another user of the app')

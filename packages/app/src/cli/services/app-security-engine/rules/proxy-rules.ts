@@ -1,3 +1,4 @@
+import type {RunnerResult} from '../scanners/types.js'
 import type {Issue} from '../types.js'
 import type {SourceFile} from './types.js'
 
@@ -7,6 +8,101 @@ const LIQUID_RESPONSE_TYPE = /\b(?:application\/liquid|text\/liquid|application\
 const REQUEST_SOURCE =
   /(?:req|request)\.(?:query|params|body)|(?:searchParams|formData)\.get\s*\(|await\s+(?:req|request)\.(?:text|json|formData)\s*\(/
 const IDENTIFIER = '[A-Za-z_$][\\w$]*'
+
+const APP_PROXY_AUTHENTICATION = /\bauthenticate\s*\.\s*public\s*\.\s*appProxy\s*\(/
+const ADMIN_AUTHENTICATION = /\bauthenticate\s*\.\s*admin\s*\(/
+const HMAC_COMPUTATION = /\bcreateHmac\s*\(/
+/** Reading or removing the `signature` query parameter, which a hand-written app proxy verification does. */
+const PROXY_SIGNATURE_PARAMETER =
+  /\.\s*(?:get|delete)\s*\(\s*["']signature["']\s*\)|\bquery\s*\??\.\s*signature\b|\bquery\s*\[\s*["']signature["']\s*\]|\{\s*signature(?:\s*[,:=][^;{}]*)?\s*\}\s*=(?![=>])/
+
+const UNRESOLVED_NO_APP_PROXY_HANDLER_REASON =
+  'MISSING_AUTHORIZATION_CHECK needs agent review: no loader, action or Express route verifies an app proxy request in its own module with authenticate.public.appProxy or an HMAC of the signature parameter.'
+const UNRESOLVED_NO_APP_PROXY_FINDING_REASON =
+  'MISSING_AUTHORIZATION_CHECK needs agent review: no app proxy route sends a listed store settings mutation in its own module, and the deterministic part checks nothing else.'
+const UNRESOLVED_WITHOUT_APP_PROXY_REASON =
+  'MISSING_AUTHORIZATION_CHECK needs agent review: its deterministic part reads only app proxy routes, and the app has no app proxy.'
+
+/**
+ * The Admin API mutations that change the store for every buyer or for the merchant, which the app proxy part of
+ * MISSING_AUTHORIZATION_CHECK reports. `metafieldsSet` counts only when its owner is the shop or the app installation.
+ * checks/MISSING_AUTHORIZATION_CHECK.md lists the same mutations.
+ */
+export const STORE_SETTINGS_MUTATIONS = [
+  'metafieldsSet',
+  'scriptTagCreate',
+  'scriptTagUpdate',
+  'themeFilesUpsert',
+  'themeFilesCopy',
+  'themeFilesDelete',
+  'themePublish',
+  'shopPolicyUpdate',
+  'urlRedirectCreate',
+  'urlRedirectUpdate',
+  'menuUpdate',
+  'checkoutBrandingUpsert',
+]
+const STORE_WIDE_MUTATION = new RegExp(`\\b(${STORE_SETTINGS_MUTATIONS.join('|')})\\s*\\(`, 'g')
+const GRAPHQL_MUTATION_KEYWORD = /\bmutation\b/
+const GRAPHQL_REQUEST_CALL = /\.\s*(?:graphql|request|query)\s*\(/g
+const STORE_METAFIELD_OWNER =
+  /\bshop\s*\??\.\s*id\b|\bshop\s*\{\s*id\b|\bcurrentAppInstallation\b|gid:\/\/shopify\/(?:Shop|AppInstallation)\//
+/** An `ownerId` property, with its value after a colon or as a shorthand property. */
+const METAFIELD_OWNER_PROPERTY = /\bownerId\b(?:\s*:\s*|(?=\s*[,}]))/g
+/** An owner value that names another value: an identifier, or a call of one, awaited or not. */
+const OWNER_ALIAS = new RegExp(`^(?:await\\s+)?(${IDENTIFIER})\\s*(?:\\([^()]*\\))?$`)
+const VALUE_DECLARATION = new RegExp(`\\b(?:const|let|var)\\s+(${IDENTIFIER})\\s*(?::[^=\\n]*)?=(?![=>])\\s*`, 'g')
+/**
+ * The start of a statement at the top of a module. Formatted code starts each one at the beginning of a line:
+ * declarations, imports, exports and `app.`/`router.` calls (of which `get`, `post`, `put`, `patch`, `delete` and
+ * `all` register Express route handlers, and the rest are statement boundaries).
+ */
+const MODULE_STATEMENT = new RegExp(
+  [
+    '^(?:',
+    `(?:app|router)\\s*\\.\\s*(?:(?<route>get|post|put|patch|delete|all)|${IDENTIFIER})\\s*\\(`,
+    `|(?<exported>export\\s+(?:default\\s+)?)?(?:(?:async\\s+)?function\\b\\s*\\*?\\s*|class\\s+|(?:const|let|var)\\s+)(?<name>${IDENTIFIER})?`,
+    '|(?:import|export)\\b',
+    ')',
+  ].join(''),
+  'gm',
+)
+
+/** A statement that declares an object literal, up to its opening brace. */
+const OBJECT_LITERAL_DECLARATION = new RegExp(
+  `^(?:export\\s+)?(?:const|let|var)\\s+${IDENTIFIER}\\s*(?::[^=\\n]*)?=\\s*\\{`,
+)
+
+type AppProxyHandlerKind = 'loader' | 'action' | 'route'
+
+interface ModuleStatement {
+  start: number
+  /** Where the next statement starts, or the end of the module. */
+  end: number
+  /** The name that the statement declares. A route registration declares none. */
+  name?: string
+  /** An exported React Router `loader` or `action`, or an Express route registration. */
+  handler?: AppProxyHandlerKind
+}
+
+interface StoreWideWrite {
+  index: number
+  mutation: string
+  statement: ModuleStatement
+}
+
+interface LiteralRange {
+  start: number
+  end: number
+  hasMutationKeyword: boolean
+}
+
+interface GraphqlRequestCall {
+  argsStart: number
+  argsEnd: number
+  argsText: string
+  executableArgsText: string
+}
 
 type ActiveResponseType = 'html' | 'liquid'
 
@@ -55,6 +151,353 @@ export function scanAppProxyLiquidInjection(files: SourceFile[]): Issue[] {
     })
   }
   return issues
+}
+
+/** Result for MISSING_AUTHORIZATION_CHECK when the app has no app proxy, leaving the check unresolved for the agent. */
+export function unresolvedWithoutAppProxy(): RunnerResult {
+  return {
+    issues: [],
+    unresolvedReason: UNRESOLVED_WITHOUT_APP_PROXY_REASON,
+    unresolvedReasonCode: 'agent_investigation_required',
+  }
+}
+
+/**
+ * Find app proxy handlers that send an Admin API mutation that changes the whole store. A handler is an exported
+ * React Router `loader` or `action`, or an Express route registration. It's an app proxy handler when it calls
+ * `authenticate.public.appProxy` or computes an HMAC over the `signature` query parameter. The handler reaches the
+ * statements of its own module that it names, directly or through each other: other modules need agent review.
+ */
+export function scanAppProxyStoreSettingsWrites(files: SourceFile[]): RunnerResult {
+  const issues = new Map<string, Issue>()
+  let recognizedAppProxyHandler = false
+  for (const file of files) {
+    if (!file.content || !JAVASCRIPT_EXTENSIONS.has(file.ext)) continue
+    const source = maskComments(file.content)
+    const statements = moduleStatements(source)
+    const literals = stringLiteralRanges(source)
+    for (const handler of statements) {
+      if (!handler.handler) continue
+      const reached = reachedStatements(handler, statements, source)
+      const reachedSource = reached.map((statement) => statementSource(source, statement)).join('\n')
+      if (!verifiesAppProxyRequest(reachedSource)) continue
+      recognizedAppProxyHandler = true
+      for (const write of storeWideWrites(source, handler, reached, reachedSource, literals)) {
+        const line = source.slice(0, write.index).split('\n').length
+        const key = `${file.path}:${line}:${write.mutation}`
+        if (!issues.has(key)) issues.set(key, appProxyStoreSettingsWriteIssue(file.path, line, write, handler.handler))
+      }
+    }
+  }
+  const found = [...issues.values()]
+  if (found.length > 0) return {issues: found}
+  return {
+    issues: [],
+    unresolvedReason: recognizedAppProxyHandler
+      ? UNRESOLVED_NO_APP_PROXY_FINDING_REASON
+      : UNRESOLVED_NO_APP_PROXY_HANDLER_REASON,
+    unresolvedReasonCode: 'agent_investigation_required',
+  }
+}
+
+function moduleStatements(source: string): ModuleStatement[] {
+  const starts = [...source.matchAll(MODULE_STATEMENT)]
+  return starts.map((start, position) => {
+    const {route, exported, name} = start.groups ?? {}
+    let handler: AppProxyHandlerKind | undefined
+    if (route) handler = 'route'
+    else if (exported && (name === 'loader' || name === 'action')) handler = name
+    return {
+      start: start.index,
+      end: starts[position + 1]?.index ?? source.length,
+      name: route ? undefined : name,
+      handler,
+    }
+  })
+}
+
+/**
+ * The handler and the parts of its module's named statements that it uses, directly or through each other. Of a
+ * statement that declares an object literal, such as `const documents = {read: '…', write: '…'}`, code that reads only
+ * members, such as `documents.read`, uses only those members' values.
+ */
+function reachedStatements(handler: ModuleStatement, statements: ModuleStatement[], source: string): ModuleStatement[] {
+  const helpers = statements.flatMap((statement) =>
+    statement.name !== undefined && !statement.handler ? [{statement, name: statement.name}] : [],
+  )
+  const reached = [handler]
+  for (const part of reached) {
+    const code = maskLiteralTextPreservingTemplateExpressions(statementSource(source, part))
+    for (const helper of helpers) {
+      if (!containsStandaloneIdentifier(code, helper.name)) continue
+      for (const used of usedParts(source, helper.statement, helper.name, code)) {
+        if (!reached.some((other) => other.start <= used.start && used.end <= other.end)) reached.push(used)
+      }
+    }
+  }
+  return reached
+}
+
+/** The parts of a helper statement that `code` uses: the members that it reads of an object literal, else all of it. */
+function usedParts(source: string, helper: ModuleStatement, name: string, code: string): ModuleStatement[] {
+  const memberAccess = new RegExp(`(?<![\\w$.])${escapeRegExp(name)}\\s*\\??\\.\\s*(${IDENTIFIER})`, 'g')
+  const members = new Set([...code.matchAll(memberAccess)].map((access) => access[1]!))
+  const otherUses = code.replace(memberAccess, (access) => ' '.repeat(access.length))
+  if (members.size === 0 || containsStandaloneIdentifier(otherUses, name)) return [helper]
+  const parts = [...members].flatMap((member) => objectMemberPart(source, helper, member) ?? [])
+  return parts.length === members.size ? parts : [helper]
+}
+
+/** The value of `member` in a helper statement that declares an object literal, or undefined when it has none. */
+function objectMemberPart(source: string, helper: ModuleStatement, member: string): ModuleStatement | undefined {
+  const declaration = OBJECT_LITERAL_DECLARATION.exec(statementSource(source, helper))
+  if (!declaration) return undefined
+  const key = new RegExp(`\\s*(?:(${IDENTIFIER})|"(${IDENTIFIER})"|'(${IDENTIFIER})')\\s*:\\s*`, 'y')
+  let depth = 0
+  let keyStart = helper.start + declaration[0].length
+  for (let index = keyStart; index < helper.end; index++) {
+    if (index === keyStart) {
+      key.lastIndex = index
+      const match = key.exec(source)
+      if (match && (match[1] ?? match[2] ?? match[3]) === member) {
+        const start = index + match[0].length
+        return {start, end: start + propertyValue(source, start, {endsAtLineBreak: false}).length}
+      }
+    }
+    const skipped = skipLexicalToken(source, index)
+    if (skipped !== undefined) {
+      index = skipped - 1
+      continue
+    }
+    const character = source[index]!
+    if (character === '(' || character === '[' || character === '{') depth++
+    else if (character === ')' || character === ']' || character === '}') {
+      if (depth === 0) return undefined
+      depth--
+    } else if (character === ',' && depth === 0) keyStart = index + 1
+  }
+  return undefined
+}
+
+function statementSource(source: string, statement: ModuleStatement): string {
+  return source.slice(statement.start, statement.end)
+}
+
+function verifiesAppProxyRequest(source: string): boolean {
+  if (APP_PROXY_AUTHENTICATION.test(source)) return true
+  return !ADMIN_AUTHENTICATION.test(source) && HMAC_COMPUTATION.test(source) && PROXY_SIGNATURE_PARAMETER.test(source)
+}
+
+function stringLiteralRanges(source: string): LiteralRange[] {
+  const ranges: LiteralRange[] = []
+  for (let index = 0; index < source.length; index++) {
+    const end = skipLexicalToken(source, index)
+    if (end === undefined) continue
+    const character = source[index]
+    if (character === '"' || character === "'" || character === '`') {
+      ranges.push({
+        start: index,
+        end,
+        hasMutationKeyword: GRAPHQL_MUTATION_KEYWORD.test(source.slice(index, end)),
+      })
+    }
+    index = end - 1
+  }
+  return ranges
+}
+
+function literalAt(ranges: LiteralRange[], index: number): LiteralRange | undefined {
+  let low = 0
+  let high = ranges.length - 1
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2)
+    const range = ranges[middle]!
+    if (index < range.start) high = middle - 1
+    else if (index >= range.end) low = middle + 1
+    else return range
+  }
+  return undefined
+}
+
+function storeWideWrites(
+  source: string,
+  handler: ModuleStatement,
+  reached: ModuleStatement[],
+  reachedSource: string,
+  literals: LiteralRange[],
+): StoreWideWrite[] {
+  const writes: StoreWideWrite[] = []
+  for (const statement of reached) {
+    for (const match of statementSource(source, statement).matchAll(STORE_WIDE_MUTATION)) {
+      const index = statement.start + match.index
+      const literal = literalAt(literals, index)
+      if (literal && !literal.hasMutationKeyword) continue
+      writes.push({index, mutation: match[1]!, statement})
+    }
+  }
+  if (!writes.some((write) => write.mutation === 'metafieldsSet')) return writes
+  const bindings = metafieldOwnerBindings(reachedSource, reached, source)
+  const requestCalls = graphqlRequestCalls(source, reached)
+  return writes.filter(
+    (write) =>
+      write.mutation !== 'metafieldsSet' ||
+      metafieldWriteScopes(write, handler, requestCalls, reachedSource).some((scope) =>
+        scopeHasStoreMetafieldOwner(scope, bindings),
+      ),
+  )
+}
+
+function graphqlRequestCalls(source: string, reached: ModuleStatement[]): GraphqlRequestCall[] {
+  const calls = new Map<number, GraphqlRequestCall>()
+  for (const statement of reached) {
+    const executable = maskLiteralTextPreservingTemplateExpressions(statementSource(source, statement))
+    for (const match of executable.matchAll(GRAPHQL_REQUEST_CALL)) {
+      const openParen = statement.start + match.index + match[0].lastIndexOf('(')
+      const argsStart = openParen + 1
+      if (calls.has(argsStart)) continue
+      const call = callArguments(source, argsStart)
+      if (!call) continue
+      const argsEnd = call.end - 1
+      const argsText = source.slice(argsStart, argsEnd)
+      calls.set(argsStart, {
+        argsStart,
+        argsEnd,
+        argsText,
+        executableArgsText: maskLiteralTextPreservingTemplateExpressions(argsText),
+      })
+    }
+  }
+  return [...calls.values()]
+}
+
+function metafieldWriteScopes(
+  write: StoreWideWrite,
+  handler: ModuleStatement,
+  requestCalls: GraphqlRequestCall[],
+  reachedSource: string,
+): string[] {
+  let innermost: GraphqlRequestCall | undefined
+  for (const call of requestCalls) {
+    if (call.argsStart <= write.index && write.index < call.argsEnd) {
+      if (!innermost || call.argsEnd - call.argsStart < innermost.argsEnd - innermost.argsStart) innermost = call
+    }
+  }
+  if (innermost) return [innermost.argsText]
+  if (write.statement !== handler && write.statement.name !== undefined) {
+    const name = write.statement.name
+    const callers = requestCalls
+      .filter((call) => containsStandaloneIdentifier(call.executableArgsText, name))
+      .map((call) => call.argsText)
+    if (callers.length > 0) return callers
+  }
+  return [reachedSource]
+}
+
+/** Value bindings and reached helper statements that an `ownerId` or a request scope can reference. */
+function metafieldOwnerBindings(
+  reachedSource: string,
+  reached: ModuleStatement[],
+  source: string,
+): Map<string, string[]> {
+  const bindings = valueBindings(reachedSource)
+  for (const statement of reached) {
+    if (statement.name && !statement.handler)
+      bindings.set(statement.name, [...(bindings.get(statement.name) ?? []), statementSource(source, statement)])
+  }
+  return bindings
+}
+
+/** Whether `scope` or a definition it reaches through `bindings` sets a metafield on the shop or app installation. */
+function scopeHasStoreMetafieldOwner(scope: string, bindings: Map<string, string[]>): boolean {
+  if (hasDirectStoreMetafieldOwner(scope, bindings)) return true
+  const visited = new Set<string>()
+  let frontier = [scope]
+  for (let step = 0; step < 5 && frontier.length > 0; step++) {
+    const next: string[] = []
+    for (const text of frontier) {
+      const code = maskLiteralTextPreservingTemplateExpressions(text)
+      for (const [name, definitions] of bindings) {
+        if (visited.has(name) || !containsStandaloneIdentifier(code, name)) continue
+        visited.add(name)
+        for (const definition of definitions) {
+          if (hasDirectStoreMetafieldOwner(definition, bindings)) return true
+          next.push(definition)
+        }
+      }
+    }
+    frontier = next
+  }
+  return false
+}
+
+function hasDirectStoreMetafieldOwner(text: string, bindings: Map<string, string[]>): boolean {
+  return [...text.matchAll(METAFIELD_OWNER_PROPERTY)].some((owner) => {
+    const value = owner[0].includes(':') ? propertyValue(text, owner.index + owner[0].length) : 'ownerId'
+    return isStoreMetafieldOwner(value, bindings, 0)
+  })
+}
+
+function isStoreMetafieldOwner(value: string, bindings: Map<string, string[]>, depth: number): boolean {
+  if (STORE_METAFIELD_OWNER.test(value)) return true
+  const alias = OWNER_ALIAS.exec(value.trim())?.[1]
+  if (!alias || depth >= 5) return false
+  return (bindings.get(alias) ?? []).some((definition) => isStoreMetafieldOwner(definition, bindings, depth + 1))
+}
+
+/** Each `const`, `let` or `var` name with the expressions assigned to it where it's declared. */
+function valueBindings(source: string): Map<string, string[]> {
+  const bindings = new Map<string, string[]>()
+  for (const declaration of source.matchAll(VALUE_DECLARATION)) {
+    const name = declaration[1]!
+    const expression = statementExpression(source, declaration.index + declaration[0].length)
+    if (expression) bindings.set(name, [...(bindings.get(name) ?? []), expression.text])
+  }
+  return bindings
+}
+
+/** An object property's value: up to the next `,` or closing bracket at its own level, or line break when `endsAtLineBreak` is true (the default). */
+function propertyValue(source: string, start: number, {endsAtLineBreak} = {endsAtLineBreak: true}): string {
+  const stack: string[] = []
+  for (let index = start; index < source.length; index++) {
+    const skipped = skipLexicalToken(source, index)
+    if (skipped !== undefined) {
+      index = skipped - 1
+      continue
+    }
+    const character = source[index]!
+    if (character === '(' || character === '[' || character === '{') stack.push(character)
+    else if (character === ')' || character === ']' || character === '}') {
+      if (stack.length === 0) return source.slice(start, index)
+      stack.pop()
+    } else if (stack.length === 0 && (character === ',' || (endsAtLineBreak && character === '\n')))
+      return source.slice(start, index)
+  }
+  return source.slice(start)
+}
+
+function appProxyStoreSettingsWriteIssue(
+  file: string,
+  line: number,
+  write: StoreWideWrite,
+  kind: AppProxyHandlerKind,
+): Issue {
+  const mutation =
+    write.mutation === 'metafieldsSet' ? 'metafieldsSet on the shop or the app installation' : write.mutation
+  return {
+    id: 'MISSING_AUTHORIZATION_CHECK',
+    severity: 'high',
+    points: -15,
+    title: 'App proxy route changes store settings',
+    message: `This app proxy ${kind} sends ${mutation}, which changes the store. Shopify signs every app proxy request, but any visitor to the online store can send one.`,
+    location: {file, line},
+    fix: {
+      automated: false,
+      description:
+        'Change store settings only in admin routes that authenticate.admin(request) protects. In app proxy routes, write only data of the customer that the signed logged_in_customer_id names.',
+      guide:
+        'https://shopify.dev/docs/apps/build/security/app-server/authenticate-every-request#reject-what-doesnt-verify',
+    },
+  }
 }
 
 function collectRequestBindings(source: string): Set<string> {

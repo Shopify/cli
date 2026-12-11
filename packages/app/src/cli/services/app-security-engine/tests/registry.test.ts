@@ -18,6 +18,7 @@ const PREFER_AGENT_CHECK_IDS = [
   'EOL_API_VERSION',
   'EXPIRING_OFFLINE_TOKEN',
   'INSECURE_WEBHOOK_URL',
+  'MISSING_AUTHORIZATION_CHECK',
   'MISSING_COMPLIANCE_WEBHOOKS',
   'REQUEST_CONTROLLED_ADMIN_CONTEXT',
   'STATIC_FRAME_ANCESTORS',
@@ -97,7 +98,7 @@ describe('check versions', () => {
 })
 
 describe('check precedence', () => {
-  test('sets the expected precedence on the 15 shared checks and defaults every other check to union', () => {
+  test('sets the expected precedence on the 16 shared checks and defaults every other check to union', () => {
     const checks = loadChecks()
     const precedenceById = new Map<string, CheckPrecedence>()
     for (const check of checks.values()) precedenceById.set(check.id, check.precedence)
@@ -106,7 +107,7 @@ describe('check precedence', () => {
       ...PREFER_AGENT_CHECK_IDS.map((id): [string, CheckPrecedence] => [id, 'prefer-agent']),
       ...EXPLICIT_UNION_CHECK_IDS.map((id): [string, CheckPrecedence] => [id, 'union']),
     ])
-    expect(expected.size).toBe(15)
+    expect(expected.size).toBe(16)
     for (const [id, precedence] of expected) expect(precedenceById.get(id), id).toBe(precedence)
 
     const others = [...checks.values()].filter((check) => !expected.has(check.id))

@@ -31,6 +31,7 @@ const ACTIVE_IDS = [
   'LIQUID_UNSAFE_RENDER',
   'UNSAFE_INNERHTML',
   'APP_PROXY_LIQUID_INJECTION',
+  'MISSING_AUTHORIZATION_CHECK',
   'STATIC_FRAME_ANCESTORS',
   'WEAK_SHOP_VALIDATION',
 ].sort()
@@ -86,6 +87,7 @@ describe('deterministic rules product contract', () => {
   test('bumps deterministic versions when scanner behavior changes', () => {
     expect(DETERMINISTIC_CHECKS.get('REQUEST_CONTROLLED_ADMIN_CONTEXT')?.version).toBe(4)
     expect(DETERMINISTIC_CHECKS.get('APP_PROXY_LIQUID_INJECTION')?.version).toBe(3)
+    expect(DETERMINISTIC_CHECKS.get('MISSING_AUTHORIZATION_CHECK')?.version).toBe(4)
     expect(DETERMINISTIC_CHECKS.get('INSECURE_WEBHOOK_URL')?.version).toBe(3)
     expect(DETERMINISTIC_CHECKS.get('COMMITTED_SECRET')?.version).toBe(4)
     expect(DETERMINISTIC_CHECKS.get('UNAUTHENTICATED_ENDPOINT')?.version).toBe(3)
