@@ -1,6 +1,7 @@
 import SecurityRecord from './record.js'
 import {appSecurityArtifactPaths} from '../../../services/app-security-artifacts.js'
 import {validAppConfiguration} from '../../../services/app-security-selection.test-data.js'
+import {currentCheckVersions} from '../../../services/app-security-engine/index.js'
 import {Config} from '@oclif/core'
 import {AbortError} from '@shopify/cli-kit/node/error'
 import {fileExists, fileRealPath, inTemporaryDirectory, mkdir, writeFile} from '@shopify/cli-kit/node/fs'
@@ -30,14 +31,18 @@ vi.mock('@shopify/cli-kit/node/system', async (importOriginal) => ({
 
 const REJECTED_MESSAGE = 'The findings document was rejected. Nothing was recorded.'
 
+/** The checks' current versions, so the document stays valid when a check's version changes. */
+const TENANT_VERSION = currentCheckVersions().get('MISSING_TENANT_ISOLATION')!
+const OPEN_REDIRECT_VERSION = currentCheckVersions().get('OPEN_REDIRECT')!
+
 const validDocument = {
   schema_version: 1,
   scope: {include_dirs: [], excludes: [], no_git_ignore: false},
   checks_executed: [
-    {check_id: 'MISSING_TENANT_ISOLATION', check_version: 1, status: 'executed'},
+    {check_id: 'MISSING_TENANT_ISOLATION', check_version: TENANT_VERSION, status: 'executed'},
     {
       check_id: 'OPEN_REDIRECT',
-      check_version: 1,
+      check_version: OPEN_REDIRECT_VERSION,
       status: 'not_applicable',
       reason: {code: 'no_redirects', message: 'The app never redirects'},
     },
@@ -45,7 +50,7 @@ const validDocument = {
   findings: [
     {
       check_id: 'MISSING_TENANT_ISOLATION',
-      check_version: 1,
+      check_version: TENANT_VERSION,
       file: 'app/routes/orders.tsx',
       line: 12,
       message: 'Orders are loaded without a shop filter',
@@ -162,6 +167,17 @@ describe('app security record command boundary', () => {
       'a document that fails validation',
       JSON.stringify({...validDocument, schema_version: 2, findings: [{...validDocument.findings[0], line: 0}]}),
       ['schema_version must be 1', 'findings[0] (MISSING_TENANT_ISOLATION): invalid line number: 0'],
+    ],
+    [
+      'a document that records a check for another version than the current one',
+      JSON.stringify({
+        ...validDocument,
+        checks_executed: [{check_id: 'MISSING_TENANT_ISOLATION', check_version: TENANT_VERSION - 1}],
+        findings: [],
+      }),
+      [
+        `checks_executed[0] (MISSING_TENANT_ISOLATION): check_version ${TENANT_VERSION - 1} is not the current version of this check, ${TENANT_VERSION}: run the check again as agent-checks.json describes it now, and record check_version ${TENANT_VERSION}`,
+      ],
     ],
     [
       'a document over 5 MB',

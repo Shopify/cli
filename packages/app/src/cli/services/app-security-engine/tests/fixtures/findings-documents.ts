@@ -1,4 +1,13 @@
+import {loadChecks} from '../../checks/index.js'
 import type {AgentFindingsDocument, CheckPrecedence, DeterministicFindingsDocument, StoredFinding} from '../../types.js'
+
+/**
+ * The agent check's current version, so the agent document stays current, as `record` writes it, when a check's version
+ * changes.
+ */
+function currentVersion(checkId: string): number {
+  return loadChecks().get(checkId)!.version
+}
 
 /**
  * Representative stored documents, as `check` and `record` write them. Shared by the translation,
@@ -152,13 +161,13 @@ export const agentFindingsDocument: AgentFindingsDocument = {
   checks: [
     {
       id: 'CREDENTIAL_LOG_LEAKAGE',
-      version: 1,
+      version: currentVersion('CREDENTIAL_LOG_LEAKAGE'),
       status: 'executed',
       snapshot: {
         title: 'Credential reaches a log sink',
         severity: 'high',
         description: 'Detects direct credential flows to console and logger sinks.',
-        current_version: 1,
+        current_version: currentVersion('CREDENTIAL_LOG_LEAKAGE'),
         precedence: 'prefer-agent',
       },
       findings: [
@@ -173,7 +182,7 @@ export const agentFindingsDocument: AgentFindingsDocument = {
     },
     {
       id: 'MISSING_TENANT_ISOLATION',
-      version: 4,
+      version: currentVersion('MISSING_TENANT_ISOLATION'),
       status: 'executed',
       snapshot: {
         title: 'Database query may not be scoped by shop',
@@ -181,7 +190,7 @@ export const agentFindingsDocument: AgentFindingsDocument = {
         description:
           "Detects database queries in authenticated routes that don't reference the shop domain or session.",
         guide: 'https://shopify.dev/docs/apps/build/authentication-authorization/session-tokens',
-        current_version: 4,
+        current_version: currentVersion('MISSING_TENANT_ISOLATION'),
         precedence: 'union',
       },
       findings: [
@@ -210,7 +219,7 @@ export const agentFindingsDocument: AgentFindingsDocument = {
     },
     {
       id: 'OPEN_REDIRECT',
-      version: 2,
+      version: currentVersion('OPEN_REDIRECT'),
       status: 'not_applicable',
       reason: {code: 'no_redirects', message: 'The app never redirects to a request-controlled destination.'},
       snapshot: {
@@ -218,14 +227,14 @@ export const agentFindingsDocument: AgentFindingsDocument = {
         severity: 'medium',
         description: 'Detects redirect targets taken from request parameters without validation.',
         guide: 'https://shopify.dev/docs/apps/build/authentication-authorization',
-        current_version: 2,
+        current_version: currentVersion('OPEN_REDIRECT'),
         precedence: 'union',
       },
       findings: [],
     },
     {
       id: 'UNAUTHENTICATED_ENDPOINT',
-      version: 2,
+      version: currentVersion('UNAUTHENTICATED_ENDPOINT'),
       status: 'unresolved',
       reason: {
         code: 'needs_runtime',
@@ -237,7 +246,7 @@ export const agentFindingsDocument: AgentFindingsDocument = {
         description:
           'Uses the template route-auth heuristic, with agent review for context.shopify.authenticate.admin calls instead of treating them as missing authentication.',
         guide: 'https://shopify.dev/docs/apps/auth',
-        current_version: 2,
+        current_version: currentVersion('UNAUTHENTICATED_ENDPOINT'),
         precedence: 'union',
       },
       findings: [],
@@ -245,7 +254,10 @@ export const agentFindingsDocument: AgentFindingsDocument = {
   ],
 }
 
-/** A fresh stored agent result with one executed check. Keep time and precedence explicit in each scenario. */
+/**
+ * A fresh stored agent result with one executed check, at the check's current version, or version 1 for a check ID that
+ * the agent doesn't run, as results from another CLI version hold. Keep time and precedence explicit in each scenario.
+ */
 export function storedAgentDocument({
   checkId,
   findings,
@@ -257,6 +269,7 @@ export function storedAgentDocument({
   generatedAt: string
   precedence: CheckPrecedence
 }): AgentFindingsDocument {
+  const version = loadChecks().get(checkId)?.version ?? 1
   return {
     schema_version: 1,
     source: 'agent',
@@ -266,9 +279,9 @@ export function storedAgentDocument({
     checks: [
       {
         id: checkId,
-        version: 1,
+        version,
         status: 'executed',
-        snapshot: {title: checkId, severity: 'high', description: '', current_version: 1, precedence},
+        snapshot: {title: checkId, severity: 'high', description: '', current_version: version, precedence},
         findings: structuredClone(findings),
       },
     ],

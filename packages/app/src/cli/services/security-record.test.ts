@@ -8,6 +8,7 @@ import {
 } from './app-security-artifacts.js'
 import {agentChecks, deterministicFindings} from './security-check.test-data.js'
 import {formatAppSecurityCommand, resolveAppSecurityCommands} from './app-security-commands.js'
+import {currentCheckVersions} from './app-security-engine/index.js'
 import {
   fileExists,
   fileRealPath,
@@ -31,10 +32,14 @@ const FAKE_SHOPIFY_TOKEN = ['shpat', '_', '0123456789abcdef'.repeat(2)].join('')
 
 const REJECTED_MESSAGE = 'The findings document was rejected. Nothing was recorded.'
 
+/** The checks' current versions, so the tests keep passing when a check's version changes. */
+const TENANT_VERSION = currentCheckVersions().get('MISSING_TENANT_ISOLATION')!
+const OPEN_REDIRECT_VERSION = currentCheckVersions().get('OPEN_REDIRECT')!
+
 function finding(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     check_id: 'MISSING_TENANT_ISOLATION',
-    check_version: 1,
+    check_version: TENANT_VERSION,
     file: 'app/routes/orders.tsx',
     line: 12,
     message: 'Orders are loaded without a shop filter',
@@ -50,10 +55,10 @@ function validDocument(): Record<string, unknown> {
     schema_version: 1,
     scope: NO_SCOPE,
     checks_executed: [
-      {check_id: 'MISSING_TENANT_ISOLATION', check_version: 1, status: 'executed'},
+      {check_id: 'MISSING_TENANT_ISOLATION', check_version: TENANT_VERSION, status: 'executed'},
       {
         check_id: 'OPEN_REDIRECT',
-        check_version: 1,
+        check_version: OPEN_REDIRECT_VERSION,
         status: 'not_applicable',
         reason: {code: 'no_redirects', message: 'The app never redirects'},
       },
@@ -219,7 +224,7 @@ describe('securityRecord', () => {
         JSON.stringify({
           schema_version: 1,
           scope: NO_SCOPE,
-          checks_executed: [{check_id: 'OPEN_REDIRECT', check_version: 1, status: 'unresolved'}],
+          checks_executed: [{check_id: 'OPEN_REDIRECT', check_version: OPEN_REDIRECT_VERSION, status: 'unresolved'}],
           findings: [finding(), finding({line: 0}), finding({evidence: []})],
         }),
       )
@@ -286,26 +291,43 @@ describe('securityRecord', () => {
     })
   })
 
-  test('keeps the claimed check version and populates the check snapshot', async () => {
+  test('rejects a document that records a check for another version than the current one, and writes nothing', async () => {
+    const outdatedVersion = TENANT_VERSION - 1
+
+    await expectRejected(
+      JSON.stringify({
+        schema_version: 1,
+        scope: NO_SCOPE,
+        checks_executed: [{check_id: 'MISSING_TENANT_ISOLATION', check_version: outdatedVersion, status: 'executed'}],
+        findings: [finding({check_version: outdatedVersion})],
+      }),
+      [
+        `checks_executed[0] (MISSING_TENANT_ISOLATION): check_version ${outdatedVersion} is not the current version of this check, ${TENANT_VERSION}: run the check again as agent-checks.json describes it now, and record check_version ${TENANT_VERSION}`,
+        `findings[0] (MISSING_TENANT_ISOLATION): check_version ${outdatedVersion} is not the current version of this check, ${TENANT_VERSION}: run the check again as agent-checks.json describes it now, and record check_version ${TENANT_VERSION}`,
+      ],
+    )
+  })
+
+  test('records the current check version and populates the check snapshot', async () => {
     await inTemporaryDirectory(async (directory) => {
       const appRoot = await createApp(directory)
       const document = {
         schema_version: 1,
         scope: NO_SCOPE,
-        checks_executed: [{check_id: 'MISSING_TENANT_ISOLATION', check_version: 99, status: 'executed'}],
-        findings: [finding({check_version: 99})],
+        checks_executed: [{check_id: 'MISSING_TENANT_ISOLATION', check_version: TENANT_VERSION, status: 'executed'}],
+        findings: [finding()],
       }
 
       await record(appRoot, testDependencies(JSON.stringify(document)))
 
       const [check] = (await readRecorded(appRoot)).checks
-      expect(check!.version).toBe(99)
+      expect(check!.version).toBe(TENANT_VERSION)
       expect(check!.snapshot).toEqual(
         expect.objectContaining({
           title: expect.any(String),
           severity: expect.any(String),
           description: expect.any(String),
-          current_version: expect.any(Number),
+          current_version: TENANT_VERSION,
           guide: 'https://shopify.dev/docs/apps/build/authentication-authorization/session-tokens',
         }),
       )

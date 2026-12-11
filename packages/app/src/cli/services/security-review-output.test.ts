@@ -25,6 +25,7 @@ import {
   agentFindingsDocument,
   deterministicFindingsDocument,
 } from './app-security-engine/tests/fixtures/findings-documents.js'
+import {currentCheckVersions} from './app-security-engine/index.js'
 import {mockAndCaptureOutput} from '@shopify/cli-kit/node/testing/output'
 import {Stdin, waitForInputsToBeReady} from '@shopify/cli-kit/node/testing/ui'
 import {unstyled} from '@shopify/cli-kit/node/output'
@@ -89,9 +90,18 @@ function presenterInput(
     agentChecks?: AgentCheckCatalogEntry[]
     /** The entries of shopify.app-security.json. */
     entries?: SuppressionEntry[]
+    /** The check versions to compare the agent results with. Without them, no agent result is outdated. */
+    currentVersions?: ReadonlyMap<string, number>
   } = {},
 ): SecurityReviewPresenterInput {
-  const results = appSecurityResultsFor(appRoot, 'shopify.app', sources, options.entries)
+  const results = appSecurityResultsFor(
+    appRoot,
+    'shopify.app',
+    sources,
+    options.entries,
+    undefined,
+    options.currentVersions,
+  )
   const result = reviewAppSecurityResults(results, {
     resultsDirectory: paths.resultsDirectory,
     checkIds: options.checkIds ?? [],
@@ -2659,5 +2669,192 @@ describe('the interactive review outcome', () => {
     expect(alert('results-changed').options.body).toBe(
       'The review stopped because the results changed. The suppressions you saved are kept.',
     )
+  })
+})
+
+describe('outdated agent results', () => {
+  const currentVersions = currentCheckVersions()
+  const credentialVersion = currentVersions.get('CREDENTIAL_LOG_LEAKAGE')!
+  const tenantVersion = currentVersions.get('MISSING_TENANT_ISOLATION')!
+  const outdatedMarker = (agentVersion: number, currentVersion: number) =>
+    `agent result outdated: version ${agentVersion}, current version ${currentVersion}`
+
+  /** The agent document with the given checks recorded for the version before their current one. */
+  function withOutdatedChecks(agent: AgentFindingsDocument, checkIds: string[]): AgentFindingsDocument {
+    return {
+      ...agent,
+      checks: agent.checks.map((check) =>
+        checkIds.includes(check.id) ? {...check, version: currentVersions.get(check.id)! - 1} : check,
+      ),
+    }
+  }
+
+  const outdatedAgent: Sources = {
+    deterministic: deterministicFindingsDocument,
+    agent: withOutdatedChecks(agentFindingsDocument, ['CREDENTIAL_LOG_LEAKAGE']),
+  }
+
+  test('marks the agent row of an outdated check in the unresolved box', () => {
+    const sources: Sources = {
+      deterministic: bothWithoutFindings.deterministic,
+      agent: withOutdatedChecks(bothWithoutFindings.agent!, ['CREDENTIAL_LOG_LEAKAGE']),
+    }
+
+    const [unresolved] = buildSecurityReviewAlerts(
+      presenterInput(sources, {checkIds: ['CREDENTIAL_LOG_LEAKAGE'], currentVersions}),
+    )
+
+    expect(unresolved!.options.headline).toBe('1 check unresolved.')
+    expect(unresolved!.options.customSections).toEqual([
+      {
+        title: 'CREDENTIAL_LOG_LEAKAGE \u00b7 Credential reaches a log sink',
+        body: {
+          tabularData: [
+            ['deterministic', 'executed'],
+            ['agent', `executed \u00b7 ${outdatedMarker(credentialVersion - 1, credentialVersion)}`],
+          ],
+          firstColumnSubdued: true,
+        },
+      },
+    ])
+  })
+
+  test('shows both sources with their ages and explains why for an outdated check with findings', () => {
+    const [alert] = buildSecurityReviewAlerts(
+      presenterInput(outdatedAgent, {checkIds: ['CREDENTIAL_LOG_LEAKAGE'], currentVersions}),
+    )
+
+    expect(alert!.options.customSections!.slice(0, 2)).toEqual([
+      {
+        body: {
+          tabularData: [
+            ['deterministic', 'executed', '2 hours ago'],
+            ['agent', `executed \u00b7 ${outdatedMarker(credentialVersion - 1, credentialVersion)}`, '1 hour ago'],
+          ],
+          firstColumnSubdued: true,
+        },
+      },
+      {
+        body: {
+          subdued:
+            'The agent result is for another version of the check, so it settles nothing and replaces no deterministic finding.',
+        },
+      },
+    ])
+    // The outdated agent result replaces no deterministic finding: all of them are active.
+    expect(alert!.options.customSections!.slice(2).map((section) => section.title)).toEqual([
+      '#1 \u00b7 deterministic \u00b7 app/routes/orders.tsx:12',
+      '#2 \u00b7 agent \u00b7 app/routes/orders.tsx:12',
+      '#3 \u00b7 deterministic \u00b7 app/shopify.server.ts:40',
+    ])
+  })
+
+  test('adds a summary line counting the outdated checks, pluralized, only when a filtered check is outdated', () => {
+    expect(buildSecurityReviewSummary(presenterInput(outdatedAgent, {currentVersions})).outdatedAgentResults).toBe(
+      '1 check is unresolved because its agent result is for another version of the check.',
+    )
+    const twoOutdated: Sources = {
+      deterministic: deterministicFindingsDocument,
+      agent: withOutdatedChecks(agentFindingsDocument, ['CREDENTIAL_LOG_LEAKAGE', 'MISSING_TENANT_ISOLATION']),
+    }
+    expect(buildSecurityReviewSummary(presenterInput(twoOutdated, {currentVersions})).outdatedAgentResults).toBe(
+      '2 checks are unresolved because their agent results are for another version of the check.',
+    )
+    expect(
+      buildSecurityReviewSummary(presenterInput(outdatedAgent, {checkIds: ['OPEN_REDIRECT'], currentVersions}))
+        .outdatedAgentResults,
+    ).toBeUndefined()
+    expect(buildSecurityReviewSummary(presenterInput(both, {currentVersions})).outdatedAgentResults).toBeUndefined()
+  })
+
+  test('renders the outdated line after the stale line in the summary box', () => {
+    const summary = buildSecurityReviewAlerts(presenterInput(outdatedAgent, {currentVersions})).at(-1)!
+
+    expect(summary.options.customSections!.map((section) => section.body)).toContain(
+      '1 check is unresolved because its agent result is for another version of the check.',
+    )
+  })
+
+  test('offers refreshing the agent results, with the outdated reason, in place of the step for checks without one', () => {
+    const summary = buildSecurityReviewSummary(presenterInput(outdatedAgent, {currentVersions}))
+
+    expect(summary.nextSteps).toEqual([
+      ['Fix the issues, then run', {command: checkCommand}, 'again.'],
+      [
+        'Agent results are for another version of 1 check. Have your coding agent run',
+        {command: checkCommand},
+        'and record its findings again to refresh them.',
+      ],
+    ])
+  })
+
+  test('gives both reasons when one check is outdated and another is stale', () => {
+    const agent = withOutdatedChecks(
+      {
+        ...agentFindingsDocument,
+        generated_at: staleAgent.agent!.generated_at,
+        checks: agentFindingsDocument.checks.map((check) =>
+          check.id === 'MISSING_TENANT_ISOLATION'
+            ? {...check, snapshot: {...check.snapshot, precedence: 'prefer-agent'}}
+            : check,
+        ),
+      },
+      ['CREDENTIAL_LOG_LEAKAGE'],
+    )
+
+    const summary = buildSecurityReviewSummary(
+      presenterInput({deterministic: deterministicFindingsDocument, agent}, {currentVersions}),
+    )
+
+    expect(summary.staleAgentResults).toBe(
+      '1 check shows both sources because the agent results are older than the deterministic results.',
+    )
+    expect(summary.outdatedAgentResults).toBe(
+      '1 check is unresolved because its agent result is for another version of the check.',
+    )
+    expect(summary.nextSteps![1]).toEqual([
+      'Agent results are for another version of 1 check. Agent results are older than the deterministic results. Have your coding agent run',
+      {command: checkCommand},
+      'and record its findings again to refresh them.',
+    ])
+  })
+
+  test('keeps the refresh step of a review with stale checks only', () => {
+    const summary = buildSecurityReviewSummary(presenterInput(staleAgent, {currentVersions}))
+
+    expect(summary.outdatedAgentResults).toBeUndefined()
+    expect(summary.nextSteps).toEqual([
+      ['Fix the issues, then run', {command: checkCommand}, 'again.'],
+      [
+        'Agent results are older than the deterministic results. Have your coding agent run',
+        {command: checkCommand},
+        'and record its findings again to refresh them.',
+      ],
+    ])
+  })
+
+  test('marks the agent row with the outdated marker rather than the stale one for an older, outdated result', () => {
+    // A prefer-agent result older than the deterministic one would otherwise be stale.
+    const agent = withOutdatedChecks(bothWithoutFindings.agent!, ['MISSING_TENANT_ISOLATION'])
+    const sources: Sources = {
+      deterministic: bothWithoutFindings.deterministic,
+      agent: {
+        ...agent,
+        generated_at: staleAgent.agent!.generated_at,
+        checks: agent.checks.map((check) => ({...check, snapshot: {...check.snapshot, precedence: 'prefer-agent'}})),
+      },
+    }
+
+    const [unresolved] = buildSecurityReviewAlerts(
+      presenterInput(sources, {checkIds: ['MISSING_TENANT_ISOLATION'], currentVersions}),
+    )
+
+    expect(unresolved!.options.customSections![0]!.body).toEqual({
+      tabularData: [
+        ['deterministic', 'unresolved \u2014 The TypeScript parser was unavailable for app/routes/orders.tsx.'],
+        ['agent', `executed \u00b7 ${outdatedMarker(tenantVersion - 1, tenantVersion)}`],
+      ],
+      firstColumnSubdued: true,
+    })
   })
 })

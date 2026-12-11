@@ -55,10 +55,19 @@ interface ReviewOptions {
   entries?: SuppressionEntry[]
   /** The entry paths whose files are gone. */
   missingPaths?: string[]
+  /** The check versions to compare the agent results with. Without them, no agent result is outdated. */
+  currentVersions?: ReadonlyMap<string, number>
 }
 
 function reviewed(sources: AppSecurityResultsSources, options: ReviewOptions = {}): ReviewedAppSecurityResults {
-  const results = appSecurityResultsFor(appDirectory, 'shopify.app', sources, options.entries, options.missingPaths)
+  const results = appSecurityResultsFor(
+    appDirectory,
+    'shopify.app',
+    sources,
+    options.entries,
+    options.missingPaths,
+    options.currentVersions,
+  )
   return {
     selection,
     result: reviewAppSecurityResults(results, {
@@ -156,8 +165,11 @@ function agentDocument(overrides: Partial<AgentFindingsDocument> = {}): AgentFin
 }
 
 /** The first check of a JSON result. */
-async function firstCheck(sources: AppSecurityResultsSources): Promise<Record<string, unknown>> {
-  const result = (await jsonResult(sources)) as {checks: Record<string, unknown>[]}
+async function firstCheck(
+  sources: AppSecurityResultsSources,
+  options: ReviewOptions = {},
+): Promise<Record<string, unknown>> {
+  const result = (await jsonResult(sources, options)) as {checks: Record<string, unknown>[]}
   return result.checks[0]!
 }
 
@@ -348,8 +360,10 @@ describe('renderSecurityReviewResult as JSON', () => {
           description: 'Detects direct credential flows to console and logger sinks.',
           guide: null,
           docsUrl: 'https://shopify.dev/docs/apps/build/security/app-security-checks/credential-log-leakage',
+          currentVersion: null,
           precedence: 'prefer-agent',
           appliedPrecedence: 'prefer-agent',
+          agentResultOutdated: false,
           status: 'executed',
           bySource: {
             deterministic: {
@@ -405,8 +419,10 @@ describe('renderSecurityReviewResult as JSON', () => {
           description: "Detects database queries that don't reference the shop.",
           guide: 'https://shopify.dev/docs/apps/build/authentication-authorization/session-tokens',
           docsUrl: null,
+          currentVersion: null,
           precedence: 'union',
           appliedPrecedence: 'union',
+          agentResultOutdated: false,
           status: 'executed',
           bySource: {
             deterministic: null,
@@ -656,6 +672,31 @@ describe('renderSecurityReviewResult as JSON', () => {
       precedence: 'prefer-agent',
       appliedPrecedence: 'union',
     })
+  })
+
+  test('writes the current version, and that the agent result is outdated when its version differs', async () => {
+    const deterministic = deterministicDocument({checks: [deterministicCheck({findings: [finding]})]})
+    const agent = agentDocument({checks: [agentCheck({snapshot: {...snapshot, precedence: 'prefer-agent'}})]})
+
+    await expect(
+      firstCheck({deterministic, agent}, {currentVersions: new Map([['CREDENTIAL_LOG_LEAKAGE', 3]])}),
+    ).resolves.toMatchObject({
+      currentVersion: 3,
+      precedence: 'prefer-agent',
+      appliedPrecedence: 'union',
+      agentResultOutdated: true,
+      status: 'unresolved',
+      bySource: {deterministic: {version: 2}, agent: {version: 2, status: 'executed'}},
+      findings: [{source: 'deterministic', disposition: 'active'}],
+    })
+  })
+
+  test('writes the current version of a check whose agent result is current', async () => {
+    const agent = agentDocument()
+
+    await expect(
+      firstCheck({deterministic: null, agent}, {currentVersions: new Map([['CREDENTIAL_LOG_LEAKAGE', 2]])}),
+    ).resolves.toMatchObject({currentVersion: 2, agentResultOutdated: false, status: 'executed'})
   })
 
   test.each([

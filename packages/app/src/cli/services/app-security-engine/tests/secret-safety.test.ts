@@ -1,7 +1,7 @@
 /* eslint-disable compat/id-length, no-restricted-imports -- security fixtures exercise raw git and filesystem behavior */
 import {git, isolateGitConfig} from './git-test-helpers.js'
 import {scanDirectory as scan} from './scan-directory.js'
-import {recordAgentFindings} from '../checks/index.js'
+import {loadChecks, recordAgentFindings} from '../checks/index.js'
 import {createCodeExcerpts} from '../results/code-excerpt.js'
 import {
   SHOPIFY_SECRET_PATTERNS,
@@ -293,7 +293,7 @@ describe('code excerpts never hold a secret', () => {
         findings: [
           {
             check_id: 'CREDENTIAL_BROWSER_LEAKAGE',
-            check_version: 1,
+            check_version: loadChecks().get('CREDENTIAL_BROWSER_LEAKAGE')!.version,
             file: 'app/shopify.server.ts',
             line: 4,
             message: 'A credential reaches the browser.',
@@ -360,7 +360,7 @@ describe('code excerpts never hold a secret', () => {
         findings: [
           {
             check_id: 'CREDENTIAL_LOG_LEAKAGE',
-            check_version: 1,
+            check_version: loadChecks().get('CREDENTIAL_LOG_LEAKAGE')!.version,
             file: 'app/log.ts',
             line: 3,
             message: 'A credential is logged.',
@@ -656,7 +656,7 @@ describe('code excerpts never hold a secret', () => {
     }
     const cite = (file: string) => ({
       check_id: 'CREDENTIAL_BROWSER_LEAKAGE',
-      check_version: 1,
+      check_version: loadChecks().get('CREDENTIAL_BROWSER_LEAKAGE')!.version,
       file,
       line: 1,
       message: 'A credential reaches the browser.',

@@ -122,6 +122,18 @@ export function listSettleableCheckIds(): string[] {
   return [...new Set(ids)].sort()
 }
 
+/**
+ * The version of each check ID with an active registry entry. The registry invariants keep the deterministic and agent
+ * versions equal for a shared ID, so each ID has one version.
+ */
+export function currentCheckVersions(): Map<string, number> {
+  const versions = new Map<string, number>()
+  for (const entry of getRegistry()) {
+    if (entry.status === 'active') versions.set(entry.id, entry.version)
+  }
+  return versions
+}
+
 /** The sources that can report findings for each check ID: those with an active implementation of the check. */
 export function reportingSourcesByCheckId(): Map<string, Set<ImplementationProvenance>> {
   const sources = new Map<string, Set<ImplementationProvenance>>()

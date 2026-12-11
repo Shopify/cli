@@ -376,28 +376,49 @@ describe('executed check validation', () => {
     ])
   })
 
-  test('keeps the claimed check_version without comparing it with the catalog', () => {
-    const result = validateAgentChecksExecuted([{check_id: tenant.id, check_version: tenant.version + 7}], [])
+  test.each([
+    ['lower', tenant.version - 1],
+    ['higher', tenant.version + 1],
+  ])('rejects a %s check_version than the current one, naming the current version', (_order, claimedVersion) => {
+    const result = validateAgentChecksExecuted([{check_id: tenant.id, check_version: claimedVersion}], [])
 
-    expect(result.errors).toEqual([])
-    expect(result.reports).toEqual([{check_id: tenant.id, check_version: tenant.version + 7, status: 'executed'}])
+    expect(result.reports).toEqual([])
+    expect(result.errors).toEqual([
+      `checks_executed[0] (${tenant.id}): check_version ${claimedVersion} is not the current version of this check, ${tenant.version}: run the check again as agent-checks.json describes it now, and record check_version ${tenant.version}`,
+    ])
   })
 
   test('requires a reason for unresolved and not_applicable checks, but no guidance', () => {
     const reason = {code: 'no_relevant_files', message: 'No data access layer'}
+    const versionOf = (checkId: string) => loadChecks().get(checkId)!.version
     const result = validateAgentChecksExecuted(
       [
-        {check_id: tenant.id, check_version: 1, status: 'unresolved'},
-        {check_id: 'OPEN_REDIRECT', check_version: 1, status: 'not_applicable'},
-        {check_id: 'CSRF_MISSING_PROTECTION', check_version: 1, status: 'not_applicable', reason},
-        {check_id: 'SSRF_REQUEST_FORGERY', check_version: 1, status: 'passed'},
-        {check_id: 'UNSAFE_INNERHTML', check_version: 1, status: 'unresolved', reason: {code: 'x'}},
+        {check_id: tenant.id, check_version: tenant.version, status: 'unresolved'},
+        {check_id: 'OPEN_REDIRECT', check_version: versionOf('OPEN_REDIRECT'), status: 'not_applicable'},
+        {
+          check_id: 'CSRF_MISSING_PROTECTION',
+          check_version: versionOf('CSRF_MISSING_PROTECTION'),
+          status: 'not_applicable',
+          reason,
+        },
+        {check_id: 'SSRF_REQUEST_FORGERY', check_version: versionOf('SSRF_REQUEST_FORGERY'), status: 'passed'},
+        {
+          check_id: 'UNSAFE_INNERHTML',
+          check_version: versionOf('UNSAFE_INNERHTML'),
+          status: 'unresolved',
+          reason: {code: 'x'},
+        },
       ],
       [],
     )
 
     expect(result.reports).toEqual([
-      {check_id: 'CSRF_MISSING_PROTECTION', check_version: 1, status: 'not_applicable', reason},
+      {
+        check_id: 'CSRF_MISSING_PROTECTION',
+        check_version: versionOf('CSRF_MISSING_PROTECTION'),
+        status: 'not_applicable',
+        reason,
+      },
     ])
     expect(result.errors).toEqual([
       `checks_executed[0] (${tenant.id}): unresolved requires a reason`,
@@ -409,7 +430,14 @@ describe('executed check validation', () => {
 
   test('rejects a not_applicable check that has findings', () => {
     const result = validateAgentChecksExecuted(
-      [{check_id: tenant.id, check_version: 1, status: 'not_applicable', reason: {code: 'n/a', message: 'None'}}],
+      [
+        {
+          check_id: tenant.id,
+          check_version: tenant.version,
+          status: 'not_applicable',
+          reason: {code: 'n/a', message: 'None'},
+        },
+      ],
       [validFinding],
     )
 
