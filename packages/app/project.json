@@ -37,14 +37,14 @@
     "lint": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "pnpm eslint src",
+        "command": "pnpm oxlint --config ../../oxlint.json --deny-warnings src",
         "cwd": "packages/app"
       }
     },
     "lint:fix": {
       "executor": "nx:run-commands",
       "options": {
-        "command": "pnpm eslint src --fix",
+        "command": "pnpm oxlint --config ../../oxlint.json --deny-warnings src --fix",
         "cwd": "packages/app"
       }
     },
@@ -75,14 +75,14 @@
       ],
       "options": {
         "commands": [
-          "pnpm eslint 'src/cli/api/graphql/business-platform-destinations/generated/**/*.{ts,tsx}' --fix",
-          "pnpm eslint 'src/cli/api/graphql/business-platform-organizations/generated/**/*.{ts,tsx}' --fix",
-          "pnpm eslint 'src/cli/api/graphql/app-dev/generated/**/*.{ts,tsx}' --fix",
-          "pnpm eslint 'src/cli/api/graphql/app-management/generated/**/*.{ts,tsx}' --fix",
-          "pnpm prettier 'src/cli/api/graphql/app-logs/generated/*.ts' '!src/cli/api/graphql/app-logs/generated/*.d.ts' --write && pnpm eslint 'src/cli/api/graphql/app-logs/generated/**/*.{ts,tsx}' --fix",
-          "pnpm eslint 'src/cli/api/graphql/webhooks/generated/**/*.{ts,tsx}' --fix",
-          "pnpm eslint 'src/cli/api/graphql/functions/generated/**/*.{ts,tsx}' --fix",
-          "pnpm eslint 'src/cli/api/graphql/admin/generated/**/*.{ts,tsx}' --fix"
+          "node ../../bin/oxlint-fix.js src/cli/api/graphql/business-platform-destinations/generated && pnpm exec prettier --write --ignore-path ../../.prettierignore 'src/cli/api/graphql/business-platform-destinations/generated/**/*.{ts,tsx}'",
+          "node ../../bin/oxlint-fix.js src/cli/api/graphql/business-platform-organizations/generated && pnpm exec prettier --write --ignore-path ../../.prettierignore 'src/cli/api/graphql/business-platform-organizations/generated/**/*.{ts,tsx}'",
+          "node ../../bin/oxlint-fix.js src/cli/api/graphql/app-dev/generated && pnpm exec prettier --write --ignore-path ../../.prettierignore 'src/cli/api/graphql/app-dev/generated/**/*.{ts,tsx}'",
+          "node ../../bin/oxlint-fix.js src/cli/api/graphql/app-management/generated && pnpm exec prettier --write --ignore-path ../../.prettierignore 'src/cli/api/graphql/app-management/generated/**/*.{ts,tsx}'",
+          "node ../../bin/oxlint-fix.js src/cli/api/graphql/app-logs/generated && pnpm exec prettier --write --ignore-path ../../.prettierignore 'src/cli/api/graphql/app-logs/generated/**/*.{ts,tsx}'",
+          "node ../../bin/oxlint-fix.js src/cli/api/graphql/webhooks/generated && pnpm exec prettier --write --ignore-path ../../.prettierignore 'src/cli/api/graphql/webhooks/generated/**/*.{ts,tsx}'",
+          "node ../../bin/oxlint-fix.js src/cli/api/graphql/functions/generated && pnpm exec prettier --write --ignore-path ../../.prettierignore 'src/cli/api/graphql/functions/generated/**/*.{ts,tsx}'",
+          "node ../../bin/oxlint-fix.js src/cli/api/graphql/admin/generated && pnpm exec prettier --write --ignore-path ../../.prettierignore 'src/cli/api/graphql/admin/generated/**/*.{ts,tsx}'"
         ],
         "cwd": "packages/app"
       }

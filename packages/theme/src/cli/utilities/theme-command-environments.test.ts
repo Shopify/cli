@@ -155,7 +155,6 @@ test.each(['option', 'exclusive', 'missing-path', 'file-path'])(
         expect(process.exitCode).toBe(1)
       })
     } finally {
-      // eslint-disable-next-line require-atomic-updates
       process.exitCode = previousExitCode
     }
   },
@@ -197,7 +196,6 @@ test('retains recovery information in JSON environment errors', async () => {
       ])
     })
   } finally {
-    // eslint-disable-next-line require-atomic-updates
     process.exitCode = previousExitCode
   }
 })
@@ -292,7 +290,6 @@ test('returns environment validation errors without prompting when input is unav
       expect(process.exitCode).toBe(1)
     })
   } finally {
-    // eslint-disable-next-line require-atomic-updates
     process.exitCode = previousExitCode
   }
 })
@@ -385,7 +382,6 @@ test.each([['a'], ['a', 'b']])(
         }
       })
     } finally {
-      // eslint-disable-next-line require-atomic-updates
       process.exitCode = previousExitCode
     }
   },

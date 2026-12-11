@@ -1,6 +1,10 @@
 node_modules
 *.md
 bin
+!packages/cli/bin/
+packages/cli/bin/bundle.js
 dist
+coverage
+**/vendor/**
 *.d.ts
 ./fixtures/

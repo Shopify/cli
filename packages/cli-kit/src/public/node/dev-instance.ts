@@ -225,7 +225,6 @@ async function createDevInstance(options: AcquireDevInstanceOptions, paths: DevI
       rmdir: (path: fs.PathLike, callback: fs.NoParamCallback) => {
         if (published && !ownsInfo()) return callback(null)
         // proper-lockfile requires the callback filesystem API.
-        // eslint-disable-next-line n/prefer-promises/fs
         fs.rmdir(path, callback)
       },
       rmdirSync: removeOwnedLockSync,

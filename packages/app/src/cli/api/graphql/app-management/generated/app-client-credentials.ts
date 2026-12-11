@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/consistent-type-definitions */
 import * as Types from './types.js'
 
 import {TypedDocumentNode as DocumentNode} from '@graphql-typed-document-node/core'
@@ -7,9 +6,7 @@ export type AppClientCredentialsQueryVariables = Types.Exact<{
   apiKey: Types.Scalars['String']['input']
 }>
 
-export type AppClientCredentialsQuery = {
-  app: {id: string; activeRoot: {clientCredentials: {secrets: {key: string}[]}}}
-}
+export type AppClientCredentialsQuery = {app: {id: string; activeRoot: {clientCredentials: {secrets: {key: string}[]}}}}
 
 export const AppClientCredentials = {
   kind: 'Document',
