@@ -211,7 +211,7 @@ describe('agent checks', () => {
       CROSS_SITE_SCRIPTING: 2,
       TEXT_SETTING_HTML_SMUGGLING: 3,
       THEME_EXTENSION_XSS: 4,
-      UNSAFE_INNERHTML: 4,
+      UNSAFE_INNERHTML: 5,
     }
     for (const [id, version] of Object.entries(expectedVersions)) {
       const check = checks.get(id)!
