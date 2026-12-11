@@ -209,7 +209,7 @@ describe('agent checks', () => {
     const checks = loadChecks()
     const expectedVersions = {
       CROSS_SITE_SCRIPTING: 2,
-      TEXT_SETTING_HTML_SMUGGLING: 3,
+      TEXT_SETTING_HTML_SMUGGLING: 4,
       THEME_EXTENSION_XSS: 4,
       UNSAFE_INNERHTML: 5,
     }
