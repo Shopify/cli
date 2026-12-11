@@ -112,7 +112,8 @@ class TunnelClientInstance implements TunnelClient {
     const customStdout = new Writable({
       write(chunk, _, callback) {
         outputDebug(chunk.toString())
-        if (resolved) return
+        // Keep draining cloudflared's output: a full pipe would block its logging and stall the tunnel.
+        if (resolved) return callback()
         url ??= findUrl(chunk)
         if (findConnection(chunk)) connected = true
         if (connected) {

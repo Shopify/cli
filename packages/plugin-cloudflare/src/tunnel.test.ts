@@ -116,6 +116,25 @@ describe('hookStart', () => {
     }
   })
 
+  test('keeps reading the cloudflared output after the connection is established', async () => {
+    // Given
+    const writtenAfterConnecting = vi.fn()
+    vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+      const writable = options?.stdout as Writable
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Registered tunnel connection`))
+      writable.write(Buffer.from(`2023-01-30T15:38:00Z ERR Request failed`), writtenAfterConnecting)
+      writable.write(Buffer.from(`2023-01-30T15:39:00Z ERR Request failed`), writtenAfterConnecting)
+    })
+
+    // When
+    await hookStart(port)
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // Then
+    expect(writtenAfterConnecting).toHaveBeenCalledTimes(2)
+  })
+
   test('throws if a connection is established but we didnt find a URL', async () => {
     // Given
     vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
