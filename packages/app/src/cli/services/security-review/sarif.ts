@@ -49,7 +49,10 @@ interface SarifResult {
 interface SarifNotification {
   level: SarifLevel
   message: SarifMessage
-  /** The check's status, `no-result` for a check without results, the coverage gap's code, or `no-results-file`. */
+  /**
+   * The check's status, `agent-result-outdated` for a check whose agent result is for another version of the check,
+   * `no-result` for a check without results, the coverage gap's code, or `no-results-file`.
+   */
   descriptor: {id: string}
   associatedRule?: {id: string; index: number}
   locations?: {physicalLocation: SarifPhysicalLocation}[]
@@ -92,15 +95,16 @@ export function narrowedSarifCategory(checkIds: string[], clientId: string | nul
 /**
  * One rule per reviewed check, and one result per active finding. A superseded finding is left out, since the check's
  * agent result replaced it, as in the review. A suppressed finding is left out too: GitHub code scanning ignores SARIF
- * `suppressions` and would open an alert for it, so its alert, if open, closes as fixed instead. A finding's evidence is
- * a related location of its result, which the result's message links to, as code scanning shows only the related
+ * `suppressions` and would open an alert for it, so its alert, if open, closes as fixed instead. A finding's evidence
+ * is a related location of its result, which the result's message links to, as code scanning shows only the related
  * locations that the message links to.
  *
  * The invocation lists each unresolved or not applicable check, each check that neither results file has, and each
- * coverage gap, as a notification. Code scanning reads a rule without results as passing, so a check without results
- * gets no rule, and the execution is marked unsuccessful when a check is unresolved or has no result, or there is no
- * results file: GitHub shows that as a warning on the analysis. Without a results file, one notification says so
- * instead of one for each check.
+ * coverage gap, as a notification. A check whose agent result is outdated, so unresolved, gets a notification that says
+ * so in place of the generic unresolved one. Code scanning reads a rule without results as passing, so a check
+ * without results gets no rule, and the execution is marked unsuccessful when a check is unresolved or has no result,
+ * or there is no results file: GitHub shows that as a warning on the analysis. Without a results file, one
+ * notification says so instead of one for each check.
  *
  * `checkIds` are the IDs of `--check-id`, empty for a full run. A narrowed run carries its own category, which takes
  * precedence over the `category` input of GitHub's `upload-sarif` action. A full run leaves the category to it.
@@ -168,9 +172,13 @@ const STATUS_TEXT = {unresolved: 'is unresolved', 'not-applicable': 'is not appl
 
 /**
  * An unresolved check is a warning and a not applicable one a note, with the reason of the first source that
- * recorded the same status.
+ * recorded the same status. A check whose agent result is outdated is a warning that names both versions.
  */
 function checkNotifications(check: AppSecurityCheck, ruleIndex: number): SarifNotification[] {
+  const agentVersion = check.bySource.agent?.version
+  if (check.agentResultOutdated && agentVersion !== undefined && check.currentVersion !== null) {
+    return [outdatedAgentResultNotification(check.id, ruleIndex, agentVersion, check.currentVersion)]
+  }
   if (check.status === 'executed') return []
   const reason = [check.bySource.deterministic, check.bySource.agent].find(
     (source) => source?.status === check.status && source.reason !== null,
@@ -184,6 +192,22 @@ function checkNotifications(check: AppSecurityCheck, ruleIndex: number): SarifNo
       associatedRule: {id: check.id, index: ruleIndex},
     },
   ]
+}
+
+function outdatedAgentResultNotification(
+  checkId: string,
+  ruleIndex: number,
+  agentVersion: number,
+  currentVersion: number,
+): SarifNotification {
+  return {
+    level: 'warning',
+    message: sarifMessage(
+      `${checkId} is unresolved: the agent recorded it for version ${agentVersion}, and this CLI runs version ${currentVersion}. Have your coding agent run the check again and record it.`,
+    ),
+    descriptor: {id: 'agent-result-outdated'},
+    associatedRule: {id: checkId, index: ruleIndex},
+  }
 }
 
 /**

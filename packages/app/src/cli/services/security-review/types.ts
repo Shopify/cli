@@ -179,14 +179,25 @@ const appSecurityCheckSchema = zod
       .url()
       .nullable()
       .describe("The check's page on shopify.dev, or null when the results files predate it."),
+    currentVersion: zod
+      .number()
+      .int()
+      .positive()
+      .nullable()
+      .describe('The version of the check that this CLI runs, or null when this CLI has no such check.'),
     precedence: createPrecedenceSchema().describe(
       "How the sources combine: union keeps both sources' findings; prefer-agent lets the agent result replace the deterministic one.",
     ),
     appliedPrecedence: createPrecedenceSchema().describe(
-      'The precedence that applied: union when a prefer-agent agent result is older than the deterministic one.',
+      'The precedence that applied: union when a prefer-agent agent result is older than the deterministic one, or when the agent result is outdated (agentResultOutdated).',
     ),
+    agentResultOutdated: zod
+      .boolean()
+      .describe(
+        'Whether the agent recorded the check for another version than currentVersion, such as before a Shopify CLI upgrade that changed the check. Such an agent result settles nothing: status is unresolved, and appliedPrecedence is union, until the agent records the check again.',
+      ),
     status: createCheckStatusSchema().describe(
-      'The combined status. Under union, executed when either source executed the check.',
+      'The combined status. Under union, executed when either source executed the check. Unresolved when agentResultOutdated is true.',
     ),
     bySource: zod
       .object({

@@ -1,6 +1,6 @@
 import {appSecurityReviewJsonOutputSchema, type AppSecurityReviewResult} from './types.js'
 import {appSecurityReviewSarif} from './sarif.js'
-import {getAgentCheckCatalog} from '../app-security-engine/index.js'
+import {getAgentCheckCatalog, isAgentResultOutdated} from '../app-security-engine/index.js'
 import {
   projectAppSecurityApp,
   projectAppSecurityBlocking,
@@ -259,8 +259,10 @@ function projectCheck(
     description: check.description,
     guide: projectOptionalText(check.guide),
     docsUrl: check.docs_url ?? null,
+    currentVersion: check.current_version ?? null,
     precedence: check.precedence,
     appliedPrecedence: check.applied_precedence,
+    agentResultOutdated: isAgentResultOutdated(check),
     status: CHECK_STATUSES[check.status],
     bySource: {
       deterministic: check.by_source.deterministic ? projectSourceResult(check.by_source.deterministic) : null,

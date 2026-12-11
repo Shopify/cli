@@ -60,11 +60,17 @@ export interface CombinedCheck {
   /** The agent snapshot's precedence, or 'union' when the agent didn't record the check. */
   precedence: CheckPrecedence
   /**
-   * The precedence the combination used. It differs from `precedence` only when a `prefer-agent` agent
-   * result is stale (older than the deterministic result), which falls back to 'union'.
+   * The version of the check that this CLI runs. Absent when the combination was given no current version for the
+   * check's ID.
+   */
+  current_version?: number
+  /**
+   * The precedence the combination used. It differs from `precedence` only when a `prefer-agent` agent result is
+   * stale (older than the deterministic result) or outdated (recorded for another version than `current_version`),
+   * which falls back to 'union'.
    */
   applied_precedence: CheckPrecedence
-  /** The combined status; each source's own status is in `by_source`. */
+  /** The combined status; each source's own status is in `by_source`. Unresolved when the agent result is outdated. */
   status: StoredCheckStatus
   by_source: {deterministic: SourceCheckResult | null; agent: SourceCheckResult | null}
   findings: CombinedFinding[]
@@ -75,6 +81,11 @@ interface CombineFindingsInput {
   agent: AgentFindingsDocument | null
   /** The entries of shopify.app-security.json and the run's results key. Absent means no entries. */
   suppressions?: SuppressionsInput
+  /**
+   * The version of each check that this CLI runs, by ID. Absent, or without an ID, no version is compared for that
+   * check.
+   */
+  currentVersions?: ReadonlyMap<string, number>
 }
 
 /** The combined checks, and how each entry of shopify.app-security.json applied to them. */
@@ -118,10 +129,13 @@ interface SourceChecks {
  * Combines the two stored result files into one check per ID (§5), following these rules:
  * - `precedence` is the agent snapshot's, defaulting to 'union'.
  * - The agent snapshot describes a check (title, severity, description, guide) whenever the agent recorded it.
- * - 'prefer-agent' applies only when the agent result is at least as new as the deterministic one, comparing the
- *   times each source recorded the check (`by_source.*.generated_at`, equal times count as current). A stale
- *   agent result, or an unparseable time on either side, falls back to 'union'; `applied_precedence` says which
- *   rule was used, and `isAgentResultStale` reports the fallback.
+ * - An agent result is outdated when its version differs from the check's current version (`currentVersions`). An
+ *   outdated agent result settles nothing: the check is unresolved and 'union' applies, so it supersedes no
+ *   deterministic finding. `isAgentResultOutdated` reports it.
+ * - 'prefer-agent' applies only when the agent result is current by version and at least as new as the deterministic
+ *   one, comparing the times each source recorded the check (`by_source.*.generated_at`, equal times count as
+ *   current). A stale agent result, or an unparseable time on either side, falls back to 'union' too;
+ *   `applied_precedence` says which rule was used, and `isAgentResultStale` reports the time fallback.
  * - Under 'prefer-agent' the agent result replaces the deterministic one: the agent's status stands and every
  *   deterministic finding is superseded. Under 'union' both sources' findings stay active and a pass from either
  *   source counts as a pass.
@@ -139,7 +153,7 @@ export function combineFindings(input: CombineFindingsInput): CombinedFindings {
     pathOutsideRunLookup(input),
   )
   const checks = [...checksById]
-    .map(([id, sourceChecks]) => combineCheck(id, sourceChecks, matches))
+    .map(([id, sourceChecks]) => combineCheck(id, sourceChecks, matches, input.currentVersions?.get(id)))
     .sort(
       (left, right) =>
         SEVERITY_RANK[right.severity] - SEVERITY_RANK[left.severity] || compareStrings(left.id, right.id),
@@ -156,11 +170,20 @@ export function isCheckPassed(check: CombinedCheck): boolean {
 }
 
 /**
+ * Whether the agent recorded the check for another version than the one this CLI runs (`current_version`). Such an
+ * agent result settles nothing until the agent records the check again.
+ */
+export function isAgentResultOutdated(check: CombinedCheck): boolean {
+  const agent = check.by_source.agent
+  return agent !== null && isOutdatedVersion(agent.version, check.current_version)
+}
+
+/**
  * Whether a `prefer-agent` check fell back to union because the agent result is older than the deterministic
- * one. This is the only way `applied_precedence` can differ from `precedence`.
+ * one. An outdated agent result (`isAgentResultOutdated`) falls back to union too, but doesn't count as stale.
  */
 export function isAgentResultStale(check: CombinedCheck): boolean {
-  return check.applied_precedence !== check.precedence
+  return check.applied_precedence !== check.precedence && !isAgentResultOutdated(check)
 }
 
 export function summarizeCombinedChecks(checks: CombinedCheck[]): CombinedChecksSummary {
@@ -226,14 +249,21 @@ function recordedCheck(check: StoredCheck, document: Pick<FindingsDocument, 'gen
   return {check, generatedAt: checkGeneratedAt(check, document)}
 }
 
+/** A recorded version is outdated when the current version is known and differs from it. */
+function isOutdatedVersion(version: number, currentVersion: number | undefined): boolean {
+  return currentVersion !== undefined && version !== currentVersion
+}
+
 function combineCheck(
   id: string,
   {deterministic, agent, describingCheck}: SourceChecks,
   matches: SuppressionMatches,
+  currentVersion: number | undefined,
 ): CombinedCheck {
   const precedence = agent?.check.snapshot.precedence ?? 'union'
   const {snapshot} = describingCheck
-  const appliedPrecedence = applyPrecedence(precedence, deterministic, agent)
+  const agentOutdated = agent !== undefined && isOutdatedVersion(agent.check.version, currentVersion)
+  const appliedPrecedence = applyPrecedence(precedence, deterministic, agent, agentOutdated)
   // `applyPrecedence` only returns 'prefer-agent' with an agent check; the second test narrows the type.
   const agentReplacesDeterministic = appliedPrecedence === 'prefer-agent' && agent !== undefined
 
@@ -249,11 +279,10 @@ function combineCheck(
     description: snapshot.description,
     ...(snapshot.guide ? {guide: snapshot.guide} : {}),
     ...(snapshot.docs_url ? {docs_url: snapshot.docs_url} : {}),
+    ...(currentVersion === undefined ? {} : {current_version: currentVersion}),
     precedence,
     applied_precedence: appliedPrecedence,
-    status: agentReplacesDeterministic
-      ? agent.check.status
-      : unionStatus([deterministic, agent].flatMap((recorded) => (recorded ? [recorded.check.status] : []))),
+    status: combinedStatus(deterministic, agent, agentReplacesDeterministic, agentOutdated),
     by_source: {
       deterministic: deterministic ? sourceCheckResult(deterministic) : null,
       agent: agent ? sourceCheckResult(agent) : null,
@@ -262,14 +291,33 @@ function combineCheck(
   }
 }
 
-/** 'prefer-agent' only when the agent recorded the check and its result isn't stale; otherwise 'union'. */
+/**
+ * 'prefer-agent' only when the agent recorded the check and its result is current by version and by time; otherwise
+ * 'union'.
+ */
 function applyPrecedence(
   precedence: CheckPrecedence,
   deterministic: RecordedCheck | undefined,
   agent: RecordedCheck | undefined,
+  agentOutdated: boolean,
 ): CheckPrecedence {
-  if (precedence !== 'prefer-agent' || agent === undefined) return 'union'
+  if (precedence !== 'prefer-agent' || agent === undefined || agentOutdated) return 'union'
   return isAgentResultCurrent(deterministic, agent) ? 'prefer-agent' : 'union'
+}
+
+/**
+ * Unresolved when the agent result is outdated, whatever either source's status; the agent's status when its result
+ * replaces the deterministic one; otherwise the union of both sources' statuses.
+ */
+function combinedStatus(
+  deterministic: RecordedCheck | undefined,
+  agent: RecordedCheck | undefined,
+  agentReplacesDeterministic: boolean,
+  agentOutdated: boolean,
+): StoredCheckStatus {
+  if (agentOutdated) return 'unresolved'
+  if (agentReplacesDeterministic && agent) return agent.check.status
+  return unionStatus([deterministic, agent].flatMap((recorded) => (recorded ? [recorded.check.status] : [])))
 }
 
 /**

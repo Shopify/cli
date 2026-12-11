@@ -15,7 +15,9 @@ export interface AppSecurityResultsSources {
 /**
  * The results `loadAppSecurityResults` would return for `appDirectory` and `resultsKey` if its result files held
  * these documents, shopify.app-security.json held these entries, and the files at `missingPaths` were gone, without
- * touching the filesystem. Each call combines afresh, so tests share no state through it.
+ * touching the filesystem. `currentVersions` are the check versions to compare the agent results with, as
+ * `loadAppSecurityResults` passes the CLI's own; without them, no agent result is outdated. Each call combines
+ * afresh, so tests share no state through it.
  */
 export function appSecurityResultsFor(
   appDirectory: string,
@@ -23,6 +25,7 @@ export function appSecurityResultsFor(
   sources: AppSecurityResultsSources,
   suppressionEntries: SuppressionEntry[] = [],
   missingPaths: string[] = [],
+  currentVersions?: ReadonlyMap<string, number>,
 ): AppSecurityResults {
   const paths = appSecurityArtifactPaths(appDirectory, resultsKey)
   return {
@@ -32,6 +35,6 @@ export function appSecurityResultsFor(
         : null,
       agent: sources.agent ? {path: paths.agentFindingsPath, document: sources.agent} : null,
     },
-    ...combineFindings({...sources, suppressions: {entries: suppressionEntries, missingPaths}}),
+    ...combineFindings({...sources, suppressions: {entries: suppressionEntries, missingPaths}, currentVersions}),
   }
 }

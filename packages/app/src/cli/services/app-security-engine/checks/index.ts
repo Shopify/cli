@@ -129,7 +129,8 @@ it describes, and report them with evidence. Each check's docs_url is its
 page on shopify.dev: link it when you explain a finding to the user.
 
 Write ONE findings document that covers every check you ran. Copy each check's
-\`version\` from this file into \`check_version\`:
+\`version\` from this file into \`check_version\`: record rejects any other
+version.
 
   { "schema_version": ${RECORD_INPUT_SCHEMA_VERSION},
     "scope": { "include_dirs": [], "excludes": [], "no_git_ignore": false },
@@ -295,13 +296,19 @@ export const validateFinding = (value: unknown): string | undefined => {
   return undefined
 }
 
+/** The problem with a `check_version` that isn't the check's current version, and what to do about it. */
+const checkVersionProblem = (claimedVersion: number, currentVersion: number): string =>
+  `check_version ${claimedVersion} is not the current version of this check, ${currentVersion}: run the check again as agent-checks.json describes it now, and record check_version ${currentVersion}`
+
 /** Returns the first problem with a checks_executed entry, or undefined when valid. */
 const validateAgentCheckReport = (
   claimed: Record<string, unknown>,
   status: unknown,
   reportedCheckIds: ReadonlySet<unknown>,
+  currentVersion: number,
 ): string | undefined => {
   if (!isPositiveInteger(claimed.check_version)) return 'missing or invalid check_version'
+  if (claimed.check_version !== currentVersion) return checkVersionProblem(claimed.check_version, currentVersion)
   if (typeof status !== 'string' || !AGENT_CHECK_STATUSES.includes(status))
     return 'status must be executed, not_applicable, or unresolved'
   const reason = claimed.reason
@@ -325,7 +332,8 @@ const validateAgentCheckReport = (
 
 /**
  * Validate the checks_executed entries of a findings document. Every entry is
- * checked and every problem is reported. Reasons are redacted.
+ * checked and every problem is reported. Each `check_version` must be the
+ * check's current version. Reasons are redacted.
  */
 export function validateAgentChecksExecuted(
   claims: unknown[],
@@ -368,7 +376,8 @@ export function validateAgentChecksExecuted(
     seen.add(claimed.check_id)
     // An omitted status means the check ran.
     const status = claimed.status ?? 'executed'
-    const problem = validateAgentCheckReport(claimed, status, reportedCheckIds)
+    const currentVersion = checks.get(claimed.check_id)!.version
+    const problem = validateAgentCheckReport(claimed, status, reportedCheckIds, currentVersion)
     if (problem) {
       errors.push(`${checkLabel}: ${problem}`)
       return
@@ -417,46 +426,26 @@ interface CheckGroup {
  * Group findings under their check.
  *
  * A finding whose check has no checks_executed entry creates an `executed`
- * entry for that check. That implicit entry takes the check_version the
- * findings claim, so all findings for such a check must claim the same
- * version. When a check does have an entry, its findings must claim the
- * entry's version. The artifact stores one version per check, so any
- * disagreement would otherwise be silently lost. None of this compares a
- * version with the catalog.
+ * entry for that check, with the check_version its findings claim. Every
+ * accepted check_version is the check's current version, so the findings and
+ * the entry of a check always agree on it.
  */
-function groupFindingsByCheck(
-  reports: AgentCheckReport[],
-  findings: AgentFinding[],
-): {groups: CheckGroup[]; errors: string[]} {
-  const errors: string[] = []
+function groupFindingsByCheck(reports: AgentCheckReport[], findings: AgentFinding[]): CheckGroup[] {
   const findingsByCheck = new Map<string, AgentFinding[]>()
   for (const finding of findings) {
     findingsByCheck.set(finding.check_id, [...(findingsByCheck.get(finding.check_id) ?? []), finding])
   }
-  const reportsByCheck = new Map(reports.map((report) => [report.check_id, report]))
+  const reportedCheckIds = new Set(reports.map((report) => report.check_id))
   const groups: CheckGroup[] = reports.map((report) => ({report, findings: findingsByCheck.get(report.check_id) ?? []}))
-
   for (const [checkId, checkFindings] of findingsByCheck) {
-    const claimedVersions = [...new Set(checkFindings.map((finding) => finding.check_version))].sort(
-      (left, right) => left - right,
-    )
-    const report = reportsByCheck.get(checkId)
-    if (report) {
-      if (claimedVersions.some((version) => version !== report.check_version))
-        errors.push(
-          `${checkId}: findings claim check_version ${claimedVersions.join(', ')}, but its checks_executed entry claims ${report.check_version}`,
-        )
-      continue
-    }
-    const [version] = claimedVersions
-    if (version === undefined) continue
-    if (claimedVersions.length > 1) {
-      errors.push(`${checkId}: findings claim different check_version values (${claimedVersions.join(', ')})`)
-      continue
-    }
-    groups.push({report: {check_id: checkId, check_version: version, status: 'executed'}, findings: checkFindings})
+    const [firstFinding] = checkFindings
+    if (reportedCheckIds.has(checkId) || firstFinding === undefined) continue
+    groups.push({
+      report: {check_id: checkId, check_version: firstFinding.check_version, status: 'executed'},
+      findings: checkFindings,
+    })
   }
-  return {groups, errors}
+  return groups
 }
 
 /** Check metadata as it stands in the catalog and frontmatter right now. */
@@ -508,9 +497,11 @@ export type RecordAgentFindingsResult = {ok: true; document: AgentFindingsDocume
  * Validate an agent's findings document and build agent-findings.json from it.
  *
  * All or nothing: every problem is collected, and no document is returned if
- * there is any. Nothing here reads or compares scan results; `check_version`
- * is recorded as claimed. The per-check snapshot makes the document
- * self-describing, so it can be shown without the catalog that produced it.
+ * there is any. Nothing here reads or compares scan results. Every
+ * `check_version` must be the check's current version in the catalog, so a
+ * result for another version of a check is rejected. The per-check snapshot
+ * makes the document self-describing, so it can be shown without the catalog
+ * that produced it.
  */
 export function recordAgentFindings(document: unknown, options: RecordAgentFindingsOptions): RecordAgentFindingsResult {
   if (!isRecord(document)) return {ok: false, errors: ['The findings document must be a JSON object.']}
@@ -540,18 +531,22 @@ export function recordAgentFindings(document: unknown, options: RecordAgentFindi
         return
       }
       // validateFinding found no problem, so the value has the AgentFinding shape.
-      findings.push(value as AgentFinding)
+      const finding = value as AgentFinding
+      const currentVersion = checks.get(finding.check_id)!.version
+      if (finding.check_version !== currentVersion) {
+        errors.push(`${label}: ${checkVersionProblem(finding.check_version, currentVersion)}`)
+        return
+      }
+      findings.push(finding)
     })
   }
 
-  const grouped = groupFindingsByCheck(executed.reports, findings)
-  errors.push(...grouped.errors)
   // Errors quote agent input (check IDs, paths, line values), which can hold secrets. They're shown in the
   // terminal, so they're redacted like everything that's stored.
   if (errors.length > 0 || 'error' in scope) return {ok: false, errors: errors.map(redactText)}
 
   const excerpts = createCodeExcerpts(options.readCitedFile ?? (() => undefined))
-  const storedChecks = grouped.groups
+  const storedChecks = groupFindingsByCheck(executed.reports, findings)
     .map(
       ({report, findings: checkFindings}): StoredCheck => ({
         id: report.check_id,
