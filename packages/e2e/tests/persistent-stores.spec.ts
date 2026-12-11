@@ -361,9 +361,7 @@ for (const failure of ['none', 'preview', 'uninstall', 'deletion', 'all', 'proce
       await teardownAll({...ctx, appName: 'E2E-next-app'})
       expect(events).toEqual(['stop', 'preview', 'uninstall', 'delete-app'])
     } finally {
-      // eslint-disable-next-line require-atomic-updates
       globalThis.fetch = originalFetch
-      // eslint-disable-next-line require-atomic-updates
       console.warn = originalWarn
       await rm(appDir, {recursive: true, force: true})
     }

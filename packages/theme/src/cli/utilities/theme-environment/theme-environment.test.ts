@@ -87,7 +87,6 @@ describe('setupDevServer', () => {
     await server.dispatchEvent(event)
 
     if (!body && '_data' in res) {
-      // eslint-disable-next-line require-atomic-updates
       body = await new Response(res._data as ReadableStream).text()
     }
 

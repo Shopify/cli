@@ -51,7 +51,7 @@ export function tableWidth<T extends ScalarDict>(props: TableProps<T>): number {
   return columns.reduce((width, column) => width + column.width, gaps)
 }
 
-function Table<T extends ScalarDict>({rows, columns: columnsConfiguration}: TableProps<T>) {
+const Table = <T extends ScalarDict>({rows, columns: columnsConfiguration}: TableProps<T>) => {
   const columns = tableColumns({rows, columns: columnsConfiguration})
   const headings = Object.entries(columnsConfiguration).reduce(
     (headings, [column, {header}]) => ({...headings, [column]: header ?? column}),

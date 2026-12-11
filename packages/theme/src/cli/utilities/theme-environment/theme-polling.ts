@@ -39,7 +39,6 @@ export function pollThemeEditorChanges(
     await setTimeout(POLLING_INTERVAL, undefined, {signal: options.signal})
     if (options.signal?.aborted) return
 
-    // eslint-disable-next-line require-atomic-updates
     latestChecksums = await pollRemoteJsonChanges(targetTheme, session, latestChecksums, localFileSystem, options)
       .then((checksums) => {
         failedPollingAttempts = 0

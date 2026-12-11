@@ -176,7 +176,6 @@ test.each(['success', 'single environment', 'partial failure', 'total failure', 
         })
       } finally {
         // Each test restores the process state after its asynchronous command has completed.
-        // eslint-disable-next-line require-atomic-updates
         process.exitCode = previousExitCode
       }
     })
@@ -394,7 +393,6 @@ test.each(
         expect(process.exitCode).toBe(1)
         await expect(fileExists(resolvePath(directory, '.theme-check.yml'))).resolves.toBe(false)
       } finally {
-        // eslint-disable-next-line require-atomic-updates
         process.exitCode = previousExitCode
       }
     })

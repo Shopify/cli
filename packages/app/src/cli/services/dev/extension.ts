@@ -173,7 +173,7 @@ export async function devUIExtensions(options: ExtensionDevOptions): Promise<voi
             }
           } else if (!payloadOptions.checkoutCartUrl) {
             const cartUrl = await buildCartURLIfNeeded(payloadOptions.extensions, payloadOptions.storeFqdn)
-            // eslint-disable-next-line require-atomic-updates
+
             payloadOptions.checkoutCartUrl = cartUrl
           }
           await payloadStore.addExtension(event.extension, bundlePath)

@@ -121,7 +121,6 @@ describe.each([TestPush, TestPull, TestShare])('%s', (Command) => {
             )
           })
         } finally {
-          // eslint-disable-next-line require-atomic-updates
           process.exitCode = previousExitCode
         }
       })
@@ -157,7 +156,6 @@ describe.each([TestPush, TestPull, TestShare])('%s', (Command) => {
         expect(process.exitCode).toBe(1)
       })
     } finally {
-      // eslint-disable-next-line require-atomic-updates
       process.exitCode = previousExitCode
     }
   })

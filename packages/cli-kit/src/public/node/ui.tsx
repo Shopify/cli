@@ -249,6 +249,7 @@ interface RenderFatalErrorOptions {
  *
  */
 
+// eslint-disable-next-line max-params -- Preserve the public positional options argument.
 export function renderFatalError(error: Fatal, {renderOptions}: RenderFatalErrorOptions = {}) {
   return renderOnce(<FatalError error={error} />, {logLevel: 'error', renderOptions})
 }
@@ -290,6 +291,7 @@ export interface RenderSelectPromptOptions<T> extends Omit<SelectPromptProps<T>,
  *
  */
 
+// eslint-disable-next-line max-params -- Preserve the public positional options argument.
 export async function renderSelectPrompt<T>(
   {renderOptions, isConfirmationPrompt, ...props}: RenderSelectPromptOptions<T>,
   uiDebugOptions: UIDebugOptions = defaultUIDebugOptions,
@@ -425,6 +427,7 @@ export interface RenderAutocompleteOptions<T> extends PartialBy<
  *
  */
 
+// eslint-disable-next-line max-params -- Preserve the public positional options argument.
 export async function renderAutocompletePrompt<T>(
   {renderOptions, ...props}: RenderAutocompleteOptions<T>,
   uiDebugOptions: UIDebugOptions = defaultUIDebugOptions,
@@ -489,17 +492,17 @@ interface RenderTableOptions<T extends ScalarDict> extends TableProps<T> {
  * 3   John Smith  jon@smith.com
  */
 export function renderTable<T extends ScalarDict>({renderOptions, ...props}: RenderTableOptions<T>) {
-  return renderOnce(<Table {...props} />, {renderOptions: tableRenderOptions(props, renderOptions)})
+  return renderOnce(<Table {...props} />, {renderOptions: tableRenderOptions({...props, renderOptions})})
 }
 
 // Output that isn't a terminal (a pipe, a file, a CI log) has no width, and Ink then lays the table out in 80
 // columns, squeezing headers to "Typ" and wrapping cells onto extra lines. In a terminal narrower than the table,
 // Ink wraps the cells too, and each wrap loses a character ("WEBHOOK" becomes "WEBH" and "OK"). In both cases,
 // give the table the width it needs; a terminal wraps the long lines itself and keeps every character.
-function tableRenderOptions<T extends ScalarDict>(
-  props: TableProps<T>,
-  renderOptions: RenderOptions | undefined,
-): RenderOptions | undefined {
+function tableRenderOptions<T extends ScalarDict>({
+  renderOptions,
+  ...props
+}: RenderTableOptions<T>): RenderOptions | undefined {
   if (renderOptions?.stdout) return renderOptions
   const width = tableWidth(props)
   const terminalColumns = process.stdout.columns
@@ -521,6 +524,7 @@ interface RenderTasksOptions {
  * Installing dependencies ...
  */
 
+// eslint-disable-next-line max-params -- Preserve the public positional options argument.
 export async function renderTasks<TContext>(
   tasks: Task<TContext>[],
   {renderOptions, noProgressBar}: RenderTasksOptions = {},
@@ -680,6 +684,7 @@ export interface RenderTextPromptOptions extends Omit<TextPromptProps, 'onSubmit
  *
  */
 
+// eslint-disable-next-line max-params -- Preserve the public positional options argument.
 export async function renderTextPrompt(
   {renderOptions, ...props}: RenderTextPromptOptions,
   uiDebugOptions: UIDebugOptions = defaultUIDebugOptions,
@@ -733,6 +738,7 @@ export interface RenderDangerousConfirmationPromptOptions extends Omit<Dangerous
  *
  */
 
+// eslint-disable-next-line max-params -- Preserve the public positional options argument.
 export async function renderDangerousConfirmationPrompt(
   {renderOptions, ...props}: RenderDangerousConfirmationPromptOptions,
   uiDebugOptions: UIDebugOptions = defaultUIDebugOptions,
@@ -780,6 +786,7 @@ interface KeypressOptions {
  * @param options - The keys that end the wait.
  * @returns A promise that resolves when an accepted key is pressed.
  */
+// eslint-disable-next-line max-params -- Keep the public positional arguments.
 export const keypress = async (
   stdin = process.stdin,
   uiDebugOptions: UIDebugOptions = defaultUIDebugOptions,
@@ -834,6 +841,7 @@ interface ThrowInNonTTYOptions {
   stdin?: NodeJS.ReadStream
 }
 
+// eslint-disable-next-line max-params -- Keep the shared prompt check aligned with the public debug options argument.
 function throwInNonTTY({message, stdin = undefined}: ThrowInNonTTYOptions, uiDebugOptions: UIDebugOptions) {
   if (isTTY({stdin, uiDebugOptions})) return
 
