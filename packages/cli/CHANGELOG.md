@@ -1,5 +1,7 @@
 # @shopify/cli
 
+## 5.2.4
+
 ## 5.2.3
 
 ### Patch Changes
