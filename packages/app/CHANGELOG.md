@@ -1,5 +1,16 @@
 # @shopify/app
 
+## 5.2.4
+
+### Patch Changes
+
+- Fix security scan false positives for static HTML and missed literal-prefixed dynamic HTML.
+- Updated dependencies
+  - @shopify/organizations@5.2.4
+  - @shopify/cli-kit@5.2.4
+  - @shopify/theme@5.2.4
+  - @shopify/plugin-cloudflare@5.2.4
+
 ## 5.2.3
 
 ### Patch Changes
