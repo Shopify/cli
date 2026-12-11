@@ -196,6 +196,22 @@ jobs:
         if: needs.unit-tests.result != 'success'
         run: exit 1
 
+  workflow-script-tests:
+    name: 'Workflow script tests'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.event.repository.full_name }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          fetch-depth: 1
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.DEFAULT_NODE_VERSION }}
+      - name: Test the scripts the workflows run
+        run: node --test .github/scripts/*.test.mjs
+
   e2e-local-tests:
     name: 'E2E local tests'
     needs: [type-check, bundle]
