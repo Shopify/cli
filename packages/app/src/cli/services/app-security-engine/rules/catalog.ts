@@ -381,11 +381,13 @@ export const RULE_CATALOG: RuleCatalogEntry[] = [
   },
   {
     id: 'TEXT_SETTING_HTML_SMUGGLING',
-    title: 'Text setting may be rendered as unsafe HTML',
+    title: 'Setting may render unsafe HTML or serve user-written code',
     severity: 'high',
     points: -15,
-    description: 'Investigates merchant-configurable text rendered as HTML without sanitization.',
-    fix: 'Render settings as text or sanitize with a strict allowlist.',
+    description:
+      'Investigates merchant-configurable text rendered as HTML without sanitization, and settings that store JavaScript or HTML that a user writes and serve it to storefronts, with write paths that let someone other than the store owner change them or leave no audit record.',
+    fix: 'Render settings as text or sanitize with a strict allowlist. Replace a setting that serves code with structured settings that you render escaped. Until you remove it, let only the store owner change it, and keep an audit record of every change.',
+    guide: 'https://shopify.dev/docs/apps/build/security/storefront/dont-serve-user-written-code',
     docsUrl: `${CHECK_DOCS_BASE_URL}/text-setting-html-smuggling`,
   },
   {

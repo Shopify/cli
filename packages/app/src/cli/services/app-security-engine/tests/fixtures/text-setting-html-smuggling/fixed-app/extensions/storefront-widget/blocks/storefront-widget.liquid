@@ -1,0 +1,16 @@
+{%- assign widget = app.metafields.settings.widget.value -%}
+<div
+  class="storefront-widget storefront-widget--{{ widget.layout | escape }}"
+  style="--storefront-widget-accent: {{ widget.accent_color | escape }};"
+  data-font="{{ widget.font | escape }}"
+>
+  <p class="storefront-widget__headline">{{ widget.headline | escape }}</p>
+</div>
+
+{% schema %}
+{
+  "name": "Storefront widget",
+  "target": "body",
+  "settings": []
+}
+{% endschema %}
