@@ -365,8 +365,9 @@ export const RULE_CATALOG: RuleCatalogEntry[] = [
     title: 'Authorization check may be missing',
     severity: 'high',
     points: -15,
-    description: 'Investigates authenticated handlers that may not authorize access to the requested resource.',
-    fix: 'Authorize the actor and resource after authentication.',
+    description:
+      'Investigates authenticated handlers that may not authorize access to the requested resource, and detects app proxy routes that change settings for the whole store, such as shop metafields, script tags or theme files.',
+    fix: 'Authorize the actor and resource after authentication. Change store settings only in admin routes that authenticate.admin(request) protects.',
     docsUrl: `${CHECK_DOCS_BASE_URL}/missing-authorization-check`,
   },
   {
