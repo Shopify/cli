@@ -753,16 +753,16 @@ function weakShopValidationIssue(file: SourceFile, index: number, kind: WeakShop
 export function scanUnsafeInnerHTML(files: SourceFile[]): Issue[] {
   const issues: Issue[] = []
   const sinkPatterns = [
-    /\beval\s*\(\s*(?:await\s+)?[A-Za-z_$({][^)]*\)/g,
-    /\bnew\s+Function\s*\(\s*(?:await\s+)?[A-Za-z_$({][^)]*\)/g,
-    /\.(?:innerHTML|outerHTML)\s*=\s*(?:await\s+)?[A-Za-z_$({][^;\n]*/g,
-    /\.insertAdjacentHTML\s*\([^,]+,\s*(?:await\s+)?[A-Za-z_$({][^)]*\)/g,
-    /dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:\s*(?:await\s+)?[A-Za-z_$({][^}]*/g,
-    /(?:createElement\s*\(\s*["']script["']\s*\)[\s\S]{0,300}?\.src|\bscript\.src)\s*=\s*(?:await\s+)?[A-Za-z_$({][^;\n]*/g,
+    /\beval\s*\(\s*(?:0\s*\+\s*)*(?:await\s+)?[A-Za-z_$({][^)]*\)/g,
+    /\bnew\s+Function\s*\(\s*(?:0\s*\+\s*)*(?:await\s+)?[A-Za-z_$({][^)]*\)/g,
+    /\.(?:innerHTML|outerHTML)\s*=\s*(?:0\s*\+\s*)*(?:await\s+)?[A-Za-z_$({][^;\n]*/g,
+    /\.insertAdjacentHTML\s*\([^,]+,\s*(?:0\s*\+\s*)*(?:await\s+)?[A-Za-z_$({][^)]*\)/g,
+    /dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:\s*(?:0\s*\+\s*)*(?:await\s+)?[A-Za-z_$({][^}]*/g,
+    /(?:createElement\s*\(\s*["']script["']\s*\)[\s\S]{0,300}?\.src|\bscript\.src)\s*=\s*(?:0\s*\+\s*)*(?:await\s+)?[A-Za-z_$({][^;\n]*/g,
   ]
   for (const file of files) {
     if (!isJavaScript(file)) continue
-    const source = maskCommentsAndStrings(file.content!, {preserveTemplateExpressions: true})
+    const source = maskUnsafeSinkLiterals(file.content!)
     for (const pattern of sinkPatterns) {
       pattern.lastIndex = 0
       let match = pattern.exec(source)
@@ -785,6 +785,33 @@ export function scanUnsafeInnerHTML(files: SourceFile[]): Issue[] {
     }
   }
   return [...new Map(issues.map((finding) => [`${finding.location.file}:${finding.location.line}`, finding])).values()]
+}
+
+/**
+ * Mark static literals with zero so sink whitespace cannot reach a later statement.
+ * Keep interpolated template expressions intact for matching.
+ */
+function maskUnsafeSinkLiterals(source: string): string {
+  const commentsMasked = maskComments(source)
+  const masked = maskCommentsAndStrings(source, {preserveTemplateExpressions: true}).split('')
+  const literals = /(["'])(?:\\.|(?!\1)[^\\\n])*\1|`(?:\\.|[^`\\])*`/g
+  let match = literals.exec(commentsMasked)
+  while (match) {
+    const literal = match[0]
+    let dynamic = false
+    if (literal.startsWith('`')) {
+      for (let index = 1; index < literal.length; index++) {
+        if (literal[index] === '\\') index++
+        else if (literal[index] === '$' && literal[index + 1] === '{') {
+          dynamic = true
+          break
+        }
+      }
+    }
+    if (!dynamic) masked[match.index] = '0'
+    match = literals.exec(commentsMasked)
+  }
+  return masked.join('')
 }
 
 function isJavaScript(file: SourceFile): boolean {
