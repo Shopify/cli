@@ -116,6 +116,25 @@ describe('hookStart', () => {
     }
   })
 
+  test('keeps reading the cloudflared output after the connection is established', async () => {
+    // Given
+    const writtenAfterConnecting = vi.fn()
+    vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+      const writable = options?.stdout as Writable
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Registered tunnel connection`))
+      writable.write(Buffer.from(`2023-01-30T15:38:00Z ERR Request failed`), writtenAfterConnecting)
+      writable.write(Buffer.from(`2023-01-30T15:39:00Z ERR Request failed`), writtenAfterConnecting)
+    })
+
+    // When
+    await hookStart(port)
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // Then
+    expect(writtenAfterConnecting).toHaveBeenCalledTimes(2)
+  })
+
   test('throws if a connection is established but we didnt find a URL', async () => {
     // Given
     vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
@@ -166,6 +185,34 @@ describe('hookStart', () => {
     // Then
     expect(exec).toBeCalledTimes(2)
     expect(result).toEqual({url: 'https://example.trycloudflare.com', status: 'connected'})
+  })
+
+  test('keeps the tunnel of a retry that connected once the timeout of the crashed attempt is over', async () => {
+    // Given
+    vi.useFakeTimers()
+    try {
+      vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+        await options?.externalErrorHandler?.(new Error('Process crashed'))
+      })
+      let retrySignal: AbortSignal | undefined
+      vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+        retrySignal = options?.signal
+        const writable = options?.stdout as Writable
+        writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+        writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Registered tunnel connection`))
+      })
+
+      // When
+      const tunnelClient = (await hookStart(port)).valueOrAbort()
+      await vi.advanceTimersByTimeAsync(250)
+
+      // Then
+      expect(exec).toBeCalledTimes(2)
+      expect(retrySignal?.aborted).toBe(false)
+      expect(tunnelClient.getTunnelStatus()).toEqual({url: 'https://example.trycloudflare.com', status: 'connected'})
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('if the process crashes many times, stops retrying', async () => {
