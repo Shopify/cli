@@ -824,7 +824,7 @@ function nextRouteIndex(source: string, start: number): number {
   return next.exec(source)?.index ?? source.length
 }
 
-function callContents(source: string, start: number): {text: string; end: number} | undefined {
+export function callContents(source: string, start: number): {text: string; end: number} | undefined {
   let depth = 0
   let quote: string | undefined
   for (let index = start; index < source.length; index++) {
@@ -871,7 +871,7 @@ function firstCallArgument(source: string, start: number): {text: string; end: n
 }
 
 /** Preserve offsets and string contents while blanking comments. */
-function maskComments(source: string): string {
+export function maskComments(source: string): string {
   // UTF-16 code units, not code points: blanking a surrogate pair as one space would shift every later offset.
   const characters = source.split('')
   let quote: string | undefined
@@ -917,7 +917,7 @@ function maskStringsExceptShopKeys(source: string): string {
 }
 
 /** Blank literal text while optionally retaining expressions embedded in template literals. */
-function maskCommentsAndStrings(source: string, options: {preserveTemplateExpressions?: boolean} = {}): string {
+export function maskCommentsAndStrings(source: string, options: {preserveTemplateExpressions?: boolean} = {}): string {
   return maskComments(source).replace(/(["'])(?:\\.|(?!\1)[^\\\n])*\1|`(?:\\.|[^`\\])*`/g, (literal) => {
     if (!options.preserveTemplateExpressions || !literal.startsWith('`')) return literal.replace(/[^\n]/g, ' ')
     const original = literal.split('')

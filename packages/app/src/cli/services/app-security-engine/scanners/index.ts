@@ -42,6 +42,7 @@ import {
 import {scanExpiringOfflineTokens} from '../rules/token-rules.js'
 import {scanStaticFrameAncestors} from '../rules/csp-rules.js'
 import {scanDependencyAutomation} from '../rules/dependency-automation-rules.js'
+import {scanSessionTokenClaimValidation} from '../rules/session-token-rules.js'
 import {RULE_CATALOG} from '../rules/catalog.js'
 import {redactIssue} from '../scan-artifact/index.js'
 import {createCodeExcerpts, withCodeExcerpts, type SourceTextReader} from '../results/code-excerpt.js'
@@ -222,6 +223,7 @@ const DETERMINISTIC_CHECK_DEFINITIONS: ReadonlyArray<DeterministicCheckDefinitio
     requires: 'embedded_app',
   },
   jsCheck('WEAK_SHOP_VALIDATION', (context) => scanWeakShopValidation(context.sourceFiles), 'source', 2),
+  jsCheck('SESSION_TOKEN_CLAIM_VALIDATION', (context) => scanSessionTokenClaimValidation(context.sourceFiles)),
 ]
 
 function unsafeInnerHtmlRunner(context: ScanContext): RunnerResult {

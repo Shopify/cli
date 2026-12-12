@@ -34,6 +34,7 @@ const ACTIVE_IDS = [
   'MISSING_AUTHORIZATION_CHECK',
   'STATIC_FRAME_ANCESTORS',
   'WEAK_SHOP_VALIDATION',
+  'SESSION_TOKEN_CLAIM_VALIDATION',
 ].sort()
 
 const source = (content: string, path = 'app/routes/example.tsx'): SourceFile => ({
