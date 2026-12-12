@@ -163,6 +163,17 @@ export const RULE_CATALOG: RuleCatalogEntry[] = [
     docsUrl: `${CHECK_DOCS_BASE_URL}/eol-api-version`,
   },
   {
+    id: 'SESSION_TOKEN_CLAIM_VALIDATION',
+    title: 'Session token claims not fully validated',
+    severity: 'high',
+    points: -20,
+    description:
+      'Detects session token verification that checks the signature but not exp, nbf, aud, or the shop in iss and dest.',
+    fix: "Use the Shopify app library's session token validation, or check every claim and take the shop only from dest.",
+    guide: 'https://shopify.dev/docs/apps/build/authentication-authorization/session-tokens',
+    docsUrl: `${CHECK_DOCS_BASE_URL}/session-token-claim-validation`,
+  },
+  {
     id: 'WEAK_SHOP_VALIDATION',
     title: 'Shop domain validation regex is not anchored',
     severity: 'high',
