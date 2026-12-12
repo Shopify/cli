@@ -1,5 +1,5 @@
 /* eslint-disable tsdoc/syntax */
-import {FileWatcher, OutputContextOptions} from './file-watcher.js'
+import {FileWatcher, OutputContextOptions, WatcherEvent} from './file-watcher.js'
 import {handleWatcherEvents} from './app-event-watcher-handler.js'
 import {AppLinkedInterface} from '../../../models/app/app.js'
 import {ExtensionInstance} from '../../../models/extensions/extension-instance.js'
@@ -95,6 +95,7 @@ export class AppEventWatcher extends EventEmitter {
   private readonly appURL?: string
   private started = false
   private ready = false
+  private pendingFileChanges: Promise<void> = Promise.resolve()
   private initialEvents: ExtensionEvent[] = []
   private fileWatcher?: FileWatcher
 
@@ -126,31 +127,8 @@ export class AppEventWatcher extends EventEmitter {
 
     this.fileWatcher = this.fileWatcher ?? new FileWatcher(this.app, this.options)
     this.fileWatcher.onChange((events) => {
-      handleWatcherEvents(events, this.app, this.options)
-        .then(async (appEvent) => {
-          if (appEvent?.extensionEvents.length === 0) outputDebug('Change detected, but no extensions were affected')
-          if (!appEvent) return
-
-          this.app = appEvent.app
-          if (appEvent.appWasReloaded) this.fileWatcher?.updateApp(this.app)
-          await this.rescanImports(appEvent)
-
-          // Find affected created/updated extensions and build them
-          const buildableEvents = appEvent.extensionEvents.filter((extEvent) => extEvent.type !== EventType.Deleted)
-
-          // Build the created/updated extensions and update the extension events with the build result
-          await this.buildExtensions(buildableEvents)
-
-          // Generate the extension types after building the extensions so new imports are included
-          // Skip if the app was reloaded, as generateExtensionTypes was already called during reload
-          if (!appEvent.appWasReloaded) {
-            await this.app.generateExtensionTypes()
-          }
-
-          // Find deleted extensions and delete their previous build output
-          await this.deleteExtensionsBuildOutput(appEvent)
-          this.emit('all', appEvent)
-        })
+      this.pendingFileChanges = this.pendingFileChanges
+        .then(() => this.handleFileWatcherChange(events))
         .catch((error) => {
           this.emit('error', error)
         })
@@ -195,6 +173,32 @@ export class AppEventWatcher extends EventEmitter {
     // eslint-disable-next-line @typescript-eslint/no-misused-promises
     this.addListener('error', listener)
     return this
+  }
+
+  private async handleFileWatcherChange(events: WatcherEvent[]) {
+    const appEvent = await handleWatcherEvents(events, this.app, this.options)
+    if (appEvent?.extensionEvents.length === 0) outputDebug('Change detected, but no extensions were affected')
+    if (!appEvent) return
+
+    this.app = appEvent.app
+    if (appEvent.appWasReloaded) this.fileWatcher?.updateApp(this.app)
+    await this.rescanImports(appEvent)
+
+    // Find affected created/updated extensions and build them
+    const buildableEvents = appEvent.extensionEvents.filter((extEvent) => extEvent.type !== EventType.Deleted)
+
+    // Build the created/updated extensions and update the extension events with the build result
+    await this.buildExtensions(buildableEvents)
+
+    // Generate the extension types after building the extensions so new imports are included
+    // Skip if the app was reloaded, as generateExtensionTypes was already called during reload
+    if (!appEvent.appWasReloaded) {
+      await this.app.generateExtensionTypes()
+    }
+
+    // Find deleted extensions and delete their previous build output
+    await this.deleteExtensionsBuildOutput(appEvent)
+    this.emit('all', appEvent)
   }
 
   /**
