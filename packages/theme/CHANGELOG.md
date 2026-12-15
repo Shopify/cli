@@ -1,5 +1,13 @@
 # @shopify/theme
 
+## 5.2.5
+
+### Patch Changes
+
+- Show an error when `.shopify`, or a file that the CLI writes in it, isn't a regular folder or file
+- Updated dependencies
+  - @shopify/cli-kit@5.2.5
+
 ## 5.2.4
 
 ### Patch Changes

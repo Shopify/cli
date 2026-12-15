@@ -1,5 +1,11 @@
 # @shopify/cli-kit
 
+## 5.2.5
+
+### Patch Changes
+
+- Show an error when `.shopify`, or a file that the CLI writes in it, isn't a regular folder or file
+
 ## 5.2.4
 
 ## 5.2.3
