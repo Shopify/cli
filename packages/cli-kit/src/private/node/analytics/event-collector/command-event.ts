@@ -45,6 +45,10 @@ export interface EventCollectorOnlyData {
   graphql_execute?: Sensitive['graphqlExecute']
   /** `true` when the command's error messages can quote user data. The event then leaves the messages out. */
   withholds_error_message?: boolean
+  /** The declared names of the flags that oclif parsed from the command line, without `--` and without values. */
+  command_line_flags?: string[]
+  /** The declared names of the flags that oclif applied from the environment file, without `--` and without values. */
+  environment_file_flags?: string[]
 }
 
 const commandFamilies: {[topic: string]: string} = {
@@ -131,12 +135,13 @@ export function buildCliCommandEvent(source: CommandEventSource): JsonMap {
     last_graphql_request_id: text(data.cmd_all_last_graphql_request_id, 128),
     graphql_request_ids: textList(data.request_ids, 100, 128),
     runtime: runtime(data),
-    environment: environment(data),
+    environment: environment(data, source.sensitive),
     invocation: invocation(data),
     agent: agent(source.sensitive.env_shopify_variables),
     auto_upgrade: autoUpgrade(data),
     app_project: appProject(data),
     app_command: appCommand(data),
+    flags: commandFlags(source.eventCollector),
     ...commandDetail(source, commandFamily),
   }
 }
@@ -161,6 +166,7 @@ function eventAuthMethod(source: CommandEventSource): string {
 }
 
 export type PublicData = CommandEventSource['public']
+type SensitiveData = CommandEventSource['sensitive']
 interface DetailBranch {
   [field: string]: JsonMap
 }
@@ -175,7 +181,7 @@ function runtime(data: PublicData): JsonMap {
   }
 }
 
-function environment(data: PublicData): JsonMap | undefined {
+function environment(data: PublicData, sensitive: SensitiveData): JsonMap | undefined {
   return message({
     is_ci: data.env_ci ?? undefined,
     ci_platform: text(data.env_ci_platform, 64),
@@ -191,6 +197,7 @@ function environment(data: PublicData): JsonMap | undefined {
     build_repository: text(data.env_build_repository, 128),
     custom_plugin_installed: bool(data.env_plugin_installed_any_custom),
     shopify_plugins: textList(parseJson(data.env_plugin_installed_shopify), 50, 128),
+    installed_plugins: installedPlugins(sensitive.env_plugin_installed_all),
   })
 }
 
@@ -298,6 +305,47 @@ function configFiles(
       linked: fileName === linkedConfigName,
     }))
   return files.length > 0 ? files : undefined
+}
+
+// The name rules of npm for a new package: lowercase URL-safe characters, with an optional scope.
+const npmPackageNamePattern = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/
+
+/**
+ * Returns the names of the installed plugins that are valid npm package names, of up to 214 characters. A plugin's name
+ * comes from its `package.json`, and a linked plugin's `package.json` can hold any text.
+ *
+ * @param value - The plugin names, as a JSON array.
+ * @returns The first 100 valid names.
+ */
+function installedPlugins(value: string | null | undefined): string[] | undefined {
+  const names = parseJson(value)
+  if (!Array.isArray(names)) return undefined
+  const packageNames = names.filter(
+    (name): name is string => typeof name === 'string' && name.length <= 214 && npmPackageNamePattern.test(name),
+  )
+  return textList(packageNames, 100, 214)
+}
+
+/**
+ * Returns the flags that the command received: the command line flags first, then the flags that the command applied
+ * from its environment file. oclif parsed both, so each name is a flag that the command declares, and the event never
+ * reads the command line or the environment file. The schema allows names of up to 64 characters, and a name that is
+ * longer is left out, because a cut name names no flag.
+ *
+ * @param data - The data for the event collector only.
+ * @returns The first 100 flags, in the order that the command received them.
+ */
+function commandFlags(data: EventCollectorOnlyData | undefined): JsonMap[] | undefined {
+  const flags = [
+    ...flagNames(data?.command_line_flags).map((name) => ({name, source: 'FLAG_SOURCE_ARGV'})),
+    ...flagNames(data?.environment_file_flags).map((name) => ({name, source: 'FLAG_SOURCE_ENVIRONMENT_FILE'})),
+  ].filter(({name}) => name.length <= 64)
+  return flags.length > 0 ? flags.slice(0, 100) : undefined
+}
+
+function flagNames(names: unknown): string[] {
+  if (!Array.isArray(names)) return []
+  return names.filter((name): name is string => typeof name === 'string' && name.length > 0).map((name) => `--${name}`)
 }
 
 // The schema allows only one command detail, which must match the command family. The function returns the first

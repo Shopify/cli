@@ -1,5 +1,5 @@
 import {isDevelopment} from './context/local.js'
-import {addPublicMetadata} from './metadata.js'
+import {addPublicMetadata, addSensitiveMetadata} from './metadata.js'
 import {AbortError} from './error.js'
 import {
   commandEventOutputMode,
@@ -8,7 +8,7 @@ import {
   runWithCommandEvents,
   runWithCommandEventsForCommand,
 } from './command-events.js'
-import {outputContent, outputResult, outputToken} from './output.js'
+import {outputContent, outputDebug, outputResult, outputToken} from './output.js'
 import {setCurrentSessionAlias} from './session.js'
 import {terminalSupportsPrompting} from './system.js'
 import {hashString} from './crypto.js'
@@ -185,6 +185,7 @@ abstract class BaseCommand extends Command {
     argv?: string[],
   ): Promise<ParserOutput<TFlags, TGlobalFlags, TArgs> & {argv: string[]}> {
     const parsed = await super.parse<TFlags, TGlobalFlags, TArgs>(options, argv)
+    await addFlagNamesToAnalytics({commandLineFlagNames: commandLineFlagNames(parsed.raw)})
     const result = await this.resultWithEnvironment<TFlags, TGlobalFlags, TArgs>(parsed, options, argv)
     return this.runWithParsedOutput(result.flags, async () => {
       await setCurrentSessionAlias(result.flags['auth-alias'])
@@ -351,6 +352,9 @@ ${explanation} in non-interactive terminal environments, such as a CI environmen
       ...argsFromEnvironment<TFlags, TGlobalFlags, TArgs>(normalizedEnvironment, options, noDefaultsResult.flags),
       ...(isDefaultEnvironment ? ['--environment', 'default'] : []),
     ])
+    await addFlagNamesToAnalytics({
+      environmentFileFlagNames: environmentFlagsApplied(noDefaultsResult.flags, result.flags, environment),
+    })
 
     // Report successful application of the environment.
     const report = () =>
@@ -394,13 +398,66 @@ export async function addFromParsedFlags(flags: {path?: string; verbose?: boolea
 }
 
 /**
- * Any flag which is:
+ * Adds flag names to the analytics metadata. Analytics must not change the outcome of the command, so a failure only
+ * writes a debug message.
+ *
+ * @param flagNames - The flag names to add.
+ */
+async function addFlagNamesToAnalytics(flagNames: {
+  commandLineFlagNames?: string[]
+  environmentFileFlagNames?: string[]
+}): Promise<void> {
+  try {
+    await addSensitiveMetadata(() => flagNames)
+    // eslint-disable-next-line no-catch-all/no-catch-all
+  } catch (error) {
+    outputDebug(
+      `Unable to record the flag names for analytics: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+}
+
+/**
+ * Returns the names of the flags that oclif matched on the command line, each name once. oclif gives each matched flag
+ * its declared name, so a short name, an alias or a `--no-` form gives the name of the flag, and an argument that
+ * matches no declared flag gives no name.
+ *
+ * @param tokens - The tokens that oclif parsed from the command line.
+ * @returns The declared flag names, in the order of the command line.
+ */
+function commandLineFlagNames(tokens: ParserOutput['raw']): string[] {
+  const names = tokens.flatMap((token) => (token.type === 'flag' ? [token.flag] : []))
+  return Array.from(new Set(names))
+}
+
+/**
+ * Returns the names of the flags that the environment applied to the command. Any flag which is:
  *
  * 1. Present in the final set of flags
  * 2. Specified in the environment
  * 3. Not specified by the user as a command line argument
  *
- * should be reported.
+ * was applied from the environment.
+ *
+ * @param noDefaultsFlags - The flags parsed from the command line, without defaults.
+ * @param flagsWithEnvironments - The flags parsed from the command line and the environment.
+ * @param environment - The environment's settings.
+ * @returns The names of the flags that the environment applied.
+ */
+function environmentFlagsApplied(
+  noDefaultsFlags: FlagOutput,
+  flagsWithEnvironments: FlagOutput,
+  environment: JsonMap,
+): string[] {
+  return Object.keys(flagsWithEnvironments).filter((name) => {
+    const userSpecifiedThisFlag = Object.prototype.hasOwnProperty.call(noDefaultsFlags, name)
+    const environmentContainsFlag = Object.prototype.hasOwnProperty.call(environment, name)
+    return !userSpecifiedThisFlag && environmentContainsFlag
+  })
+}
+
+/**
+ * Reports the flags that the environment applied (see `environmentFlagsApplied`).
  *
  * It doesn't matter if the environment flag's value was the same as the default; from
  * the user's perspective, they want to know their environment was applied.
@@ -416,13 +473,10 @@ function reportEnvironmentApplication<
   environment: JsonMap,
 ): void {
   const changes: JsonMap = {}
-  for (const [name, value] of Object.entries(flagsWithEnvironments)) {
-    const userSpecifiedThisFlag = Object.prototype.hasOwnProperty.call(noDefaultsFlags, name)
-    const environmentContainsFlag = Object.prototype.hasOwnProperty.call(environment, name)
-    if (!userSpecifiedThisFlag && environmentContainsFlag) {
-      const valueToReport = name === 'password' || name === 'store-password' ? `********${value.substr(-4)}` : value
-      changes[name] = valueToReport
-    }
+  for (const name of environmentFlagsApplied(noDefaultsFlags, flagsWithEnvironments, environment)) {
+    const value = flagsWithEnvironments[name]
+    const valueToReport = name === 'password' || name === 'store-password' ? `********${value.substr(-4)}` : value
+    changes[name] = valueToReport
   }
   if (Object.keys(changes).length === 0) return
 

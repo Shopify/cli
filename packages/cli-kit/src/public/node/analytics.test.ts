@@ -93,7 +93,11 @@ describe('event tracking', () => {
   afterEach(async () => {
     vi.useRealTimers()
     setLastSeenUserIdAfterAuth('', undefined)
-    await addSensitiveMetadata(() => ({graphqlExecute: undefined}))
+    await addSensitiveMetadata(() => ({
+      graphqlExecute: undefined,
+      commandLineFlagNames: undefined,
+      environmentFileFlagNames: undefined,
+    }))
   })
 
   async function inProjectWithFile(
@@ -542,6 +546,44 @@ describe('event tracking', () => {
             allow_mutations_flag_used: true,
             operation_type: 'mutation',
           },
+        },
+      })
+    })
+  })
+
+  test('sends the names of the flags that oclif parsed to the event collector only', async () => {
+    await inProjectWithFile('package.json', async (args, storage) => {
+      // Given
+      const commandContent = {command: 'push', topic: 'theme'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(true)
+      await addSensitiveMetadata(() => ({
+        commandLineFlagNames: ['path', 'environment'],
+        environmentFileFlagNames: ['store', 'password'],
+      }))
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+
+      // When
+      await reportAnalyticsEvent({config, exitMode: 'ok'}, storage)
+      vi.mocked(eventCollectorAnalyticsEnabled).mockReturnValue(false)
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const [, monorailPublic, monorailSensitive] = publishEventMock.mock.calls[0]!
+      expect(JSON.stringify(publishEventMock.mock.calls[0])).not.toMatch(
+        /commandLineFlagNames|environmentFileFlagNames|command_line_flags|environment_file_flags/,
+      )
+      expect(publishEventCollectorMock).toHaveBeenCalledWith({
+        public: monorailPublic,
+        sensitive: monorailSensitive,
+        eventCollector: {
+          device_install_id: installId,
+          command_line_flags: ['path', 'environment'],
+          environment_file_flags: ['store', 'password'],
         },
       })
     })

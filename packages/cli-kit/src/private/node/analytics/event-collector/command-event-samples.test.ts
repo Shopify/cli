@@ -70,6 +70,27 @@ function commandEventSamples(): {[name: string]: CommandEventSource} {
         {cmd_dev_tunnel_custom: 'https://my-tunnel.example.com/path?token=secret#frag'},
       ),
     ],
+    [
+      'theme push with flags from the command line and the environment file, and installed plugins',
+      {
+        ...commandEventSource(
+          {command: 'theme push', cmd_all_topic: 'theme', cmd_dev_tunnel_type: undefined},
+          {
+            args: '--environment sample-environment --only templates/index.json --nodelete -f',
+            cmd_all_environment_flags: JSON.stringify({
+              store: 'sample-store.myshopify.com',
+              password: 'sample-password',
+              ignore: ['config/settings_data.json'],
+            }),
+            env_plugin_installed_all: JSON.stringify(['@shopify/cli', '@shopify/theme', 'sample-custom-plugin']),
+          },
+        ),
+        eventCollector: {
+          command_line_flags: ['environment', 'only', 'nodelete', 'force'],
+          environment_file_flags: ['store', 'password', 'ignore'],
+        },
+      },
+    ],
     ['every text and list over its limit', overBoundsCommandSource()],
   ])
 }
