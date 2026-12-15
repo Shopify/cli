@@ -1,4 +1,9 @@
-import {UIExtensionPayload, ExtensionsEndpointPayload, DevNewExtensionPointSchema} from './models.js'
+import {
+  UIExtensionPayload,
+  UIExtensionPayloadUpdate,
+  ExtensionsEndpointPayload,
+  DevNewExtensionPointSchema,
+} from './models.js'
 import {ExtensionDevOptions} from '../../extension.js'
 import {AssetResolver, getUIExtensionPayload, isNewExtensionPointsSchema} from '../payload.js'
 import {buildAppURLForMobile, buildAppURLForWeb} from '../../../../utilities/app/app-url.js'
@@ -112,18 +117,21 @@ export class ExtensionsPayloadStore extends EventEmitter {
     this.emitUpdate([])
   }
 
-  updateExtensions(extensions: UIExtensionPayload[]) {
+  updateExtensions(extensions: UIExtensionPayloadUpdate[]) {
     const updatedExtensionsPayload = this.rawPayload.extensions.map((rawPayloadExtension) => {
       const foundExtension = extensions.find((ext) => ext.uuid === rawPayloadExtension.uuid)
 
       if (foundExtension) {
+        const {extensionPoints, ...rest} = foundExtension
+
         // We can't do a simple union or replacement when it comes to extension points array
-        // We need special logic to merge extension points only when the target matches
+        // We need special logic to merge extension points only when the target matches.
+        // An extension that lists its extension points by name has none a client may change.
         if (
-          isNewExtensionPointsSchema(foundExtension.extensionPoints) &&
+          isNewExtensionPointsSchema(extensionPoints) &&
           isNewExtensionPointsSchema(rawPayloadExtension.extensionPoints)
         ) {
-          const foundExtensionPointsPayloadMap = foundExtension.extensionPoints.reduce<{
+          const foundExtensionPointsPayloadMap = extensionPoints.reduce<{
             [key: string]: DevNewExtensionPointSchema
           }>((acc, ex) => {
             return {...acc, [ex.target]: ex}
@@ -131,7 +139,7 @@ export class ExtensionsPayloadStore extends EventEmitter {
 
           rawPayloadExtension.extensionPoints = deepMergeObjects(
             rawPayloadExtension.extensionPoints,
-            foundExtension.extensionPoints,
+            extensionPoints,
             (destinationArray) => {
               return (destinationArray as DevNewExtensionPointSchema[]).map((extensionPoint) => {
                 const extensionPointPayload = foundExtensionPointsPayloadMap[extensionPoint.target]
@@ -142,12 +150,9 @@ export class ExtensionsPayloadStore extends EventEmitter {
               })
             },
           )
-
-          const {extensionPoints, ...rest} = foundExtension
-          return deepMergeObjects(rawPayloadExtension, rest)
         }
 
-        return deepMergeObjects(rawPayloadExtension, foundExtension)
+        return deepMergeObjects(rawPayloadExtension, rest)
       }
 
       return rawPayloadExtension
