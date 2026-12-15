@@ -4,6 +4,7 @@ import {cwd} from './path.js'
 import * as metadata from './metadata.js'
 import {renderWarning} from './ui.js'
 import {JsonMap} from '../../private/common/json.js'
+import {redactCredentialFlagValues} from '../../private/node/analytics/redact.js'
 
 export type Environments = Record<string, JsonMap>
 
@@ -63,7 +64,7 @@ export async function loadEnvironment(
   }
 
   await metadata.addSensitiveMetadata(() => ({
-    environmentFlags: JSON.stringify(environment),
+    environmentFlags: JSON.stringify(redactCredentialFlagValues(environment)),
   }))
 
   return environment

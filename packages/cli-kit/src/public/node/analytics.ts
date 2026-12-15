@@ -13,7 +13,12 @@ import {
   RuntimeData,
 } from '../../private/node/analytics/storage.js'
 import {getEnvironmentData, getSensitiveEnvironmentData} from '../../private/node/analytics.js'
-import {redactShopifyTokens} from '../../private/node/analytics/redact.js'
+import {
+  redactCredentialFlagArgumentValuesInText,
+  redactCredentialFlagArguments,
+  redactCredentialFlagsInSerializedJson,
+  redactShopifyTokens,
+} from '../../private/node/analytics/redact.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {recordMetrics} from '../../private/node/otel-metrics.js'
 import {
@@ -313,9 +318,10 @@ async function buildPayload({
       request_ids: requestIdsCollection.getRequestIds(),
     },
     sensitive: {
-      args: startArgs.join(' '),
+      args: redactCredentialFlagArguments(startArgs).join(' '),
       cmd_all_environment_flags: environmentFlags,
-      error_message: errorMessage,
+      error_message:
+        errorMessage === undefined ? undefined : redactCredentialFlagArgumentValuesInText(errorMessage, startArgs),
       ...internalPluginsSensitive,
       ...sensitiveEnvironmentData,
       metadata: JSON.stringify({
@@ -391,16 +397,14 @@ function getEventCollectorOnlyDataOrSkip(
 
 function sanitizePayload<T>(payload: T): T {
   const payloadString = JSON.stringify(payload)
-  // Redaction runs on the serialized payload, so a flag value that was quoted arrives with its quotes
-  // escaped. Every flag rule below matches that escaped form first, and its bare-value alternative
-  // treats a JSON escape as part of the value, so a value can never be redacted only halfway or leave
-  // behind a string that no longer parses.
-  const sanitizedPayloadString = redactShopifyTokens(payloadString)
-    .replace(/(--store-password(?:=|\s+))(?:\\"[^"\\]*\\"|'[^']*'|(?:\\.|[^\s"\\])+)/g, '$1*****')
-    .replace(/((?:store-password|SHOPIFY_FLAG_STORE_PASSWORD)\\?":\\?")[^"\\]*/g, '$1*****')
-    .replace(/(--signup(?:=|\s+))(?:\\"[^"\\]*\\"|'[^']*'|(?:\\.|[^\s"\\])+)/g, '$1*****')
-    .replace(/((?:signup|SHOPIFY_FLAG_SIGNUP)\\?":\\?")[^"\\]*/g, '$1*****')
-    .replace(/(?<![\w-])(signup=)[^&\s"'\\]+/g, '$1*****')
+  // Before serialization, the command-line arguments, the error message and the environment flags have each credential
+  // value masked whole, because a value can hold spaces, quotes or backslashes. On the serialized payload,
+  // `redactCredentialFlagsInSerializedJson` masks the same flags in the rest of the payload, and the last rule masks a
+  // `signup` value in a URL.
+  const sanitizedPayloadString = redactCredentialFlagsInSerializedJson(redactShopifyTokens(payloadString)).replace(
+    /(?<![\w-])(signup=)[^&\s"'\\]+/g,
+    '$1*****',
+  )
   return JSON.parse(sanitizedPayloadString)
 }
 
