@@ -122,6 +122,7 @@
     }
   },
   "resolutions": {
+    "axios@>=1.0.0 <1.21.0": "1.21.0",
     "@changesets/apply-release-plan>prettier": "3.7.1",
     "@changesets/write>prettier": "3.7.1",
     "@types/react": "18.3.12",
