@@ -9,6 +9,9 @@ import {cwd, joinPath, resolvePath} from '@shopify/cli-kit/node/path'
 import {metafieldDefinitionsByOwnerType} from '@shopify/cli-kit/node/themes/api'
 import {writeFileSync} from '@shopify/cli-kit/node/fs'
 import {getOrCreateHiddenShopifyFolder} from '@shopify/cli-kit/node/hidden-folder'
+import {AbortError} from '@shopify/cli-kit/node/error'
+import {outputContent, outputToken} from '@shopify/cli-kit/node/output'
+import {lstat} from 'node:fs/promises'
 
 interface MetafieldsPullOptions {
   path: string
@@ -137,6 +140,25 @@ async function writeMetafieldDefinitionsToFile(path: string, content: unknown) {
   const filePath = joinPath(shopifyDirectory, 'metafields.json')
   const fileContent = JSON.stringify(content, null, 2)
 
+  await assertNotSymbolicLinkOrSpecialFile(filePath)
   writeFileSync(filePath, fileContent)
   return filePath
+}
+
+/**
+ * Allows the write only when the path doesn't exist or is a regular file. lstat doesn't follow symbolic links.
+ */
+async function assertNotSymbolicLinkOrSpecialFile(filePath: string) {
+  try {
+    const stats = await lstat(filePath)
+    if (stats.isFile()) return
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+
+  throw new AbortError(
+    outputContent`Refusing to write metafield definitions to ${outputToken.path(filePath)} because it isn't a regular file. It might be a symbolic link.`,
+    'Remove it, then run the command again.',
+  )
 }

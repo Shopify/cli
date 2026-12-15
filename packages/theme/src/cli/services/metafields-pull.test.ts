@@ -6,8 +6,10 @@ import {ensureThemeStore} from '../utilities/theme-store.js'
 import {AdminSession, ensureAuthenticatedThemes} from '@shopify/cli-kit/node/session'
 import {mockAndCaptureOutput} from '@shopify/cli-kit/node/testing/output'
 import {metafieldDefinitionsByOwnerType} from '@shopify/cli-kit/node/themes/api'
+import {AbortError} from '@shopify/cli-kit/node/error'
+import {joinPath} from '@shopify/cli-kit/node/path'
 import {describe, test, vi, beforeEach, expect, afterEach} from 'vitest'
-import {fileExists, inTemporaryDirectory, readFile} from '@shopify/cli-kit/node/fs'
+import {fileExists, inTemporaryDirectory, mkdir, readFile, readdir, symlink, writeFile} from '@shopify/cli-kit/node/fs'
 
 vi.mock('../utilities/theme-store.js')
 vi.mock('../utilities/theme-fs.js')
@@ -144,6 +146,49 @@ describe('metafields-pull', () => {
       await expect(fileExists(filePath)).resolves.toBe(false)
       expect(capturedOutput.info()).toBeFalsy()
       expect(capturedOutput.error()).toContain('Failed to fetch metafield definitions.')
+    })
+  })
+
+  test('refuses to write metafields.json through a symbolic link and leaves its target unchanged', async () => {
+    // Given
+    vi.mocked(metafieldDefinitionsByOwnerType).mockImplementation((_type: any, _session: AdminSession) => {
+      return Promise.resolve([fakeMetafieldDefinition])
+    })
+
+    await inTemporaryDirectory(async (themeDirectory) => {
+      await inTemporaryDirectory(async (externalDirectory) => {
+        const targetPath = joinPath(externalDirectory, 'inert.txt')
+        await writeFile(targetPath, 'unchanged')
+        await mkdir(joinPath(themeDirectory, '.shopify'))
+        await symlink(targetPath, metafieldDefinitionPath(themeDirectory))
+
+        // When
+        const result = metafieldsPull({path: themeDirectory})
+
+        // Then
+        await expect(result).rejects.toBeInstanceOf(AbortError)
+        await expect(readFile(targetPath)).resolves.toBe('unchanged')
+      })
+    })
+  })
+
+  test('refuses to write through a .shopify folder that is a symbolic link', async () => {
+    // Given
+    vi.mocked(metafieldDefinitionsByOwnerType).mockImplementation((_type: any, _session: AdminSession) => {
+      return Promise.resolve([fakeMetafieldDefinition])
+    })
+
+    await inTemporaryDirectory(async (themeDirectory) => {
+      await inTemporaryDirectory(async (externalDirectory) => {
+        await symlink(externalDirectory, joinPath(themeDirectory, '.shopify'))
+
+        // When
+        const result = metafieldsPull({path: themeDirectory})
+
+        // Then
+        await expect(result).rejects.toBeInstanceOf(AbortError)
+        await expect(readdir(externalDirectory)).resolves.toEqual([])
+      })
     })
   })
 
