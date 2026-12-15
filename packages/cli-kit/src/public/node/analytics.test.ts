@@ -18,11 +18,13 @@ import {
   macAddress,
   themeToken,
 } from './context/local.js'
-import {inTemporaryDirectory, touchFile, mkdir} from './fs.js'
+import {inTemporaryDirectory, touchFile, mkdir, writeFile} from './fs.js'
 import {joinPath, dirname} from './path.js'
 import {MONORAIL_COMMAND_TOPIC, publishMonorailEvent} from './monorail.js'
 import {mockAndCaptureOutput} from './testing/output.js'
 import {addPublicMetadata, addSensitiveMetadata} from './metadata.js'
+import {loadEnvironment} from './environments.js'
+import {encodeToml} from './toml/codec.js'
 import {sendErrorToBugsnag} from './error-handler.js'
 import {hashString, nonRandomUUID, randomUUID} from './crypto.js'
 import {exec, isInsideContainer, readStdinString} from './system.js'
@@ -31,6 +33,7 @@ import {LocalStorage} from './local-storage.js'
 import * as store from '../../private/node/analytics/storage.js'
 import {startAnalytics} from '../../private/node/analytics.js'
 import {reportingRateLimit} from '../../private/node/constants.js'
+import {CREDENTIAL_FLAGS} from '../../private/node/analytics/redact.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {setLastSeenAuthMethod, setLastSeenUserIdAfterAuth} from '../../private/node/session.js'
 import {setCurrentSessionId, type ConfSchema} from '../../private/node/conf-store.js'
@@ -1459,6 +1462,396 @@ describe('event tracking', () => {
       expect(sensitivePayload.args).toContain('--password *****')
       expect(sensitivePayload.error_message).toBe('Invalid value "*****" for header "X-Shopify-Access-Token"')
       expect(JSON.stringify(publishEventMock.mock.calls[0])).not.toContain('shpat_')
+    })
+  })
+
+  test('does not send theme passwords or app client secrets passed as command arguments to Monorail', async () => {
+    await inProjectWithFile('package.json', async (args) => {
+      // Given
+      const commandContent = {command: 'push', topic: 'theme'}
+      const argsWithCredentials = args.concat([
+        '--password',
+        'shpat_synthetic0admin0token',
+        '--password=synthetic-theme-access-password',
+        '--client-secret',
+        'synthetic-client-secret-one',
+        '--client-secret=synthetic-client-secret-two',
+      ])
+      await startAnalytics({commandContent, args: argsWithCredentials, currentTime: currentDate.getTime() - 100})
+
+      // When
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      await reportAnalyticsEvent({config, exitMode: 'ok'})
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const sensitivePayload = publishEventMock.mock.calls[0]![2]
+      expect(sensitivePayload.args).toContain(
+        '--password ***** --password=***** --client-secret ***** --client-secret=*****',
+      )
+      expect(JSON.stringify(sensitivePayload)).not.toContain('synthetic')
+    })
+  })
+
+  test('does not send theme passwords or app client secrets quoted in an error message to Monorail', async () => {
+    await inProjectWithFile('package.json', async (args) => {
+      // Given
+      const commandContent = {command: 'trigger', topic: 'app webhook'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+
+      // When
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      await reportAnalyticsEvent({
+        config,
+        errorMessage: 'Command failed: shopify app webhook trigger --client-secret "synthetic secret" --password x1',
+        exitMode: 'unexpected_error',
+      })
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const sensitivePayload = publishEventMock.mock.calls[0]![2]
+      expect(sensitivePayload.error_message).toBe(
+        'Command failed: shopify app webhook trigger --client-secret ***** --password *****',
+      )
+    })
+  })
+
+  test('does not send theme password or app client secret environment flags to Monorail', async () => {
+    await inProjectWithFile('package.json', async (args) => {
+      const commandContent = {command: 'push', topic: 'theme'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      await addSensitiveMetadata(() => ({
+        environmentFlags: JSON.stringify({
+          store: 'example.myshopify.com',
+          password: 'shpat_synthetic0admin0token',
+          'client-secret': 'synthetic-client-secret',
+        }),
+      }))
+
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      await reportAnalyticsEvent({config, exitMode: 'ok'})
+      await sendReportedAnalyticsPayload()
+
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      expect(publishEventMock.mock.calls[0]![2]).toMatchObject({
+        cmd_all_environment_flags: JSON.stringify({
+          store: 'example.myshopify.com',
+          password: '*****',
+          'client-secret': '*****',
+        }),
+      })
+    })
+  })
+
+  test('does not send environment variables that carry theme passwords or app client secrets to Monorail', async () => {
+    await inProjectWithFile('package.json', async (args) => {
+      const commandContent = {command: 'push', topic: 'theme'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      await addSensitiveMetadata(() => ({
+        environmentFlags: JSON.stringify({
+          SHOPIFY_CLI_THEME_TOKEN: 'synthetic-theme-token',
+          SHOPIFY_FLAG_PASSWORD: 'synthetic-theme-password',
+          SHOPIFY_FLAG_CLIENT_SECRET: 'synthetic-client-secret',
+        }),
+      }))
+
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      await reportAnalyticsEvent({config, exitMode: 'ok'})
+      await sendReportedAnalyticsPayload()
+
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      expect(publishEventMock.mock.calls[0]![2]).toMatchObject({
+        cmd_all_environment_flags: JSON.stringify({
+          SHOPIFY_CLI_THEME_TOKEN: '*****',
+          SHOPIFY_FLAG_PASSWORD: '*****',
+          SHOPIFY_FLAG_CLIENT_SECRET: '*****',
+        }),
+      })
+    })
+  })
+
+  test('does not send a custom GraphiQL key to Monorail', async () => {
+    await inProjectWithFile('package.json', async (args) => {
+      // Given
+      const commandContent = {command: 'dev', topic: 'app'}
+      const argsWithKey = args.concat(['--graphiql-key', 'synthetic-key-one', '--graphiql-key=synthetic-key-two'])
+      await startAnalytics({commandContent, args: argsWithKey, currentTime: currentDate.getTime() - 100})
+      await addSensitiveMetadata(() => ({
+        environmentFlags: JSON.stringify({
+          'graphiql-key': 'synthetic-key-three',
+          SHOPIFY_FLAG_GRAPHIQL_KEY: 'synthetic-key-four',
+        }),
+      }))
+
+      // When
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      await reportAnalyticsEvent({config, exitMode: 'ok'})
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const sensitivePayload = publishEventMock.mock.calls[0]![2]
+      expect(sensitivePayload.args).toContain('--graphiql-key ***** --graphiql-key=*****')
+      expect(sensitivePayload).toMatchObject({
+        cmd_all_environment_flags: JSON.stringify({
+          'graphiql-key': '*****',
+          SHOPIFY_FLAG_GRAPHIQL_KEY: '*****',
+        }),
+      })
+      expect(JSON.stringify(sensitivePayload)).not.toContain('synthetic')
+    })
+  })
+
+  test('does not let an empty flag value hide the next redacted flag from redaction', async () => {
+    await inProjectWithFile('package.json', async (args) => {
+      // Given
+      const commandContent = {command: 'push', topic: 'theme'}
+      const argsWithEmptyValues = args.concat([
+        '--password',
+        '',
+        '--store-password',
+        'synthetic-store-password',
+        '--store-password',
+        '',
+        '--client-secret',
+        'synthetic-client-secret',
+        '--client-secret',
+        '',
+        '--graphiql-key',
+        'synthetic-graphiql-key',
+        '--graphiql-key',
+        '',
+        '--signup',
+        'synthetic-signup-token',
+        '--signup',
+        '',
+        '--password',
+        'shpat_synthetic0admin0token',
+      ])
+      await startAnalytics({commandContent, args: argsWithEmptyValues, currentTime: currentDate.getTime() - 100})
+
+      // When
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      await reportAnalyticsEvent({config, exitMode: 'ok'})
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const sensitivePayload = publishEventMock.mock.calls[0]![2]
+      expect(sensitivePayload.args).toContain(
+        [
+          '--password  --store-password *****',
+          '--store-password  --client-secret *****',
+          '--client-secret  --graphiql-key *****',
+          '--graphiql-key  --signup *****',
+          '--signup  --password *****',
+        ].join(' '),
+      )
+      expect(JSON.stringify(sensitivePayload)).not.toContain('synthetic')
+    })
+  })
+
+  test('does not send credential values that start with two dashes to Monorail', async () => {
+    await inProjectWithFile('package.json', async (args) => {
+      // Given
+      const commandContent = {command: 'dev', topic: 'theme'}
+      const argsWithDashedValues = args.concat([
+        '--store-password',
+        '--synthetic-storefront-password',
+        '--password',
+        '--synthetic-theme-password',
+        '--client-secret',
+        '--synthetic-client-secret',
+        '--graphiql-key',
+        '--synthetic-graphiql-key',
+      ])
+      await startAnalytics({commandContent, args: argsWithDashedValues, currentTime: currentDate.getTime() - 100})
+
+      // When
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      await reportAnalyticsEvent({config, exitMode: 'ok'})
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const sensitivePayload = publishEventMock.mock.calls[0]![2]
+      expect(sensitivePayload.args).toContain(
+        '--store-password ***** --password ***** --client-secret ***** --graphiql-key *****',
+      )
+      expect(JSON.stringify(sensitivePayload)).not.toContain('synthetic')
+    })
+  })
+
+  test('does not send part of a credential argument that holds spaces to Monorail', async () => {
+    await inProjectWithFile('package.json', async (args) => {
+      // Given
+      const commandContent = {command: 'trigger', topic: 'app webhook'}
+      const argsWithSpacedValues = args.concat([
+        '--client-secret',
+        'synthetic leakedone',
+        '--client-secret=synthetic leakedtwo',
+        '--password',
+        'synthetic leakedthree',
+        '--password=synthetic leakedfour',
+      ])
+      await startAnalytics({commandContent, args: argsWithSpacedValues, currentTime: currentDate.getTime() - 100})
+
+      // When
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      await reportAnalyticsEvent({
+        config,
+        errorMessage: 'Nonexistent flags: --client-secret=synthetic leakedtwo, --password=synthetic leakedfour',
+        exitMode: 'expected_error',
+      })
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const sensitivePayload = publishEventMock.mock.calls[0]![2]
+      expect(sensitivePayload.args).toBe(
+        `--path ${args[1]} --client-secret ***** --client-secret=***** --password ***** --password=*****`,
+      )
+      expect(sensitivePayload.error_message).toBe('Nonexistent flags: --client-secret=***** --password=*****')
+      expect(JSON.stringify(sensitivePayload)).not.toMatch(/synthetic|leaked/)
+    })
+  })
+
+  test('does not send part of a credential from an environment file to Monorail', async () => {
+    await inProjectWithFile('package.json', async (args) => {
+      // Given
+      const commandContent = {command: 'push', topic: 'theme'}
+      await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+      const environmentFilePath = joinPath(args[1]!, 'shopify.theme.toml')
+      await writeFile(
+        environmentFilePath,
+        encodeToml({
+          environments: {
+            production: {
+              store: 'example.myshopify.com',
+              password: 'synthetic"quoted"password',
+              'client-secret': 'synthetic\\backslash',
+              'store-password': 'synthetic\\"mixed',
+            },
+          },
+        }),
+      )
+      await loadEnvironment('production', 'shopify.theme.toml', {from: args[1]})
+
+      // When
+      const config = {
+        runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+        plugins: [],
+      } as any
+      await reportAnalyticsEvent({config, exitMode: 'ok'})
+      await sendReportedAnalyticsPayload()
+
+      // Then
+      expect(publishEventMock).toHaveBeenCalledOnce()
+      const sensitivePayload = publishEventMock.mock.calls[0]![2]
+      expect(JSON.parse(sensitivePayload.cmd_all_environment_flags as string)).toEqual({
+        store: 'example.myshopify.com',
+        password: '*****',
+        'client-secret': '*****',
+        'store-password': '*****',
+      })
+      expect(JSON.stringify(sensitivePayload)).not.toMatch(/synthetic|quoted|backslash|mixed/)
+    })
+  })
+
+  // One case for each entry of the table that both the structured masks and the fallback patterns come from.
+  describe.each(CREDENTIAL_FLAGS)('the credential flag $name', ({name, environmentVariables}) => {
+    const environmentKeys = [name, ...environmentVariables]
+    const maskedEnvironmentFlags = Object.fromEntries(environmentKeys.map((key) => [key, '*****']))
+
+    test('is masked whole in the arguments, the error message and an environment file', async () => {
+      await inProjectWithFile('package.json', async (args) => {
+        // Given
+        const commandContent = {command: 'push', topic: 'theme'}
+        const argsWithCredentials = args.concat([`--${name}`, 'synthetic value one', `--${name}=synthetic "value" two`])
+        await startAnalytics({commandContent, args: argsWithCredentials, currentTime: currentDate.getTime() - 100})
+        const environmentFilePath = joinPath(args[1]!, 'shopify.theme.toml')
+        const environmentFlags = Object.fromEntries(environmentKeys.map((key) => [key, `synthetic\\"${key}\\value`]))
+        await writeFile(environmentFilePath, encodeToml({environments: {production: environmentFlags}}))
+        await loadEnvironment('production', 'shopify.theme.toml', {from: args[1]})
+
+        // When
+        const config = {
+          runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+          plugins: [],
+        } as any
+        await reportAnalyticsEvent({
+          config,
+          errorMessage: `Nonexistent flags: --${name}=synthetic "value" two`,
+          exitMode: 'expected_error',
+        })
+        await sendReportedAnalyticsPayload()
+
+        // Then
+        expect(publishEventMock).toHaveBeenCalledOnce()
+        const sensitivePayload = publishEventMock.mock.calls[0]![2]
+        expect(sensitivePayload.args).toBe(`--path ${args[1]} --${name} ***** --${name}=*****`)
+        expect(sensitivePayload.error_message).toBe(`Nonexistent flags: --${name}=*****`)
+        expect(JSON.parse(sensitivePayload.cmd_all_environment_flags as string)).toEqual(maskedEnvironmentFlags)
+        expect(JSON.stringify(sensitivePayload)).not.toContain('synthetic')
+      })
+    })
+
+    test('is masked by the fallback patterns where the arguments do not hold the value', async () => {
+      await inProjectWithFile('package.json', async (args) => {
+        // Given
+        const commandContent = {command: 'push', topic: 'theme'}
+        await startAnalytics({commandContent, args, currentTime: currentDate.getTime() - 100})
+        await addSensitiveMetadata(() => ({
+          environmentFlags: JSON.stringify(Object.fromEntries(environmentKeys.map((key) => [key, `synthetic-${key}`]))),
+        }))
+
+        // When
+        const config = {
+          runHook: vi.fn().mockResolvedValue({successes: [], failures: []}),
+          plugins: [],
+        } as any
+        await reportAnalyticsEvent({
+          config,
+          errorMessage: `Command failed: shopify theme push --${name} synthetic-one --${name}=synthetic-two`,
+          exitMode: 'unexpected_error',
+        })
+        await sendReportedAnalyticsPayload()
+
+        // Then
+        expect(publishEventMock).toHaveBeenCalledOnce()
+        const sensitivePayload = publishEventMock.mock.calls[0]![2]
+        expect(sensitivePayload.error_message).toBe(
+          `Command failed: shopify theme push --${name} ***** --${name}=*****`,
+        )
+        expect(JSON.parse(sensitivePayload.cmd_all_environment_flags as string)).toEqual(maskedEnvironmentFlags)
+        expect(JSON.stringify(sensitivePayload)).not.toContain('synthetic')
+      })
     })
   })
 
