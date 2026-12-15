@@ -1,11 +1,10 @@
 import {getExtensionPointRedirectUrl, getExtensionUrl, getRedirectUrl, sendError} from './utilities.js'
 import {GetExtensionsMiddlewareOptions} from './models.js'
-import {getUIExtensionPayload, SOURCE_MAP_SUFFIX} from '../payload.js'
+import {getExtensionBundleDirectory, getUIExtensionPayload, SOURCE_MAP_SUFFIX} from '../payload.js'
 import {getExtensionPointTargetSurface} from '../utilities.js'
 import {getHTML} from '../templates.js'
 import {getWebSocketUrl} from '../../extension.js'
-import {resolveOutputDir} from '../../../build/steps/include-assets/generate-manifest.js'
-import {fileExists, isDirectory, readFile} from '@shopify/cli-kit/node/fs'
+import {fileExists, fileRealPath, isDirectory, readFile} from '@shopify/cli-kit/node/fs'
 import {sendRedirect, defineEventHandler, getRequestHeader, getRouterParams, setResponseHeader} from 'h3'
 import {joinPath, resolvePath, isSubpath, extname} from '@shopify/cli-kit/node/path'
 import {outputDebug} from '@shopify/cli-kit/node/output'
@@ -31,7 +30,11 @@ export const redirectToExtensionsMiddleware = defineEventHandler(async (event) =
   return sendRedirect(event, '/extensions', 307)
 })
 
-export async function fileServerMiddleware(event: H3Event, options: {filePath: string}) {
+/**
+ * Serves a file. `contentTypePath` names the file whose extension sets the Content-Type, when it
+ * differs from `filePath`, such as the name of a symbolic link whose target is `filePath`.
+ */
+export async function fileServerMiddleware(event: H3Event, options: {filePath: string; contentTypePath?: string}) {
   let {filePath} = options
 
   if (!(await fileExists(filePath))) {
@@ -68,14 +71,14 @@ export async function fileServerMiddleware(event: H3Event, options: {filePath: s
     '.doc': 'application/msword',
   } as const
 
-  const extensionName = extname(filePath) as keyof typeof extensionToContent
+  const extensionName = extname(options.contentTypePath ?? filePath) as keyof typeof extensionToContent
   const contentType = extensionToContent[extensionName] || 'text/plain'
 
   setResponseHeader(event, 'Content-Type', contentType)
   return fileContent
 }
 
-export function getExtensionAssetMiddleware({getExtensions, payloadStore}: GetExtensionsMiddlewareOptions) {
+export function getExtensionAssetMiddleware({devOptions, getExtensions, payloadStore}: GetExtensionsMiddlewareOptions) {
   return defineEventHandler(async (event) => {
     const {extensionId, assetPath = ''} = getRouterParams(event)
     const extension = getExtensions().find((ext) => ext.devUUID === extensionId)
@@ -87,9 +90,10 @@ export function getExtensionAssetMiddleware({getExtensions, payloadStore}: GetEx
       })
     }
 
-    // Serve from the extension's bundle directory. The include_assets build step
-    // copies every configured static asset here, so the filesystem under
-    // outputDir is the effective allowlist for this route.
+    // Serve from the extension's directory in the dev bundle. The build writes the
+    // compiled output there and the include_assets build step copies every configured
+    // static asset there, so the files under it are the allowlist for this route.
+    // Symbolic links that resolve outside of it are not served.
     //
     // URLs emitted by the payload are opaque (`<target>/<assetKey>`) and the
     // resolver maps each to the actual (possibly uniqueBasename-renamed) file.
@@ -109,15 +113,55 @@ export function getExtensionAssetMiddleware({getExtensions, payloadStore}: GetEx
       return sendError(event, {statusCode: 404, statusMessage: 'Not Found'})
     }
 
-    const rootDirectory = resolvePath(isSourceMap ? extension.directory : resolveOutputDir(extension.outputPath))
-    const candidate = resolvePath(joinPath(rootDirectory, filesystemPath))
+    const rootDirectory = isSourceMap
+      ? extension.directory
+      : getExtensionBundleDirectory(extension, devOptions.appWatcher.buildOutputPath)
+    const file = await resolveFileInDirectory(rootDirectory, filesystemPath)
 
-    if (!isSubpath(rootDirectory, candidate)) {
+    if (!file) {
+      outputDebug(
+        `UI extensions server found no file inside ${rootDirectory} for an asset request to ${extension.handle}`,
+        devOptions.stdout,
+      )
       return sendError(event, {statusCode: 404, statusMessage: 'Not Found'})
     }
 
-    return fileServerMiddleware(event, {filePath: candidate})
+    return fileServerMiddleware(event, {filePath: file.realPath, contentTypePath: file.requestedPath})
   })
+}
+
+/**
+ * Finds the file that `relativeFilePath` names inside `directory`, or returns undefined when there
+ * is no such file inside it. A directory names its `index.html`. Returns the requested path and
+ * the real path of the file.
+ *
+ * Symbolic links are resolved on both sides before the containment check, so a link inside
+ * `directory` can't expose a file outside of it. The real path is never a directory, so the file
+ * server reads that path and does not look up an `index.html` that this check did not resolve.
+ */
+async function resolveFileInDirectory(
+  directory: string,
+  relativeFilePath: string,
+): Promise<{requestedPath: string; realPath: string} | undefined> {
+  const rootDirectory = resolvePath(directory)
+  let requestedPath = resolvePath(joinPath(rootDirectory, relativeFilePath))
+  if (!isSubpath(rootDirectory, requestedPath)) return undefined
+
+  try {
+    const realRootDirectory = await fileRealPath(rootDirectory)
+    let realPath = await fileRealPath(requestedPath)
+    if (await isDirectory(realPath)) {
+      requestedPath = joinPath(requestedPath, 'index.html')
+      realPath = await fileRealPath(joinPath(realPath, 'index.html'))
+      // A directory named index.html is not a file to serve.
+      if (await isDirectory(realPath)) return undefined
+    }
+    return isSubpath(realRootDirectory, realPath, {native: true}) ? {requestedPath, realPath} : undefined
+    // eslint-disable-next-line no-catch-all/no-catch-all
+  } catch {
+    // fileRealPath rejects a missing file and a broken link.
+    return undefined
+  }
 }
 
 export function getExtensionsPayloadMiddleware({payloadStore}: GetExtensionsMiddlewareOptions) {
