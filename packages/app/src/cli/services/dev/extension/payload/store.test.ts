@@ -4,7 +4,7 @@ import {
   getExtensionsPayloadStoreRawPayload,
   ExtensionsPayloadStoreEvent,
 } from './store.js'
-import {UIExtensionPayload, ExtensionsEndpointPayload} from './models.js'
+import {UIExtensionPayload, UIExtensionPayloadUpdate, ExtensionsEndpointPayload} from './models.js'
 import * as payload from '../payload.js'
 import {ExtensionInstance} from '../../../../models/extensions/extension-instance.js'
 import {beforeEach, describe, expect, test, vi} from 'vitest'
@@ -274,6 +274,31 @@ describe('ExtensionsPayloadStore()', () => {
 
       // Then
       expect(onUpdateSpy).toHaveBeenCalledWith(['123', '789'])
+    })
+
+    test.each<[UIExtensionPayloadUpdate['extensionPoints']]>([
+      [['Other::Extension::Point']],
+      [[{target: 'Checkout::Dynamic::Render', resource: {url: '/cart'}}]],
+    ])('does not change the extension points of an extension that lists them by name: %j', (update) => {
+      // Given
+      const payload = {
+        extensions: [
+          {
+            uuid: '123',
+            extensionPoints: ['Checkout::Dynamic::Render'],
+          },
+        ],
+      } as unknown as ExtensionsEndpointPayload
+
+      const extensionsPayloadStore = new ExtensionsPayloadStore(payload, mockOptions)
+
+      // When
+      extensionsPayloadStore.updateExtensions([{uuid: '123', extensionPoints: update}])
+
+      // Then
+      expect(extensionsPayloadStore.getRawPayload().extensions[0]?.extensionPoints).toEqual([
+        'Checkout::Dynamic::Render',
+      ])
     })
   })
 

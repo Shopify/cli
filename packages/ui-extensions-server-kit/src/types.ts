@@ -78,7 +78,9 @@ type ExtensionUpdate = Pick<ExtensionPayload, 'uuid'> &
 
 /**
  * The payload of the `update` event that a client persists to the extension server.
- * The server merges it into its own payload, so a client sends only the fields that change.
+ * The server merges into its own payload only the app and, for each extension, `development.resource.url`,
+ * `development.hidden` and each extension point's `resource.url`, and ignores the other fields, so a client can send
+ * back a whole payload.
  * It finds what to change by the extension's `uuid`, the extension point's `target` and the app's `apiKey`.
  * It ignores the whole message when one of them is missing, or when the `apiKey` is not its app's.
  */
