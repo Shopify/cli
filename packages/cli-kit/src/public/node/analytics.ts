@@ -260,8 +260,14 @@ async function buildPayload({
   errorMessage,
   exitMode,
 }: ReportAnalyticsEventOptions): Promise<BuiltPayload | undefined> {
-  const {commandStartOptions, environmentFlags, graphqlExecute, ...sensitiveMetadata} =
-    metadata.getAllSensitiveMetadata()
+  const {
+    commandStartOptions,
+    environmentFlags,
+    graphqlExecute,
+    commandLineFlagNames,
+    environmentFileFlagNames,
+    ...sensitiveMetadata
+  } = metadata.getAllSensitiveMetadata()
   if (commandStartOptions === undefined) {
     outputDebug('Unable to log analytics event - no information on executed command')
     return
@@ -359,8 +365,11 @@ function getEventCollectorOnlyData(
   storage?: LocalStorage<ConfSchema>,
 ): EventCollectorOnlyData {
   const loggedInUserId = getCurrentSessionId(storage)
-  const {graphqlExecute, commandStartOptions} = metadata.getAllSensitiveMetadata()
+  const {graphqlExecute, commandStartOptions, commandLineFlagNames, environmentFileFlagNames} =
+    metadata.getAllSensitiveMetadata()
   const withholdsErrorMessage = commandStartOptions?.withholdsErrorMessageFromAnalytics === true
+  const commandLineFlags = commandLineFlagNames ?? []
+  const environmentFileFlags = environmentFileFlagNames ?? []
   const credentialAuthMethod = userIdKind === 'credential' ? getCredentialAuthMethod() : undefined
   return {
     device_install_id: getOrCreateCliInstallId(storage),
@@ -369,6 +378,8 @@ function getEventCollectorOnlyData(
     ...(credentialAuthMethod && {credential_auth_method: credentialAuthMethod}),
     ...(graphqlExecute && {graphql_execute: graphqlExecute}),
     ...(withholdsErrorMessage && {withholds_error_message: true}),
+    ...(commandLineFlags.length > 0 && {command_line_flags: commandLineFlags}),
+    ...(environmentFileFlags.length > 0 && {environment_file_flags: environmentFileFlags}),
   }
 }
 

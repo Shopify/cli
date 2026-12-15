@@ -322,6 +322,7 @@ export function sampleCommandSource(
         SHOPIFY_CLI_AGENT_INFO: 'n:sample-agent|v:1.2.3|p:sample-provider',
         SHOPIFY_CLI_AGENT_IDS: 's:session-1|r:run-1|i:instance-1',
       }),
+      env_plugin_installed_all: JSON.stringify(['@shopify/cli']),
       ...command.sensitive,
       ...sensitiveOverrides,
     },
@@ -343,7 +344,7 @@ export function sampleCommandSource(
  */
 export function overBoundsCommandSource(): CommandEventSource {
   const long = (length: number) => 'x'.repeat(length + 10)
-  return sampleCommandSource(
+  const source = sampleCommandSource(
     sampleCommands[0]!,
     sampleAuthMethods[1]!,
     {
@@ -362,8 +363,17 @@ export function overBoundsCommandSource(): CommandEventSource {
       success: false,
       cmd_all_exit: 'unexpected_error',
     },
-    {error_message: '\u00e9'.repeat(5000), cmd_dev_tunnel_custom: `https://example.com/${long(2048)}`},
+    {
+      error_message: '\u00e9'.repeat(5000),
+      cmd_dev_tunnel_custom: `https://example.com/${long(2048)}`,
+      env_plugin_installed_all: JSON.stringify([
+        long(214),
+        ...Array.from({length: 110}, (_, index) => `${String(index).padStart(3, '0')}${'x'.repeat(211)}`),
+      ]),
+    },
   )
+  const commandLineFlags = [long(64), ...Array.from({length: 110}, (_, index) => `flag-${index}`)]
+  return {...source, eventCollector: {...source.eventCollector, command_line_flags: commandLineFlags}}
 }
 
 /**

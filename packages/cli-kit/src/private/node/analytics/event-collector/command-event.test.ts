@@ -303,6 +303,146 @@ describe('the configuration files of an app', () => {
   })
 })
 
+describe('the flags of a command', () => {
+  const themePush = {command: 'theme push', cmd_all_topic: 'theme', cmd_dev_tunnel_type: undefined}
+  const argv = (name: string) => ({name, source: 'FLAG_SOURCE_ARGV'})
+  const environmentFile = (name: string) => ({name, source: 'FLAG_SOURCE_ENVIRONMENT_FILE'})
+  const withFlags = (
+    eventCollector: EventCollectorOnlyData,
+    sensitiveData: Partial<CommandEventSource['sensitive']> = {},
+  ): CommandEventSource => ({...commandEventSource(themePush, sensitiveData), eventCollector})
+
+  test('sends the names of the flags that oclif parsed, command line flags first, and never a value', () => {
+    // Given
+    const source = withFlags(
+      {command_line_flags: ['path', 'environment', 'force'], environment_file_flags: ['store', 'password', 'ignore']},
+      {
+        args: '--path ./sample-theme -e sample-environment -f',
+        cmd_all_environment_flags: JSON.stringify({
+          store: 'sample-store.myshopify.com',
+          password: 'sample-password-value',
+          ignore: ['templates/sample.json'],
+        }),
+      },
+    )
+
+    // When
+    const payload = serializedPayload(source)
+
+    // Then
+    expect(payload.flags).toEqual([
+      argv('--path'),
+      argv('--environment'),
+      argv('--force'),
+      environmentFile('--store'),
+      environmentFile('--password'),
+      environmentFile('--ignore'),
+    ])
+    expect(JSON.stringify(payload)).not.toMatch(
+      /sample-theme|sample-environment|sample-store|sample-password-value|templates/,
+    )
+  })
+
+  test('never reads flag names from the command line or from the environment file', () => {
+    // Given
+    const source = commandEventSource(
+      {command: 'store execute', cmd_all_topic: 'store', cmd_dev_tunnel_type: undefined},
+      {
+        args: '--query query { -x --name -- } --verbose --allow-mutations',
+        cmd_all_environment_flags: JSON.stringify({store: 'sample-store.myshopify.com', 'sample-key': true}),
+      },
+    )
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(event.flags).toBeUndefined()
+  })
+
+  test('keeps the first 100 flags, and leaves out a name longer than the 64 characters that the schema allows', () => {
+    // Given
+    const longestName = 'a'.repeat(62)
+    const tooLongName = 'b'.repeat(63)
+    const names = Array.from({length: 120}, (_, index) => `flag-${index}`)
+    const source = withFlags({command_line_flags: [tooLongName, longestName, ...names]})
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(event.flags).toEqual([argv(`--${longestName}`), ...names.slice(0, 99).map((name) => argv(`--${name}`))])
+  })
+
+  test.each([
+    ['no flag', {}],
+    ['empty lists of flag names', {command_line_flags: [], environment_file_flags: []}],
+    ['flag names that are not lists', {command_line_flags: 'path', environment_file_flags: {store: true}}],
+    ['flag names that are not text', {command_line_flags: [1, null, ''], environment_file_flags: [true]}],
+  ])('leaves the flags unset for a command with %s', (_, eventCollector) => {
+    // Given
+    const source = withFlags(eventCollector as EventCollectorOnlyData)
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(event.flags).toBeUndefined()
+  })
+})
+
+describe('the installed plugins', () => {
+  test('sends the names of all installed plugins', () => {
+    // Given
+    const plugins = ['@shopify/cli', '@shopify/theme', 'sample-custom-plugin']
+    const source = commandEventSource({}, {env_plugin_installed_all: JSON.stringify(plugins)})
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(event.environment).toEqual({
+      shell: 'zsh',
+      shopify_plugins: ['@shopify/app', '@shopify/theme'],
+      installed_plugins: plugins,
+    })
+  })
+
+  test('leaves out the names that are not valid npm package names', () => {
+    // Given
+    const longestName = 'a'.repeat(214)
+    const plugins = [
+      '@shopify/cli',
+      'sample-custom-plugin',
+      longestName,
+      `${longestName}b`,
+      'Sample Plugin',
+      '/sample/path/plugin',
+      '@sample-scope/',
+      '.sample-plugin',
+      42,
+    ]
+    const source = commandEventSource({}, {env_plugin_installed_all: JSON.stringify(plugins)})
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(event.environment).toMatchObject({installed_plugins: ['@shopify/cli', 'sample-custom-plugin', longestName]})
+  })
+
+  test('leaves the installed plugins unset when it cannot read them', () => {
+    // Given
+    const source = commandEventSource({}, {env_plugin_installed_all: 'not JSON'})
+
+    // When
+    const event = buildCliCommandEvent(source)
+
+    // Then
+    expect(event.environment).toEqual({shell: 'zsh', shopify_plugins: ['@shopify/app', '@shopify/theme']})
+  })
+})
+
 describe('the GraphQL operation of a command', () => {
   function executeSource(
     graphqlExecute: unknown,
@@ -724,11 +864,14 @@ describe('serialized command events', () => {
     const lists: [unknown, number, number][] = [
       [payload.graphql_request_ids, 100, 128],
       [field('environment', 'shopify_plugins'), 50, 128],
+      [field('environment', 'installed_plugins'), 100, 214],
       [field('app_project', 'access_scopes'), 500, 128],
     ]
     for (const [list, maxItems, maxLength] of lists) {
       expect(list).toHaveLength(maxItems)
       expect((list as string[]).map(characters)).toEqual(Array(maxItems).fill(maxLength))
     }
+    expect(payload.flags).toHaveLength(100)
+    expect((payload.flags as {name: string}[]).every(({name}) => characters(name) <= 64)).toBe(true)
   })
 })
