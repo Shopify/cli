@@ -5,7 +5,10 @@ name: Patch provenance
 #   added its changesets, applied whole to the line's head, and it carries only patch changesets for
 #   the fixed version group, which main still has as patches unless a release consumed them;
 # - the line's Version Packages pull request: one commit on top of the line's head that only versions
-#   the packages, one patch up within the line's X.Y, and consumes only patch changesets.
+#   the packages, one patch up within the line's X.Y, and consumes only patch changesets. For a line
+#   with no release yet, the bump is its minor, X.Y.0, and the line's head must be the release
+#   candidate the release bot cut it at: one commit on main that only gives main the previous line's
+#   newest release's versions and changelogs and drops the changesets that release line consumed.
 # Any other pull request into a stable line fails this check, and a maintainer reviews and merges it.
 #
 # It runs on pull_request, so each stable line runs its own copy of this file. It never checks out
@@ -175,7 +178,8 @@ jobs:
           }
 
           // The line's Version Packages pull request: one commit on the line's head that only moves every
-          // package in the fixed group up one patch version and consumes the line's pending changesets.
+          // package in the fixed group up one patch version and consumes the line's pending changesets. A
+          // line's first release moves them to its minor, X.Y.0, from the release candidate it was cut at.
           async function checkVersionPackages() {
             if (HEAD_REPO !== repository) fail(`A Version Packages pull request comes from ${repository}, not ${HEAD_REPO}.`)
             const lineConfig = JSON.parse(fileAt(lineHead, '.changeset/config.json'))
@@ -191,16 +195,24 @@ jobs:
             const after = packagesAt(HEAD_SHA)
             if (Object.keys(before).sort().join() !== Object.keys(after).sort().join()) fail('The set of workspace packages changed.')
             const newVersion = after['@shopify/cli-kit'].version
-            // A line releases only its own X.Y. A new line starts with the previous line's versions, and
-            // its first release, the minor, is a maintainer's.
+            // A line releases only its own X.Y. A new line starts at its release candidate, with the
+            // previous line's versions, and its first release, before the line has an X.Y.Z tag, is the
+            // minor. Every later release is a patch.
             const lineVersion = /^stable\/(\d+)\.(\d+)$/.exec(BASE_REF)
             if (!lineVersion) fail(`${BASE_REF} isn't named stable/X.Y, so this check can't tell which versions it releases.`)
             if (!newVersion.startsWith(`${lineVersion[1]}.${lineVersion[2]}.`)) {
               fail(`The bump releases ${newVersion}, and ${BASE_REF} releases only ${lineVersion[1]}.${lineVersion[2]}.z versions.`)
             }
+            const tags = releaseTags()
+            const firstRelease = ![...tags.keys()].some((version) => version.startsWith(`${lineVersion[1]}.${lineVersion[2]}.`))
+            const minor = firstRelease ? checkReleaseCandidate(Number(lineVersion[1]), Number(lineVersion[2]), tags) : undefined
             for (const [name, {version}] of Object.entries(before)) {
               if (fixed.has(name)) {
-                if (!isPatchOf(after[name].version, version) || after[name].version !== newVersion) {
+                if (minor) {
+                  if (after[name].version !== minor.version) {
+                    fail(`${name} goes from ${version} to ${after[name].version}; ${BASE_REF}'s first release moves every package in the fixed group to ${minor.version}, the minor after ${minor.from}.`)
+                  }
+                } else if (!isPatchOf(after[name].version, version) || after[name].version !== newVersion) {
                   fail(`${name} goes from ${version} to ${after[name].version}; every package in the fixed group must move up one patch, to the same version.`)
                 }
               } else if (after[name].version !== version) {
@@ -217,7 +229,8 @@ jobs:
             const changesets = consumedChangesets(changes.filter(({status, path}) => changesetPath(path) && status === 'D').map(({path}) => path))
             for (const {id, releases} of changesets) {
               for (const {name, type} of releases) {
-                if (type !== 'patch') fail(`.changeset/${id}.md bumps ${name} ${type}, and a patch release consumes only patch changesets.`)
+                if (minor && type === 'major') fail(`.changeset/${id}.md bumps ${name} major, and a minor release consumes no major changesets.`)
+                if (!minor && type !== 'patch') fail(`.changeset/${id}.md bumps ${name} ${type}, and a patch release consumes only patch changesets.`)
                 if (!after[name] || after[name].version === before[name].version) fail(`.changeset/${id}.md names ${name}, which the bump doesn't release.`)
               }
             }
@@ -254,7 +267,180 @@ jobs:
             if (kept.length > 0) fail(`The bump leaves changesets pending: ${kept.join(', ')}.`)
             const withoutSection = Object.keys(after).filter((name) => after[name].version !== before[name].version && !changelogs.has(name))
             if (withoutSection.length > 0) fail(`The bump doesn't add a changelog section for ${withoutSection.join(', ')}.`)
+            if (minor) {
+              pass(`#${PR_NUMBER} releases ${newVersion}, ${BASE_REF}'s first release: one commit on the release candidate ${lineHead}, which gives main's ${minor.main} the release metadata of ${minor.from}, that only versions the packages and consumes ${deleted.size} changeset(s).`)
+            }
             pass(`#${PR_NUMBER} releases ${newVersion}: one commit on ${BASE_REF}'s head ${lineHead} that only versions the packages and consumes ${deleted.size} changeset(s).`)
+          }
+
+          // The repository's release tags, X.Y.Z, as a Map of version to the commit each one tags.
+          function releaseTags() {
+            const tags = new Map()
+            const listed = network('Reading the release tags', 'ls-remote', '--tags', 'origin')
+            for (const [commit, ref] of listed.split('\n').filter(Boolean).map((line) => line.split('\t'))) {
+              const tag = /^refs\/tags\/(\d+\.\d+\.\d+)(\^\{\})?$/.exec(ref)
+              // An annotated tag lists its tag object, then, with ^{}, the commit it points to.
+              if (tag && (tag[2] || !tags.has(tag[1]))) tags.set(tag[1], commit)
+            }
+            return tags
+          }
+          // Negative, zero or positive as X.Y.Z version `first` is lower than, equal to or higher than `second`.
+          function compareVersions(first, second) {
+            const [a, b] = [first, second].map((version) => version.split('.').map(Number))
+            return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
+          }
+
+          // A line's first release builds on its release candidate R, the line's head, which the release
+          // bot cut it at: one commit on main's M that gives M the release metadata of V, the newest
+          // release of the previous line, and keeps everything else of M's:
+          // - each package that V has, in the same directory: its version, and each exact pin on a
+          //   workspace package at that package's version on M, become V's versions; its changelog
+          //   becomes V's;
+          // - pnpm-lock.yaml's specifiers for those pins follow them;
+          // - cli-kit's version.ts becomes V's;
+          // - each changeset pending on M that a release after M's X.Y.0, up to V, consumed is deleted.
+          //   M's X.Y.0 itself doesn't count: main took that release back, which deleted what it consumed,
+          //   so a pending changeset with one of those names is a new one that reuses the name;
+          // - when no other pending changeset is a minor for the fixed group, one is added for
+          //   @shopify/cli, so the bump is a minor.
+          // So Version Packages on R computes V's next minor, and its changelogs neither drop V's line's
+          // releases nor list their fixes again.
+          function checkReleaseCandidate(lineMajor, lineMinor, tags) {
+            // A person may have pushed one empty commit on the candidate to start the Release workflow,
+            // when creating the line started none ("Start the release workflow", with the candidate's tree):
+            // the candidate is then its parent.
+            let candidate = lineHead
+            const lineParents = git('rev-list', '--parents', '-n', '1', lineHead).split(' ').slice(1)
+            if (
+              lineParents.length === 1 &&
+              git('log', '-1', '--format=%B', lineHead) === 'Start the release workflow' &&
+              git('rev-parse', `${lineHead}^{tree}`) === git('rev-parse', `${lineParents[0]}^{tree}`)
+            ) {
+              candidate = lineParents[0]
+            }
+            const describe = `${BASE_REF}'s head ${candidate}`
+            const parents = git('rev-list', '--parents', '-n', '1', candidate).split(' ').slice(1)
+            if (parents.length !== 1) fail(`${describe} has ${parents.length} parents; a line's first release builds on its release candidate, one commit on main.`)
+            const [mainCommit] = parents
+            const mainHead = git('rev-parse', 'refs/remotes/origin/main')
+            if (!git('rev-list', '--first-parent', mainHead).split('\n').includes(mainCommit)) {
+              fail(`${describe}'s parent ${mainCommit} isn't on main's first-parent history, so it isn't a release candidate cut from main.`)
+            }
+            const message = git('log', '-1', '--format=%B', candidate)
+            const trailers = new RegExp(`^Release candidate ${lineMajor}\\.${lineMinor}\\.0\\n\\nMain-Commit: ([0-9a-f]{40})\\nRelease-Metadata-From: (\\d+\\.\\d+\\.\\d+)$`).exec(message)
+            if (!trailers || trailers[1] !== mainCommit) {
+              fail(`${describe} isn't a release candidate: its message must be "Release candidate ${lineMajor}.${lineMinor}.0" with the trailers "Main-Commit: ${mainCommit}" and "Release-Metadata-From: <version>".`)
+            }
+            const from = trailers[2]
+            const [fromMajor, fromMinor] = from.split('.').map(Number)
+            if (!tags.has(from) || fromMajor !== lineMajor || fromMinor + 1 !== lineMinor) {
+              fail(`${describe} takes its release metadata from ${from}, which must be a release of ${lineMajor}.${lineMinor - 1}, the line before ${BASE_REF}.`)
+            }
+            const newer = [...tags.keys()].filter((version) => version.startsWith(`${fromMajor}.${fromMinor}.`) && compareVersions(version, from) > 0)
+            if (newer.length > 0) fail(`${describe} takes its release metadata from ${from}, and ${fromMajor}.${fromMinor} has released ${newer.join(', ')} since.`)
+
+            // The releases after main's X.Y.0, up to V, and the changesets each one consumed: the ones its
+            // tagged commit deleted while raising packages/cli to the tag's version.
+            const cliVersion = (commit) => JSON.parse(fileAt(commit, 'packages/cli/package.json') ?? '{}').version
+            const since = `${cliVersion(mainCommit).split('.').slice(0, 2).join('.')}.0`
+            const releases = [...tags].filter(([version]) => compareVersions(version, since) > 0 && compareVersions(version, from) <= 0)
+            const fromCommit = tags.get(from)
+            network(`Fetching the releases after ${since} up to ${from}`, 'fetch', '--quiet', '--no-tags', '--filter=blob:none', 'origin', ...new Set([fromCommit, ...releases.map(([, commit]) => commit)]))
+            // A changeset counts as consumed only with the contents a release consumed: one that main
+            // reverted and relanded under the same name since is new. Blob ids compare them.
+            const blobAt = (commit, path) => (gitSucceeds('rev-parse', '--verify', '--quiet', `${commit}:${path}`) ? git('rev-parse', `${commit}:${path}`) : undefined)
+            const consumedBlobs = new Map()
+            for (const [version, commit] of releases) {
+              if (!gitSucceeds('rev-parse', '--verify', '--quiet', `${commit}^1`)) continue
+              if (cliVersion(commit) !== version || cliVersion(`${commit}^1`) === version) continue
+              for (const {status, path} of changedFiles(`${commit}^1`, commit)) {
+                if (changesetPath(path) && status === 'D') consumedBlobs.set(path, new Set([...(consumedBlobs.get(path) ?? []), blobAt(`${commit}^1`, path)]))
+              }
+            }
+            const consumed = new Set([...consumedBlobs].filter(([path, blobs]) => blobs.has(blobAt(mainCommit, path))).map(([path]) => path))
+
+            // The packages and their manifests, changelogs and version file.
+            const atMain = packagesAt(mainCommit)
+            const atRelease = packagesAt(fromCommit)
+            const atCandidate = packagesAt(candidate)
+            const layout = (packages) => Object.entries(packages).map(([name, {directory}]) => `${name} ${directory}`).sort().join()
+            if (layout(atCandidate) !== layout(atMain)) fail(`${describe} adds, removes or moves workspace packages.`)
+            const released = (name) => atRelease[name] && atRelease[name].directory === atMain[name]?.directory
+            for (const [name, {directory, manifest}] of Object.entries(atMain)) {
+              const path = `packages/${directory}/package.json`
+              const expected = structuredClone(manifest)
+              if (released(name)) {
+                expected.version = atRelease[name].version
+                for (const field of DEPENDENCY_FIELDS) {
+                  for (const [dependency, pin] of Object.entries(expected[field] ?? {})) {
+                    if (released(dependency) && pin === atMain[dependency].version) expected[field][dependency] = atRelease[dependency].version
+                  }
+                }
+              }
+              const unchanged = JSON.stringify(expected) === JSON.stringify(manifest) && entryAt(candidate, path) === entryAt(mainCommit, path)
+              if (!unchanged && fileAt(candidate, path) !== `${JSON.stringify(expected, null, 2)}\n`) {
+                const change = released(name) ? `${from}'s versions of ${name} and of the workspace packages it pins at their versions on main` : `no change: ${from} doesn't have ${name} in ${directory}`
+                fail(`${path} must be main's ${mainCommit} with ${change}, written as JSON with two-space indentation and a final newline.`)
+              }
+              const changelog = `packages/${directory}/CHANGELOG.md`
+              if (entryAt(candidate, changelog) !== entryAt(released(name) ? fromCommit : mainCommit, changelog)) {
+                fail(`${changelog} must be ${released(name) ? `${from}'s` : "main's"}.`)
+              }
+            }
+            if (entryAt(candidate, VERSION_FILE) !== entryAt(fromCommit, VERSION_FILE)) fail(`${VERSION_FILE} must be ${from}'s.`)
+            // pnpm links a workspace package only at its own version, so a pin left at another one would
+            // install that version from npm.
+            for (const {directory, manifest} of Object.values(atCandidate)) {
+              for (const field of DEPENDENCY_FIELDS) {
+                for (const [dependency, pin] of Object.entries(manifest[field] ?? {})) {
+                  if (atCandidate[dependency] && /^\d+\.\d+\.\d+$/.test(pin) && pin !== atCandidate[dependency].version) {
+                    fail(`packages/${directory}/package.json pins ${dependency} at ${pin}, and ${describe} has ${dependency} ${atCandidate[dependency].version}.`)
+                  }
+                }
+              }
+            }
+            checkLockfile(atMain, atCandidate, mainCommit, candidate)
+            checkLockfileLinks(atCandidate, candidate)
+
+            // The changesets: the consumed ones deleted, the rest kept, and the minor one added when needed.
+            const pending = git('ls-tree', '--name-only', `${mainCommit}:.changeset`)
+              .split('\n')
+              .map((name) => `.changeset/${name}`)
+              .filter(changesetPath)
+            const kept = pending.filter((path) => !consumed.has(path))
+            if (kept.length === 0) fail(`Every changeset pending on main's ${mainCommit} was released by ${from} or before, so there's nothing to release.`)
+            const fixedAtMain = fixedGroup(mainCommit)
+            let keptMinor = false
+            for (const path of kept) {
+              const bumps = changesetBumps(fileAt(mainCommit, path) ?? '')
+              if (!bumps || bumps.length === 0 || bumps.some(([name]) => name === undefined)) fail(`${path} has front matter this check can't read.`)
+              for (const [name, bump] of bumps) {
+                if (bump === 'major') fail(`${path} bumps ${name} major, and a minor release consumes no major changesets.`)
+                if (bump === 'minor' && fixedAtMain.has(name)) keptMinor = true
+              }
+            }
+            const minorChangeset = `.changeset/minor-release-${lineMajor}-${lineMinor}-0.md`
+            const expectedChangesets = new Map(pending.filter((path) => consumed.has(path)).map((path) => [path, 'D']))
+            if (!keptMinor) {
+              expectedChangesets.set(minorChangeset, 'A')
+              if (fileAt(candidate, minorChangeset) !== "---\n'@shopify/cli': minor\n---\n\nReleases the pending fixes and dependency updates as a minor version.\n") {
+                fail(`No changeset pending on main is a minor for the fixed group, so ${describe} must add ${minorChangeset} with only a minor bump for @shopify/cli and the release candidate's summary.`)
+              }
+            }
+
+            // Nothing else changes.
+            const packageFiles = new Set(Object.values(atMain).flatMap(({directory}) => [`packages/${directory}/package.json`, `packages/${directory}/CHANGELOG.md`]))
+            for (const {status, path, newMode} of changedFiles(mainCommit, candidate)) {
+              if (changesetPath(path)) {
+                if (expectedChangesets.get(path) !== status) fail(`${describe} ${status === 'D' ? 'deletes' : status === 'A' ? 'adds' : 'edits'} ${path}; a release candidate only deletes the changesets a release consumed, and adds ${minorChangeset} when it needs a minor.`)
+                expectedChangesets.delete(path)
+              } else if (!packageFiles.has(path) && path !== VERSION_FILE && path !== 'pnpm-lock.yaml') {
+                fail(`${describe} changes ${path}, and a release candidate doesn't change it.`)
+              }
+              if (status !== 'D' && newMode !== '100644') fail(`${describe} gives ${path} mode ${newMode}; a release candidate only writes regular files.`)
+            }
+            if (expectedChangesets.size > 0) fail(`${describe} must also ${[...expectedChangesets].map(([path, status]) => `${status === 'D' ? 'delete' : 'add'} ${path}`).join(', ')}.`)
+            return {version: `${lineMajor}.${lineMinor}.0`, from, main: mainCommit}
           }
 
           // The file keeps every line, and only lines matching `pattern` change. A JSON comparison alone
@@ -335,8 +521,8 @@ jobs:
 
           // The lockfile links every workspace package as its dependents' package.json files pin it, so
           // an install of the release resolves what the manifests say.
-          function checkLockfileLinks(after) {
-            const importers = lockfileImporters(fileAt(HEAD_SHA, 'pnpm-lock.yaml') ?? '')
+          function checkLockfileLinks(after, head = HEAD_SHA) {
+            const importers = lockfileImporters(fileAt(head, 'pnpm-lock.yaml') ?? '')
             for (const {directory, manifest} of Object.values(after)) {
               for (const field of ['dependencies', 'devDependencies', 'optionalDependencies']) {
                 for (const [name, pin] of Object.entries(manifest[field] ?? {})) {
@@ -460,9 +646,9 @@ jobs:
 
           // The lockfile only changes the specifiers of links to workspace packages, each from that package's
           // old version to its new one.
-          function checkLockfile(before, after) {
-            const old = fileAt(lineHead, 'pnpm-lock.yaml').split('\n')
-            const next = fileAt(HEAD_SHA, 'pnpm-lock.yaml').split('\n')
+          function checkLockfile(before, after, base = lineHead, head = HEAD_SHA) {
+            const old = fileAt(base, 'pnpm-lock.yaml').split('\n')
+            const next = fileAt(head, 'pnpm-lock.yaml').split('\n')
             if (old.length !== next.length) fail('pnpm-lock.yaml gains or loses lines; a version bump only changes the specifiers of workspace links.')
             for (let index = 0; index < old.length; index++) {
               if (old[index] === next[index]) continue
