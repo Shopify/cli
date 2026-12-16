@@ -1,22 +1,19 @@
 import {SessionsSchema} from './schema.js'
 import {getSessions, removeCurrentSessionId, removeSessions, setSessions} from '../conf-store.js'
 import {identityFqdn} from '../../../public/node/context/fqdn.js'
+import {AbortError} from '../../../public/node/error.js'
 import type {Session, Sessions} from './schema.js'
 
-/**
- * Serializes the session as a JSON and stores it in the system.
- * @param session - the session to store.
- */
-export async function store(sessions: Sessions) {
-  const jsonSessions = JSON.stringify(sessions)
-  setSessions(jsonSessions)
+function writeSessions(sessions: Sessions) {
+  setSessions(JSON.stringify(sessions))
 }
 
-/**
- * Fetches the sessions from the local storage and returns it.
- * If the format of the object is invalid, the method will discard it.
- * @returns Returns a promise that resolves with the sessions object if it exists and is valid.
- */
+export class UnreadableSessionStoreError extends AbortError {
+  constructor() {
+    super("The CLI couldn't read your saved accounts.", 'Run `shopify auth logout` to clear them, then log in again.')
+  }
+}
+
 export async function fetch(): Promise<Sessions | undefined> {
   const content = getSessions()
 
@@ -29,25 +26,60 @@ export async function fetch(): Promise<Sessions | undefined> {
     contentJson = JSON.parse(content)
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
-    await remove()
-    return undefined
+    throw new UnreadableSessionStoreError()
   }
 
   const parsedSessions = await SessionsSchema.safeParseAsync(contentJson)
   if (parsedSessions.success) {
     return parsedSessions.data
   } else {
-    await remove()
-    return undefined
+    throw new UnreadableSessionStoreError()
   }
 }
 
-/**
- * Removes a session from the system.
- */
 export async function remove() {
   removeSessions()
   removeCurrentSessionId()
+}
+
+export async function removeSession(fqdn: string, rejectedSession: Session): Promise<boolean> {
+  let sessions: Sessions | undefined
+  try {
+    sessions = await fetch()
+  } catch (error) {
+    if (error instanceof UnreadableSessionStoreError) return false
+    throw error
+  }
+  const userId = rejectedSession.identity.userId
+  const fqdnSessions = sessions?.[fqdn]
+  if (!sessions || !fqdnSessions) return false
+  // Another process rotated the refresh token after this attempt failed.
+  if (fqdnSessions[userId]?.identity.refreshToken !== rejectedSession.identity.refreshToken) return false
+
+  const {[userId]: _removed, ...remainingForFqdn} = fqdnSessions
+  const {[fqdn]: _fqdnSessions, ...otherFqdns} = sessions
+  const updatedSessions: Sessions =
+    Object.keys(remainingForFqdn).length > 0 ? {...otherFqdns, [fqdn]: remainingForFqdn} : otherFqdns
+
+  // Keep currentSessionId unchanged so the next command prompts instead of switching accounts.
+  if (Object.keys(updatedSessions).length > 0) {
+    writeSessions(updatedSessions)
+  } else {
+    removeSessions()
+  }
+  return true
+}
+
+export async function updateSession(
+  fqdn: string,
+  userId: string,
+  update: (existing: Session | undefined) => Session | undefined,
+): Promise<Session | undefined> {
+  const sessions = (await fetch()) ?? {}
+  const next = update(sessions[fqdn]?.[userId])
+  if (!next) return undefined
+  writeSessions({...sessions, [fqdn]: {...sessions[fqdn], [userId]: next}})
+  return next
 }
 
 /**
@@ -65,22 +97,11 @@ export async function getSessionAlias(userId: string): Promise<string | undefine
   return sessions[fqdn][userId].identity.alias
 }
 
-/**
- * Sets the alias for a given user's session and persists it.
- *
- * @param userId - The user ID of the session to update.
- * @param alias - The new alias to set.
- */
 export async function setSessionAlias(userId: string, alias: string): Promise<void> {
-  const sessions = await fetch()
-  if (!sessions) return
-
   const fqdn = await identityFqdn()
-  const session: Session | undefined = sessions[fqdn]?.[userId]
-  if (!session) return
-
-  session.identity.alias = alias
-  await store(sessions)
+  await updateSession(fqdn, userId, (existing) =>
+    existing ? {...existing, identity: {...existing.identity, alias}} : undefined,
+  )
 }
 
 /**

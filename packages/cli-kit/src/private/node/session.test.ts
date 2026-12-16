@@ -18,7 +18,7 @@ import {
   InvalidGrantError,
 } from './session/exchange.js'
 import {allDefaultScopes} from './session/scopes.js'
-import {store as storeSessions, fetch as fetchSessions, remove as secureRemove} from './session/store.js'
+import {fetch as fetchSessions, remove as secureRemove, removeSession, updateSession} from './session/store.js'
 import {ApplicationToken, IdentityToken, Sessions} from './session/schema.js'
 import {validateSession} from './session/validate.js'
 import {applicationId} from './session/identity.js'
@@ -120,7 +120,13 @@ vi.mock('./session/authorize')
 vi.mock('./session/exchange')
 vi.mock('./session/scopes')
 vi.mock('./session/store')
-vi.mock('./session/validate')
+vi.mock('./session/validate', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./session/validate.js')>()
+  return {
+    ...actual,
+    validateSession: vi.fn(),
+  }
+})
 vi.mock('./session/automation-token')
 vi.mock('../../public/node/api/partners.js')
 vi.mock('../../public/node/api/business-platform.js')
@@ -159,6 +165,10 @@ beforeEach(() => {
     currentUserAccount: {
       email: 'user@example.com',
     },
+  })
+  vi.mocked(updateSession).mockImplementation(async (sessionFqdn, sessionUserId, updater) => {
+    const existing = (await fetchSessions())?.[sessionFqdn]?.[sessionUserId]
+    return updater(existing)
   })
 })
 
@@ -206,21 +216,22 @@ describe('ensureAuthenticated when previous session is invalid', () => {
     expect(exchangeAccessForApplicationTokens).toBeCalled()
     expect(refreshAccessToken).not.toBeCalled()
     expect(businessPlatformRequest).toHaveBeenCalled()
-    expect(storeSessions).toHaveBeenCalledOnce()
+    expect(updateSession).toHaveBeenCalledOnce()
     expect(got).toEqual(validTokens)
 
     // Verify the session was stored with email as alias
-    const storedSession = vi.mocked(storeSessions).mock.calls[0]![0]
-    expect(storedSession[fqdn]![userId]!.identity.alias).toBe('user@example.com')
+    const storedSession = await vi.mocked(updateSession).mock.results[0]!.value
+    expect(storedSession.identity.alias).toBe('user@example.com')
 
     // The userID is cached in memory and the secureStore is not accessed again
+    vi.mocked(fetchSessions).mockClear()
     await expect(getLastSeenUserIdAfterAuth()).resolves.toBe('1234-5678')
     await expect(getLastSeenAuthMethod()).resolves.toEqual('device_auth')
-    expect(fetchSessions).toHaveBeenCalledOnce()
     await expect(getLastSeenUserIdWithKindAfterAuth()).resolves.toEqual({id: '1234-5678', kind: 'account'})
+    expect(fetchSessions).not.toHaveBeenCalled()
   })
 
-  test('throws an error and logs out if there is no session and prompting is disabled,', async () => {
+  test('throws an error without removing saved sessions if full auth is needed and prompting is disabled', async () => {
     // Given
     vi.mocked(validateSession).mockResolvedValueOnce('needs_full_auth')
     vi.mocked(fetchSessions).mockResolvedValue(invalidSessions)
@@ -232,7 +243,8 @@ describe('ensureAuthenticated when previous session is invalid', () => {
 
 The CLI is currently unable to prompt for reauthentication.`,
     )
-    expect(secureRemove).toHaveBeenCalled()
+    expect(secureRemove).not.toHaveBeenCalled()
+    expect(removeSession).not.toHaveBeenCalled()
     expect(revokeRefreshToken).not.toHaveBeenCalled()
 
     // Then
@@ -246,17 +258,12 @@ The CLI is currently unable to prompt for reauthentication.`,
     // Given
     vi.mocked(validateSession).mockResolvedValueOnce('needs_full_auth')
     vi.mocked(fetchSessions).mockResolvedValue(invalidSessions)
-    const expectedSessions = {
-      ...invalidSessions,
-      [fqdn]: {
-        [userId]: {
-          identity: {
-            ...validIdentityToken,
-            alias: 'user@example.com',
-          },
-          applications: appTokens,
-        },
+    const expectedSession = {
+      identity: {
+        ...validIdentityToken,
+        alias: 'user@example.com',
       },
+      applications: appTokens,
     }
 
     // When
@@ -265,11 +272,11 @@ The CLI is currently unable to prompt for reauthentication.`,
     // Then
     expect(exchangeAccessForApplicationTokens).toBeCalled()
     expect(refreshAccessToken).not.toBeCalled()
-    expect(storeSessions).toBeCalledWith(expectedSessions)
+    expect(updateSession).toHaveBeenCalledWith(fqdn, userId, expect.any(Function))
+    await expect(vi.mocked(updateSession).mock.results[0]!.value).resolves.toEqual(expectedSession)
     expect(got).toEqual(validTokens)
     await expect(getLastSeenUserIdAfterAuth()).resolves.toBe('1234-5678')
     await expect(getLastSeenAuthMethod()).resolves.toEqual('device_auth')
-    expect(fetchSessions).toHaveBeenCalledOnce()
   })
 
   test('falls back to userId as alias when email fetch fails', async () => {
@@ -284,10 +291,10 @@ The CLI is currently unable to prompt for reauthentication.`,
     // Then
     expect(exchangeAccessForApplicationTokens).toBeCalled()
     expect(businessPlatformRequest).toHaveBeenCalled()
-    expect(storeSessions).toHaveBeenCalledOnce()
+    expect(updateSession).toHaveBeenCalledOnce()
 
-    const storedSession = vi.mocked(storeSessions).mock.calls[0]![0]
-    expect(storedSession[fqdn]![userId]!.identity.alias).toBe(userId)
+    const storedSession = await vi.mocked(updateSession).mock.results[0]!.value
+    expect(storedSession.identity.alias).toBe(userId)
 
     expect(got).toEqual(validTokens)
   })
@@ -310,8 +317,8 @@ The CLI is currently unable to prompt for reauthentication.`,
     expect(businessPlatformRequest).not.toHaveBeenCalled()
 
     // Verify the session was stored with userId as alias (fallback)
-    const storedSession = vi.mocked(storeSessions).mock.calls[0]![0]
-    expect(storedSession[fqdn]![userId]!.identity.alias).toBe(userId)
+    const storedSession = await vi.mocked(updateSession).mock.results[0]!.value
+    expect(storedSession.identity.alias).toBe(userId)
   })
 
   test('executes complete auth flow if requesting additional scopes', async () => {
@@ -326,16 +333,15 @@ The CLI is currently unable to prompt for reauthentication.`,
     expect(exchangeAccessForApplicationTokens).toBeCalled()
     expect(refreshAccessToken).not.toBeCalled()
     expect(businessPlatformRequest).toHaveBeenCalled()
-    expect(storeSessions).toHaveBeenCalledOnce()
+    expect(updateSession).toHaveBeenCalledOnce()
 
     // Verify the session was stored with email as alias
-    const storedSession = vi.mocked(storeSessions).mock.calls[0]![0]
-    expect(storedSession[fqdn]![userId]!.identity.alias).toBe('user@example.com')
+    const storedSession = await vi.mocked(updateSession).mock.results[0]!.value
+    expect(storedSession.identity.alias).toBe('user@example.com')
 
     expect(got).toEqual(validTokens)
     await expect(getLastSeenUserIdAfterAuth()).resolves.toBe('1234-5678')
     await expect(getLastSeenAuthMethod()).resolves.toEqual('device_auth')
-    expect(fetchSessions).toHaveBeenCalledOnce()
   })
 })
 
@@ -433,11 +439,10 @@ describe('when existing session is valid', () => {
     // Then
     expect(refreshAccessToken).toBeCalled()
     expect(exchangeAccessForApplicationTokens).toBeCalled()
-    expect(storeSessions).toBeCalledWith(validSessions)
+    expect(updateSession).toHaveBeenCalledWith(fqdn, userId, expect.any(Function))
     expect(got).toEqual(validTokens)
     await expect(getLastSeenUserIdAfterAuth()).resolves.toBe('1234-5678')
     await expect(getLastSeenAuthMethod()).resolves.toEqual('device_auth')
-    expect(fetchSessions).toHaveBeenCalledOnce()
   })
 
   test('refreshes the command selected session without changing the current session ID', async () => {
@@ -461,7 +466,7 @@ describe('when existing session is valid', () => {
 
     // Then
     expect(refreshAccessToken).toHaveBeenCalled()
-    expect(storeSessions).toHaveBeenCalledWith(sessions)
+    expect(updateSession).toHaveBeenCalledWith(fqdn, selectedUserId, expect.any(Function))
     expect(setCurrentSessionId).not.toHaveBeenCalled()
     expect(got).toEqual({...validTokens, userId: selectedUserId})
   })
@@ -479,11 +484,10 @@ describe('when existing session is expired', () => {
     // Then
     expect(refreshAccessToken).toBeCalled()
     expect(exchangeAccessForApplicationTokens).toBeCalled()
-    expect(storeSessions).toBeCalledWith(validSessions)
+    expect(updateSession).toHaveBeenCalledWith(fqdn, userId, expect.any(Function))
     expect(got).toEqual(validTokens)
     await expect(getLastSeenUserIdAfterAuth()).resolves.toBe('1234-5678')
     await expect(getLastSeenAuthMethod()).resolves.toEqual('device_auth')
-    expect(fetchSessions).toHaveBeenCalledOnce()
   })
 
   test('attempts to refresh the token and executes a complete flow if identity returns an invalid grant error', async () => {
@@ -501,16 +505,15 @@ describe('when existing session is expired', () => {
     expect(refreshAccessToken).toBeCalled()
     expect(exchangeAccessForApplicationTokens).toBeCalled()
     expect(businessPlatformRequest).toHaveBeenCalled()
-    expect(storeSessions).toHaveBeenCalledOnce()
+    expect(updateSession).toHaveBeenCalledOnce()
 
     // Verify the session was stored with email as alias
-    const storedSession = vi.mocked(storeSessions).mock.calls[0]![0]
-    expect(storedSession[fqdn]![userId]!.identity.alias).toBe('user@example.com')
+    const storedSession = await vi.mocked(updateSession).mock.results[0]!.value
+    expect(storedSession.identity.alias).toBe('user@example.com')
 
     expect(got).toEqual(validTokens)
     await expect(getLastSeenUserIdAfterAuth()).resolves.toBe('1234-5678')
     await expect(getLastSeenAuthMethod()).resolves.toEqual('device_auth')
-    expect(fetchSessions).toHaveBeenCalledOnce()
   })
 })
 
@@ -884,8 +887,8 @@ describe('ensureAuthenticated email fetch functionality', () => {
     const got = await ensureAuthenticated(defaultApplications)
 
     // Then
-    const storedSession = vi.mocked(storeSessions).mock.calls[0]![0]
-    expect(storedSession[fqdn]![userId]!.identity.alias).toBe('work@example.com')
+    const storedSession = await vi.mocked(updateSession).mock.results[0]!.value
+    expect(storedSession.identity.alias).toBe('work@example.com')
     expect(got).toEqual(validTokens)
   })
 
@@ -898,7 +901,7 @@ describe('ensureAuthenticated email fetch functionality', () => {
     const got = await ensureAuthenticated(defaultApplications)
 
     // Then
-    expect(storeSessions).toBeCalledWith(validSessions)
+    expect(updateSession).toHaveBeenCalledWith(fqdn, userId, expect.any(Function))
     expect(got).toEqual(validTokens)
   })
 
@@ -920,8 +923,8 @@ describe('ensureAuthenticated email fetch functionality', () => {
 
     // Then
     expect(businessPlatformRequest).not.toHaveBeenCalled()
-    const storedSession = vi.mocked(storeSessions).mock.calls[0]![0]
-    expect(storedSession[fqdn]![userId]!.identity.alias).toBe('user@example.com')
+    const storedSession = await vi.mocked(updateSession).mock.results[0]!.value
+    expect(storedSession.identity.alias).toBe('user@example.com')
     expect(got).toEqual(validTokens)
   })
 
@@ -941,8 +944,8 @@ describe('ensureAuthenticated email fetch functionality', () => {
     const got = await ensureAuthenticated(defaultApplications)
 
     // Then
-    const storedSession = vi.mocked(storeSessions).mock.calls[0]![0]
-    expect(storedSession[fqdn]![userId]!.identity.alias).toBe('fallback@example.com')
+    const storedSession = await vi.mocked(updateSession).mock.results[0]!.value
+    expect(storedSession.identity.alias).toBe('fallback@example.com')
     expect(got).toEqual(validTokens)
   })
 
@@ -966,8 +969,8 @@ describe('ensureAuthenticated email fetch functionality', () => {
     const got = await ensureAuthenticated(defaultApplications)
 
     // Then
-    const storedSession = vi.mocked(storeSessions).mock.calls[0]![0]
-    expect(storedSession[fqdn]![userId]!.identity.alias).toBe('my-custom-alias')
+    const storedSession = await vi.mocked(updateSession).mock.results[0]!.value
+    expect(storedSession.identity.alias).toBe('my-custom-alias')
     expect(got).toEqual(validTokens)
   })
 
@@ -985,8 +988,8 @@ describe('ensureAuthenticated email fetch functionality', () => {
     const got = await ensureAuthenticated(defaultApplications)
 
     // Then
-    const storedSession = vi.mocked(storeSessions).mock.calls[0]![0]
-    expect(storedSession[fqdn]![userId]!.identity.alias).toBe(userId)
+    const storedSession = await vi.mocked(updateSession).mock.results[0]!.value
+    expect(storedSession.identity.alias).toBe(userId)
     expect(got).toEqual(validTokens)
   })
 })

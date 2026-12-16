@@ -219,6 +219,30 @@ describe('validateSession', () => {
     expect(got).toBe('needs_refresh')
   })
 
+  test('returns needs_refresh if requesting business platform and is expired or missing', async () => {
+    // Given
+    const applications: OAuthApplications = {
+      businessPlatformApi: {scopes: []},
+    }
+    const session = {
+      identity: validIdentity,
+      applications: {
+        ...validApplications,
+        'business-platform': {
+          accessToken: 'access_token',
+          expiresAt: pastDate,
+          scopes: ['scope'],
+        },
+      },
+    }
+
+    // When / Then
+    await expect(validateSession(requestedScopes, applications, session)).resolves.toBe('needs_refresh')
+    await expect(
+      validateSession(requestedScopes, applications, {identity: validIdentity, applications: validApplications}),
+    ).resolves.toBe('needs_refresh')
+  })
+
   test('returns needs_refresh if session does not include requested store', async () => {
     // Given
     const applications: OAuthApplications = {

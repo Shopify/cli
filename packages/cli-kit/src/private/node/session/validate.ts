@@ -17,6 +17,16 @@ function validateScopes(requestedScopes: string[], identity: IdentityToken) {
   return requestedScopes.every((scope) => currentScopes.includes(scope))
 }
 
+export function requestedApplicationIds(applications: OAuthApplications): string[] {
+  return getArrayRejectingUndefined([
+    applications.partnersApi ? applicationId('partners') : undefined,
+    applications.appManagementApi ? applicationId('app-management') : undefined,
+    applications.storefrontRendererApi ? applicationId('storefront-renderer') : undefined,
+    applications.businessPlatformApi ? applicationId('business-platform') : undefined,
+    applications.adminApi ? `${applications.adminApi.storeFqdn}-${applicationId('admin')}` : undefined,
+  ])
+}
+
 /**
  * Validate if the current session is valid or we need to refresh/re-authenticate
  * @param scopes - requested scopes to validate
@@ -33,12 +43,7 @@ export async function validateSession(
   const scopesAreValid = validateScopes(scopes, session.identity)
   if (!scopesAreValid) return 'needs_full_auth'
 
-  const requestedTokenIds = getArrayRejectingUndefined([
-    applications.partnersApi ? applicationId('partners') : undefined,
-    applications.appManagementApi ? applicationId('app-management') : undefined,
-    applications.storefrontRendererApi ? applicationId('storefront-renderer') : undefined,
-    applications.adminApi ? `${applications.adminApi.storeFqdn}-${applicationId('admin')}` : undefined,
-  ])
+  const requestedTokenIds = requestedApplicationIds(applications)
 
   const tokensAreExpired =
     isTokenExpired(session.identity) ||
@@ -55,7 +60,7 @@ export async function validateSession(
   return 'ok'
 }
 
-function isTokenExpired(token: ApplicationToken): boolean {
+export function isTokenExpired(token: ApplicationToken | undefined): boolean {
   if (!token) return true
   return token.expiresAt < expireThreshold()
 }

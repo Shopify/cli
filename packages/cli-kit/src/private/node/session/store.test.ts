@@ -1,5 +1,14 @@
 import {Sessions} from './schema.js'
-import {store, fetch, remove, getSessionAlias, setSessionAlias, findSessionByAlias} from './store.js'
+import {
+  fetch,
+  remove,
+  removeSession,
+  updateSession,
+  UnreadableSessionStoreError,
+  getSessionAlias,
+  setSessionAlias,
+  findSessionByAlias,
+} from './store.js'
 import {getSessions, removeSessions, setSessions, removeCurrentSessionId} from '../conf-store.js'
 import {identityFqdn} from '../../../public/node/context/fqdn.js'
 
@@ -39,16 +48,6 @@ describe('session store', () => {
     vi.mocked(identityFqdn).mockResolvedValue('identity.fqdn.com')
   })
 
-  describe('store', () => {
-    test('stores sessions as JSON', async () => {
-      // When
-      await store(mockSessions)
-
-      // Then
-      expect(setSessions).toHaveBeenCalledWith(JSON.stringify(mockSessions))
-    })
-  })
-
   describe('fetch', () => {
     test('returns undefined when no sessions exist', async () => {
       // Given
@@ -72,39 +71,29 @@ describe('session store', () => {
       expect(result).toEqual(mockSessions)
     })
 
-    test('returns undefined and discards malformed JSON session content', async () => {
+    test('throws UnreadableSessionStoreError without discarding malformed JSON session content', async () => {
       // Given
       vi.mocked(getSessions).mockReturnValue('{not valid json')
 
-      // When
-      const result = await fetch()
-
-      // Then
-      expect(result).toBeUndefined()
-      expect(removeSessions).toHaveBeenCalled()
-      expect(removeCurrentSessionId).toHaveBeenCalled()
+      // When / Then
+      await expect(fetch()).rejects.toThrow(UnreadableSessionStoreError)
+      expect(removeSessions).not.toHaveBeenCalled()
+      expect(removeCurrentSessionId).not.toHaveBeenCalled()
     })
 
-    test('returns undefined and discards schema-invalid session content', async () => {
+    test('throws UnreadableSessionStoreError without discarding schema-invalid session content', async () => {
       // Given
       vi.mocked(getSessions).mockReturnValue(JSON.stringify({not: 'a valid sessions object'}))
-      vi.mocked(removeSessions).mockClear()
-      vi.mocked(removeCurrentSessionId).mockClear()
 
-      // When
-      const result = await fetch()
-
-      // Then
-      expect(result).toBeUndefined()
-      expect(removeSessions).toHaveBeenCalled()
-      expect(removeCurrentSessionId).toHaveBeenCalled()
+      // When / Then
+      await expect(fetch()).rejects.toThrow(UnreadableSessionStoreError)
+      expect(removeSessions).not.toHaveBeenCalled()
+      expect(removeCurrentSessionId).not.toHaveBeenCalled()
     })
 
     test('rethrows non-SyntaxError parse failures without discarding sessions', async () => {
       // Given
       vi.mocked(getSessions).mockReturnValue(JSON.stringify(mockSessions))
-      vi.mocked(removeSessions).mockClear()
-      vi.mocked(removeCurrentSessionId).mockClear()
       const parseSpy = vi.spyOn(JSON, 'parse').mockImplementation(() => {
         throw new Error('unexpected parse failure')
       })
@@ -126,6 +115,119 @@ describe('session store', () => {
       // Then
       expect(removeSessions).toHaveBeenCalled()
       expect(removeCurrentSessionId).toHaveBeenCalled()
+    })
+  })
+
+  describe('removeSession', () => {
+    test('removes only the rejected session and keeps other accounts and currentSessionId', async () => {
+      // Given
+      vi.mocked(getSessions).mockReturnValue(JSON.stringify(mockSessions))
+
+      // When
+      const removed = await removeSession('identity.fqdn.com', mockSessions['identity.fqdn.com']!.user1!)
+
+      // Then
+      expect(removed).toBe(true)
+      const storedSessions = JSON.parse(vi.mocked(setSessions).mock.calls[0]![0])
+      expect(storedSessions['identity.fqdn.com'].user1).toBeUndefined()
+      expect(storedSessions['identity.fqdn.com'].user2).toBeDefined()
+      expect(removeCurrentSessionId).not.toHaveBeenCalled()
+    })
+
+    test('removes the fqdn entry when removing its last account while keeping other fqdns', async () => {
+      // Given
+      const multiFqdn: Sessions = {
+        'identity.fqdn.com': {user1: mockSessions['identity.fqdn.com']!.user1!},
+        'other.fqdn.com': {user2: mockSessions['identity.fqdn.com']!.user2!},
+      }
+      vi.mocked(getSessions).mockReturnValue(JSON.stringify(multiFqdn))
+
+      // When
+      const removed = await removeSession('identity.fqdn.com', mockSessions['identity.fqdn.com']!.user1!)
+
+      // Then
+      expect(removed).toBe(true)
+      const storedSessions = JSON.parse(vi.mocked(setSessions).mock.calls[0]![0])
+      expect(storedSessions['identity.fqdn.com']).toBeUndefined()
+      expect(storedSessions['other.fqdn.com'].user2).toBeDefined()
+      expect(removeCurrentSessionId).not.toHaveBeenCalled()
+    })
+
+    test('removes sessions without clearing currentSessionId when removing the last account overall', async () => {
+      // Given
+      const singleSession: Sessions = {
+        'identity.fqdn.com': {user1: mockSessions['identity.fqdn.com']!.user1!},
+      }
+      vi.mocked(getSessions).mockReturnValue(JSON.stringify(singleSession))
+
+      // When
+      const removed = await removeSession('identity.fqdn.com', mockSessions['identity.fqdn.com']!.user1!)
+
+      // Then
+      expect(removed).toBe(true)
+      expect(removeSessions).toHaveBeenCalledOnce()
+      expect(setSessions).not.toHaveBeenCalled()
+      expect(removeCurrentSessionId).not.toHaveBeenCalled()
+    })
+
+    test('keeps the session when its saved refresh token differs from the rejected one', async () => {
+      // Given
+      vi.mocked(getSessions).mockReturnValue(JSON.stringify(mockSessions))
+      const staleRejected = {
+        ...mockSessions['identity.fqdn.com']!.user1!,
+        identity: {...mockSessions['identity.fqdn.com']!.user1!.identity, refreshToken: 'older-refresh'},
+      }
+
+      // When
+      const removed = await removeSession('identity.fqdn.com', staleRejected)
+
+      // Then
+      expect(removed).toBe(false)
+      expect(setSessions).not.toHaveBeenCalled()
+      expect(removeSessions).not.toHaveBeenCalled()
+    })
+
+    test('returns false without clearing when stored sessions are unreadable', async () => {
+      // Given
+      vi.mocked(getSessions).mockReturnValue('{not valid json')
+
+      // When
+      const removed = await removeSession('identity.fqdn.com', mockSessions['identity.fqdn.com']!.user1!)
+
+      // Then
+      expect(removed).toBe(false)
+      expect(removeSessions).not.toHaveBeenCalled()
+      expect(removeCurrentSessionId).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('updateSession', () => {
+    test('updates one account while keeping other saved accounts intact', async () => {
+      // Given
+      vi.mocked(getSessions).mockReturnValue(JSON.stringify(mockSessions))
+
+      // When
+      const saved = await updateSession('identity.fqdn.com', 'user1', (existing) =>
+        existing ? {...existing, identity: {...existing.identity, refreshToken: 'rotated'}} : undefined,
+      )
+
+      // Then
+      expect(saved?.identity.refreshToken).toBe('rotated')
+      const storedSessions = JSON.parse(vi.mocked(setSessions).mock.calls[0]![0])
+      expect(storedSessions['identity.fqdn.com'].user1.identity.refreshToken).toBe('rotated')
+      expect(storedSessions['identity.fqdn.com'].user2.identity.refreshToken).toBe('refresh2')
+    })
+
+    test('skips writing when the updater returns undefined', async () => {
+      // Given
+      vi.mocked(getSessions).mockReturnValue(JSON.stringify(mockSessions))
+
+      // When
+      const saved = await updateSession('identity.fqdn.com', 'user1', () => undefined)
+
+      // Then
+      expect(saved).toBeUndefined()
+      expect(setSessions).not.toHaveBeenCalled()
     })
   })
 
