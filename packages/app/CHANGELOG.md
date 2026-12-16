@@ -1,5 +1,16 @@
 # @shopify/app
 
+## 5.2.7
+
+### Patch Changes
+
+- `shopify app dev` now applies only the extension fields that hosts can change from WebSocket update messages.
+- Updated dependencies
+  - @shopify/organizations@5.2.7
+  - @shopify/cli-kit@5.2.7
+  - @shopify/theme@5.2.7
+  - @shopify/plugin-cloudflare@5.2.7
+
 ## 5.2.6
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @shopify/theme
 
+## 5.2.7
+
+### Patch Changes
+
+- Updated dependencies
+  - @shopify/cli-kit@5.2.7
+
 ## 5.2.6
 
 ### Patch Changes
