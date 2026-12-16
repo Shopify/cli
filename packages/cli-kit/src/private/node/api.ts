@@ -305,9 +305,10 @@ async function makeVerboseRequest<T extends {headers: Headers; status: number}>(
   }
 }
 
-// Partial mutation data can include a successful write. Read queries are safe to repeat.
+// Partial mutation data can include a successful write. Read queries are safe to repeat, and so is a mutation
+// response whose root fields are all null: a field-level rate limit rejects the field before it runs.
 function isThrottled(error: ClientError): boolean {
-  if (error.response.data != null && !isReadOnlyQuery(error.request.query)) return false
+  if (hasMutationResult(error.response.data) && !isReadOnlyQuery(error.request.query)) return false
   const httpRateLimited = error.response.status === 429
   const errors = error.response.errors
   if (!Array.isArray(errors) || errors.length === 0) return httpRateLimited
@@ -315,6 +316,12 @@ function isThrottled(error: ClientError): boolean {
     const codes = graphQLErrorCodes([entry])
     return (codes.length > 0 || httpRateLimited) && codes.every(isRateLimitCode)
   })
+}
+
+function hasMutationResult(data: unknown): boolean {
+  if (data == null) return false
+  if (typeof data !== 'object' || Array.isArray(data)) return true
+  return Object.values(data).some((rootField) => rootField != null)
 }
 
 function isReadOnlyQuery(query: string | string[]): boolean {
