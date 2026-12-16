@@ -251,6 +251,7 @@ jobs:
     # Leave room for setup, reports, and cleanup after Playwright's global timeout.
     timeout-minutes: 30
     continue-on-error: true
+    # Uses the shared login so the store lifecycle test still runs; Release E2E keeps its own login.
     env:
       E2E_ACCOUNT_EMAIL: ${{ secrets.E2E_ACCOUNT_EMAIL }}
       E2E_ACCOUNT_PASSWORD: ${{ secrets.E2E_ACCOUNT_PASSWORD }}
