@@ -79,6 +79,8 @@ export type MetafieldOwnerType =
   | 'PRODUCT'
   /** The Product Variant metafield owner type. */
   | 'PRODUCTVARIANT'
+  /** The Purchase order metafield owner type. */
+  | 'PURCHASE_ORDER'
   /** The Selling Plan metafield owner type. */
   | 'SELLING_PLAN'
   /** The Shop metafield owner type. */
