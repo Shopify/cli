@@ -330,11 +330,45 @@ describe('retryAwareRequest', () => {
     expect(request).toHaveBeenCalledTimes(2)
   })
 
+  test('retries a THROTTLED mutation whose root fields are all null', async () => {
+    const throttledError = new ClientError(
+      {
+        status: 200,
+        data: {themeFilesUpsert: null},
+        errors: [new GraphQLError('Throttled', {extensions: {code: 'THROTTLED'}})],
+        headers: new Headers(),
+      },
+      {query: 'mutation Upsert { themeFilesUpsert { upsertedThemeFiles { filename } } }'},
+    )
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(throttledError)
+      .mockResolvedValue({status: 200, data: {themeFilesUpsert: {upsertedThemeFiles: []}}, headers: new Headers()})
+    const scheduleDelay = vi.fn((fn: () => unknown) => fn())
+
+    const result = retryAwareRequest(
+      {request, url: 'https://example.com/graphql', useNetworkLevelRetry: false},
+      undefined,
+      {scheduleDelay},
+    )
+    await vi.runAllTimersAsync()
+
+    await expect(result).resolves.toMatchObject({data: {themeFilesUpsert: {upsertedThemeFiles: []}}})
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(scheduleDelay).toHaveBeenCalledTimes(1)
+  })
+
   test.each([
     {
       name: 'partial mutation data',
       status: 200,
       data: {createdVersion: {id: '123'}},
+      errors: [{message: 'Throttled', extensions: {code: 'THROTTLED'}}],
+    },
+    {
+      name: 'a mutation with one null and one returned root field',
+      status: 200,
+      data: {themeFilesDelete: null, themeFilesUpsert: {upsertedThemeFiles: []}},
       errors: [{message: 'Throttled', extensions: {code: 'THROTTLED'}}],
     },
     {
