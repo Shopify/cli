@@ -13,6 +13,10 @@ import {zod} from '@shopify/cli-kit/node/schema'
 import {IncomingMessage} from 'http'
 import {Duplex} from 'stream'
 
+// Hosts send back whole extension payloads in update events. The parsed message keeps only the fields that a
+// client may change.
+const resourceUpdateSchema = zod.object({url: zod.string().optional()})
+
 const incomingMessageSchema = zod.discriminatedUnion('event', [
   zod.object({
     event: zod.literal(EventType.Update),
@@ -22,8 +26,15 @@ const incomingMessageSchema = zod.discriminatedUnion('event', [
         .array(
           zod.object({
             uuid: zod.string(),
+            development: zod
+              .object({resource: resourceUpdateSchema.optional(), hidden: zod.boolean().optional()})
+              .optional(),
             extensionPoints: zod
-              .union([zod.array(zod.string()), zod.array(zod.object({target: zod.string()})), zod.null()])
+              .union([
+                zod.array(zod.string()),
+                zod.array(zod.object({target: zod.string(), resource: resourceUpdateSchema.optional()})),
+                zod.null(),
+              ])
               .optional(),
           }),
         )
@@ -149,11 +160,12 @@ export function getOnMessageHandler(wss: WebSocketServer, options: SetupWebSocke
       }
       throw error
     }
-    if (!incomingMessageSchema.safeParse(jsonData).success) {
+    const message = incomingMessageSchema.safeParse(jsonData)
+    if (!message.success) {
       outputDebug('Ignoring websocket message with an invalid shape', options.stdout)
       return
     }
-    const {event: eventType, data: eventData} = jsonData
+    const {event: eventType, data: eventData} = message.data
 
     outputDebug(
       outputContent`Received websocket message with event type ${eventType} and data:
