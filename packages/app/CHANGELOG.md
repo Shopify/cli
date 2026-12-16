@@ -1,5 +1,16 @@
 # @shopify/app
 
+## 5.2.6
+
+### Patch Changes
+
+- `app dev` serves UI extension assets only from the extension's build output, and no longer follows symbolic links that point outside of it
+- Updated dependencies
+  - @shopify/organizations@5.2.6
+  - @shopify/cli-kit@5.2.6
+  - @shopify/theme@5.2.6
+  - @shopify/plugin-cloudflare@5.2.6
+
 ## 5.2.5
 
 ### Patch Changes
