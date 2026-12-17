@@ -103,7 +103,7 @@ Most of the `renderX` methods exposed by UI kit in the cli-kit package accept pa
 Here's a list of all the currently available tokens:
 
 - Command `{ command: string }`
-- Link `{ link: { label?: string; url: string } }`
+- Link `{ link: { label?: string; url: string; showUrl?: boolean } }`. With `showUrl`, the URL shows as text also in a terminal that supports hyperlinks.
 - Char (used to remove the space before the value) `{ char: string }`
 - User Input `{ userInput: string }`
 - Subdued `{ subdued: string }`
