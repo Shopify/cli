@@ -1,5 +1,11 @@
 # @shopify/cli-kit
 
+## 5.2.8
+
+### Patch Changes
+
+- Retry rate-limited mutations that returned no result so throttled writes back off instead of failing
+
 ## 5.2.7
 
 ## 5.2.6
