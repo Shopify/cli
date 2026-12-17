@@ -304,7 +304,8 @@ jobs:
           // - when no other pending changeset is a minor for the fixed group, one is added for
           //   @shopify/cli, so the bump is a minor.
           // So Version Packages on R computes V's next minor, and its changelogs neither drop V's line's
-          // releases nor list their fixes again.
+          // releases nor list their fixes again. The tags of V and of those releases count only on their own
+          // lines: each must tag a commit on stable/X.Y for its X.Y.
           function checkReleaseCandidate(lineMajor, lineMinor, tags) {
             // A person may have pushed one empty commit on the candidate to start the Release workflow,
             // when creating the line started none ("Start the release workflow", with the candidate's tree):
@@ -346,6 +347,18 @@ jobs:
             const releases = [...tags].filter(([version]) => compareVersions(version, since) > 0 && compareVersions(version, from) <= 0)
             const fromCommit = tags.get(from)
             network(`Fetching the releases after ${since} up to ${from}`, 'fetch', '--quiet', '--no-tags', '--filter=blob:none', 'origin', ...new Set([fromCommit, ...releases.map(([, commit]) => commit)]))
+            // The Release workflow tags only commits it published from a stable line, and anyone with write
+            // access can push a tag anywhere, so each of these tags must be on its own version's line. The
+            // releases can span two lines when main hasn't taken the previous line's minor back yet.
+            const lineOf = (version) => version.split('.').slice(0, 2).join('.')
+            const tagged = new Map([[from, fromCommit], ...releases])
+            const lines = [...new Set([...tagged.keys()].map(lineOf))]
+            network(`Fetching ${lines.map((line) => `stable/${line}`).join(', ')}`, 'fetch', '--quiet', '--no-tags', '--filter=blob:none', 'origin', ...lines.map((line) => `+refs/heads/stable/${line}:refs/remotes/origin/stable/${line}`))
+            for (const [version, commit] of tagged) {
+              if (!gitSucceeds('merge-base', '--is-ancestor', commit, `refs/remotes/origin/stable/${lineOf(version)}`)) {
+                fail(`The release tag ${version} points at ${commit}, which isn't on stable/${lineOf(version)}, so it can't be a release of that line.`)
+              }
+            }
             // A changeset counts as consumed only with the contents a release consumed: one that main
             // reverted and relanded under the same name since is new. Blob ids compare them.
             const blobAt = (commit, path) => (gitSucceeds('rev-parse', '--verify', '--quiet', `${commit}:${path}`) ? git('rev-parse', `${commit}:${path}`) : undefined)

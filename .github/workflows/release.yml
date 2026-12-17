@@ -455,17 +455,18 @@ jobs:
           bash .github/scripts/smoke-test-cli.sh "$VERSION"
 
   # A scheduled nightly of an unchanged main would publish the same code again under a new version.
-  # On a day a minor was released, the nightly is skipped too, so npm's newest version that day is the
-  # release.
+  # When a minor was released in the last 24 hours, the nightly is skipped too, so npm's newest version
+  # until the next nightly is the release.
   nightly-changes:
     name: Check for changes since the last nightly
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      contents: read
     outputs:
       changed: ${{ steps.changes.outputs.changed }}
-      minor-today: ${{ steps.minor.outputs.minor-today }}
+      minor-released: ${{ steps.minor.outputs.minor-released }}
     steps:
       - name: Compare main with the last successful nightly
         id: changes
@@ -480,13 +481,18 @@ jobs:
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+      # Only the script that reads npm's publish times.
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/minors-released-recently.mjs
+          sparse-checkout-cone-mode: false
       # npm's `time` records when each version was first published, needs no credential, and has every
       # release, majors included, even one whose tag or GitHub release failed afterwards.
-      - name: Check for a minor released today
+      - name: Check for a minor released in the last 24 hours
         id: minor
         run: |
           set -euo pipefail
-          TODAY=$(date -u +%Y-%m-%d)
           TIMES=""
           for attempt in 1 2 3; do
             if TIMES=$(npm view @shopify/cli time --json --registry=https://registry.npmjs.org/ 2>/dev/null); then break; fi
@@ -494,30 +500,28 @@ jobs:
             [ "$attempt" = 3 ] || sleep 5
           done
           if [ -z "$TIMES" ]; then
-            echo "::warning::Couldn't read npm's publish times for @shopify/cli, so this nightly is skipped in case a minor was released today."
-            echo "minor-today=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Couldn't read npm's publish times for @shopify/cli, so this nightly is skipped in case a minor was released in the last 24 hours."
+            echo "minor-released=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Minors and majors, X.Y.0, first published on this UTC day. The times come on stdin: there
-          # are thousands of versions, too many for one argument.
-          RELEASED=$(node -e '
-            const times = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
-            const released = Object.keys(times).filter((version) => /^\d+\.\d+\.0$/.test(version) && times[version].startsWith(process.argv[1]))
-            console.log(released.join(" "))
-          ' "$TODAY" <<< "$TIMES")
+          # Minors and majors, X.Y.0, first published in the last 24 hours. Times that npm returns but
+          # the script can't read fail the step, which skips the nightly.
+          RELEASED=$(node .github/scripts/minors-released-recently.mjs <<< "$TIMES")
           if [ -n "$RELEASED" ]; then
-            echo "@shopify/cli $RELEASED was released today ($TODAY UTC), so there's no nightly today"
-            echo "minor-today=true" >> "$GITHUB_OUTPUT"
+            echo "@shopify/cli $RELEASED was released in the last 24 hours, so this nightly is skipped"
+            echo "minor-released=true" >> "$GITHUB_OUTPUT"
           else
-            echo "minor-today=false" >> "$GITHUB_OUTPUT"
+            echo "minor-released=false" >> "$GITHUB_OUTPUT"
           fi
 
   # Nightly on schedule, nightly or experimental by hand, from main only. A nightly runs in the
-  # npm-nightly environment; an experimental release, which is rare, runs in npm-release.
+  # npm-nightly environment; an experimental release, which is rare, runs in npm-release. A failed
+  # nightly-changes skips the nightly, since its empty outputs would pass the other conditions; a
+  # skipped one, on a run by hand, doesn't.
   manual-cron-release:
     name: Manual & Cron Release
     needs: nightly-changes
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != 'release')) && github.ref_name == 'main' && needs.nightly-changes.outputs.changed != 'false' && needs.nightly-changes.outputs.minor-today != 'true' }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != 'release')) && github.ref_name == 'main' && needs.nightly-changes.result != 'failure' && needs.nightly-changes.outputs.changed != 'false' && needs.nightly-changes.outputs.minor-released != 'true' }}
     runs-on: ubuntu-latest
     environment: ${{ github.event.inputs.tag == 'experimental' && 'npm-release' || 'npm-nightly' }}
     permissions:

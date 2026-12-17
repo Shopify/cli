@@ -185,7 +185,7 @@ jobs:
           if [ "$KIND" = minor ] && [ "$ONLY_CHUNKS" = false ]; then
             # The files a "count file" list holds apart from chunks, counting repeats.
             count_files() {
-              awk '$2 !~ /-\[hash\]\.js$/ {total += $1} END {print total + 0}' <<< "$1"
+              awk '$0 !~ /-\[hash\]\.js$/ {total += $1} END {print total + 0}' <<< "$1"
             }
             ADDED_FILES=$(count_files "$ADDED")
             REMOVED_FILES=$(count_files "$REMOVED")
