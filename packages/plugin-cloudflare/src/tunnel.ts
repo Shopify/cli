@@ -112,7 +112,8 @@ class TunnelClientInstance implements TunnelClient {
     const customStdout = new Writable({
       write(chunk, _, callback) {
         outputDebug(chunk.toString())
-        if (resolved) return
+        // Keep draining cloudflared's output: a full pipe would block its logging and stall the tunnel.
+        if (resolved) return callback()
         url ??= findUrl(chunk)
         if (findConnection(chunk)) connected = true
         if (connected) {
@@ -146,6 +147,9 @@ class TunnelClientInstance implements TunnelClient {
         }
 
         outputDebug(`Cloudflare tunnel crashed: ${error.message}, restarting...`)
+
+        // This attempt is over: its timeout must not abort the retry's tunnel or overwrite its status.
+        resolved = true
 
         // wait 1 second before restarting the tunnel, to avoid rate limiting
         if (!isUnitTest()) await sleep(1)
