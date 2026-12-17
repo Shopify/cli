@@ -49,8 +49,9 @@ jobs:
           E2E_TEST_ACCOUNT_ID: ${{ secrets.E2E_TEST_ACCOUNT_ID }}
           E2E_TEST_ACCOUNT_READER_SECRET: ${{ secrets.E2E_TEST_ACCOUNT_READER_SECRET }}
           E2E_TEST_ACCOUNT_TOKEN_SECRET: ${{ secrets.E2E_TEST_ACCOUNT_TOKEN_SECRET }}
+        # Use a Playwright path regex so Knip does not treat the specs as root entry points.
         run: >-
-          pnpm exec playwright test tests/app-scaffold.spec.ts tests/app-dev-server.spec.ts
+          pnpm exec playwright test 'tests/(app-scaffold|app-dev-server)\.spec\.ts$'
           --project remote --workers 1 --reporter list --trace off
           --grep 'init creates a react-router app and builds|dev starts, shows ready message, and quits with q'
       - name: Clean up apps from this run
