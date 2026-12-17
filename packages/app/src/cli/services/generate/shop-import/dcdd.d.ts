@@ -75,6 +75,7 @@ export interface MetaObject {
   name?: string
   description?: string
   display_name_field?: string
+  display_thumbnail_field?: string
   fields: MetaobjectFieldCollection
   capabilities?: MetaobjectCapabilities
   access?: MetaobjectAccessControls

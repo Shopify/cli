@@ -4,6 +4,7 @@ import {linkedAppContext} from '../../../services/app-context.js'
 import {storeContext} from '../../../services/store-context.js'
 import {adminAsAppRequestDoc} from '../../../api/admin-as-app.js'
 import {MetafieldDefinitions} from '../../../api/graphql/admin/generated/metafield_definitions.js'
+import {MetaobjectDefinitions} from '../../../api/graphql/admin/generated/metaobject_definitions.js'
 import {testAppLinked, testOrganizationApp, testOrganizationStore} from '../../../models/app/app.test-data.js'
 import {Config} from '@oclif/core'
 import {afterEach, expect, test, vi} from 'vitest'
@@ -119,6 +120,76 @@ test.each([
       expect(events).toEqual(expect.arrayContaining([expect.objectContaining({type: 'progress', status: 'completed'})]))
       expect(events.every((event) => event.type === 'progress')).toBe(true)
       expect(stderr()).not.toContain('Conversion to TOML complete')
+    })
+  })
+})
+
+test('writes the display thumbnail of a metaobject definition in the JSON TOML', async () => {
+  await withApp(async (directory) => {
+    vi.mocked(adminAsAppRequestDoc).mockImplementation(async ({query}) => {
+      if (query === MetafieldDefinitions) {
+        return {metafieldDefinitions: {pageInfo: {hasNextPage: false, endCursor: null}, nodes: []}}
+      }
+      if (query === MetaobjectDefinitions) {
+        return {
+          metaobjectDefinitions: {
+            pageInfo: {hasNextPage: false, endCursor: null},
+            nodes: [
+              {
+                type: 'app--123456--book',
+                name: 'book',
+                access: {admin: 'MERCHANT_READ', storefront: 'NONE'},
+                capabilities: {
+                  publishable: {enabled: false},
+                  translatable: {enabled: false},
+                },
+                displayNameKey: 'title',
+                displayThumbnailKey: 'cover_image',
+                fieldDefinitions: [
+                  {
+                    key: 'title',
+                    name: 'title',
+                    required: false,
+                    type: {category: 'string', name: 'single_line_text_field'},
+                    validations: [],
+                  },
+                  {
+                    key: 'cover_image',
+                    name: 'cover_image',
+                    required: false,
+                    type: {category: 'file', name: 'file_reference'},
+                    validations: [{name: 'file_type_options', value: '["Image"]'}],
+                  },
+                ],
+              },
+            ],
+          },
+        }
+      }
+      return {}
+    })
+    await withCapturedStandardStreams(async ({stdout}) => {
+      await runCommand(directory, ['--json', '--include-existing'])
+      expect(JSON.parse(stdout())).toMatchObject({
+        metafieldCount: 0,
+        metaobjectCount: 1,
+        toml: [
+          '# type: $app:book',
+          '[metaobjects.app.book]',
+          'display_name_field = "title"',
+          'display_thumbnail_field = "cover_image"',
+          '',
+          '[metaobjects.app.book.fields]',
+          'title = "single_line_text_field"',
+          '',
+          '[metaobjects.app.book.fields.cover_image]',
+          'type = "file_reference"',
+          '',
+          '[metaobjects.app.book.fields.cover_image.validations]',
+          'file_type_options = ["Image"]',
+          '',
+        ].join('\n'),
+      })
     })
   })
 })
