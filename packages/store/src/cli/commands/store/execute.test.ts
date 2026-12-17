@@ -2,11 +2,13 @@ import StoreExecute from './execute.js'
 import {storeExecuteJsonOutputSchema} from '../../services/store/execute/types.js'
 import {executeStoreOperation} from '../../services/store/execute/index.js'
 import {writeOrOutputStoreExecuteResult} from '../../services/store/execute/result.js'
+import {recordGraphqlExecuteFlags} from '../../services/store/execute/analytics.js'
 import {beforeEach, describe, expect, test, vi} from 'vitest'
 
 vi.mock('../../services/store/execute/index.js')
 vi.mock('../../services/store/execute/result.js')
 vi.mock('../../services/store/attribution.js')
+vi.mock('../../services/store/execute/analytics.js')
 
 describe('store execute command', () => {
   beforeEach(() => {
@@ -42,6 +44,28 @@ describe('store execute command', () => {
 
   test('withholds its error messages, which can quote the operation or its variables, from command analytics', () => {
     expect(StoreExecute.withholdsErrorMessageFromAnalytics).toBe(true)
+  })
+
+  test('records how the operation was run for command analytics', async () => {
+    await StoreExecute.run([
+      '--store',
+      'shop.myshopify.com',
+      '--query-file',
+      './operation.graphql',
+      '--variables',
+      '{"id":"gid://shopify/Product/1"}',
+      '--allow-mutations',
+    ])
+
+    expect(recordGraphqlExecuteFlags).toHaveBeenCalledOnce()
+    expect(recordGraphqlExecuteFlags).toHaveBeenCalledWith(
+      expect.objectContaining({
+        'query-file': expect.stringMatching(/operation\.graphql$/),
+        variables: '{"id":"gid://shopify/Product/1"}',
+        'allow-mutations': true,
+      }),
+    )
+    expect(vi.mocked(recordGraphqlExecuteFlags).mock.calls[0]![0]).not.toHaveProperty('query')
   })
 
   test('writes json output when --json is provided', async () => {

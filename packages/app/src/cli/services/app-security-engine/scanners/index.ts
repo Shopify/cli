@@ -34,10 +34,15 @@ import {scanLiquidSecurity} from '../rules/liquid-rules.js'
 import {redactText, scanCommittedSecrets} from '../rules/secret-rules.js'
 import {scanDeprecatedScriptTagApi} from '../rules/shopify-rules.js'
 import {missingComplianceWebhooks, scanEolApiVersions} from '../rules/compliance-rules.js'
-import {scanAppProxyLiquidInjection} from '../rules/proxy-rules.js'
+import {
+  scanAppProxyLiquidInjection,
+  scanAppProxyStoreSettingsWrites,
+  unresolvedWithoutAppProxy,
+} from '../rules/proxy-rules.js'
 import {scanExpiringOfflineTokens} from '../rules/token-rules.js'
 import {scanStaticFrameAncestors} from '../rules/csp-rules.js'
 import {scanDependencyAutomation} from '../rules/dependency-automation-rules.js'
+import {scanSessionTokenClaimValidation} from '../rules/session-token-rules.js'
 import {RULE_CATALOG} from '../rules/catalog.js'
 import {redactIssue} from '../scan-artifact/index.js'
 import {createCodeExcerpts, withCodeExcerpts, type SourceTextReader} from '../results/code-excerpt.js'
@@ -189,7 +194,7 @@ const DETERMINISTIC_CHECK_DEFINITIONS: ReadonlyArray<DeterministicCheckDefinitio
     runner: (context) => liquidRunner(context, 'LIQUID_UNSAFE_RENDER'),
   },
   {
-    ...jsCheck('UNSAFE_INNERHTML', unsafeInnerHtmlRunner, 'source_and_theme', 4),
+    ...jsCheck('UNSAFE_INNERHTML', unsafeInnerHtmlRunner, 'source_and_theme', 5),
     analysisMode: 'regex',
     extensions: [...JAVASCRIPT_EXTENSIONS, '.liquid', '.html'],
   },
@@ -202,11 +207,23 @@ const DETERMINISTIC_CHECK_DEFINITIONS: ReadonlyArray<DeterministicCheckDefinitio
     ),
     requires: 'app_proxy',
   },
+  // This check applies to every app; its deterministic part reads only app proxy routes, and when it finds nothing it
+  // leaves the check unresolved for the agent.
+  jsCheck(
+    'MISSING_AUTHORIZATION_CHECK',
+    (context) =>
+      context.capabilities.app_proxy
+        ? scanAppProxyStoreSettingsWrites(context.sourceFiles)
+        : unresolvedWithoutAppProxy(),
+    'source',
+    4,
+  ),
   {
     ...jsCheck('STATIC_FRAME_ANCESTORS', (context) => scanStaticFrameAncestors(context.sourceFiles), 'app_source', 2),
     requires: 'embedded_app',
   },
   jsCheck('WEAK_SHOP_VALIDATION', (context) => scanWeakShopValidation(context.sourceFiles), 'source', 2),
+  jsCheck('SESSION_TOKEN_CLAIM_VALIDATION', (context) => scanSessionTokenClaimValidation(context.sourceFiles)),
 ]
 
 function unsafeInnerHtmlRunner(context: ScanContext): RunnerResult {

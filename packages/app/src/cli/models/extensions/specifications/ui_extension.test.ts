@@ -1894,7 +1894,7 @@ Please check the configuration in ${uiExtension.configurationPath}`),
       })
     })
 
-    test("throws error when when api version supports Remote DOM and there's a tsconfig.json but type reference for target could not be found", async () => {
+    test("throws error when api version supports Remote DOM and there's a tsconfig.json but type reference for target could not be found", async () => {
       const typeDefinitionsByFile = new Map<string, Set<string>>()
 
       await inTemporaryDirectory(async (tmpDir) => {
@@ -1925,7 +1925,7 @@ Please check the configuration in ${uiExtension.configurationPath}`),
       })
     })
 
-    test('does not throw error when when api version supports Remote DOM but there is no tsconfig.json', async () => {
+    test('does not throw error when api version supports Remote DOM but there is no tsconfig.json', async () => {
       const typeDefinitionsByFile = new Map<string, Set<string>>()
 
       await inTemporaryDirectory(async (tmpDir) => {

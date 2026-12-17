@@ -146,7 +146,6 @@ test.each([false, true])('collects ordered environment results with browser fail
     expect(open).toHaveBeenCalledTimes(2)
     if (browserFailure) expect(process.exitCode).toBe(1)
   } finally {
-    // eslint-disable-next-line require-atomic-updates
     process.exitCode = previousExitCode
   }
 })

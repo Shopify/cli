@@ -1,6 +1,5 @@
 import {listBusinessPlatformStores} from './list/bp-source.js'
-import {STORE_LIST_LIMIT} from './list/constants.js'
-import {type StoreListEntry, type StoreListOrganization, type StoreListResult} from './list/types.js'
+import {type StoreListOrganization, type StoreListResult} from './list/types.js'
 import {type StoreTypeFilter} from './store-type.js'
 import {AbortError} from '@shopify/cli-kit/node/error'
 import {ensureAuthenticatedBusinessPlatform} from '@shopify/cli-kit/node/session'
@@ -56,14 +55,13 @@ async function listStoresInOrganization(
   organization: Organization,
   storeType: StoreTypeFilter | undefined,
 ): Promise<StoreListResult> {
-  const result = await listBusinessPlatformStores({token, organization, storeType})
-  const {stores, truncated} = limitEntries(result.entries, result.hasMore)
+  const {entries, hasMore} = await listBusinessPlatformStores({token, organization, storeType})
 
   return {
-    stores,
+    stores: entries,
     organization: storeListOrganization(organization),
     ...(storeType ? {storeType} : {}),
-    ...(truncated ? {truncated: true} : {}),
+    ...(hasMore ? {truncated: true} : {}),
   }
 }
 
@@ -103,11 +101,4 @@ async function selectStoreListOrganization(
 
 function storeListOrganization(organization: Organization): StoreListOrganization {
   return {id: organization.id, name: organization.businessName}
-}
-
-// Caps the listing at STORE_LIST_LIMIT, keeping the already-sorted (newest-first) head. The result
-// is truncated when the source reported more stores than it fetched, or when the selected
-// organization produced more than the limit.
-function limitEntries(entries: StoreListEntry[], hasMore: boolean): {stores: StoreListEntry[]; truncated: boolean} {
-  return {stores: entries.slice(0, STORE_LIST_LIMIT), truncated: hasMore || entries.length > STORE_LIST_LIMIT}
 }

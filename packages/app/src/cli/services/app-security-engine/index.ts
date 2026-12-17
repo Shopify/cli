@@ -35,6 +35,7 @@ export type {Equals} from './results/schema.js'
 export {
   activeFindings,
   combineFindings,
+  isAgentResultOutdated,
   isAgentResultStale,
   isCheckPassed,
   summarizeCombinedChecks,
@@ -72,7 +73,7 @@ export {
 } from './types.js'
 export {groupIssues, skippedFileCounts} from './output/group-issues.js'
 export {checkDocsUrl} from './rules/catalog.js'
-export {listSettleableCheckIds} from './registry/index.js'
+export {currentCheckVersions, listSettleableCheckIds} from './registry/index.js'
 export type {IssueGroup} from './output/group-issues.js'
 export type {
   AgentFindingsDocument,

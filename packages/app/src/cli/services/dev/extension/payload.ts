@@ -53,6 +53,25 @@ interface MappingContext {
   resolver?: AssetResolver
 }
 
+/**
+ * Returns the directory of the dev bundle that holds the extension's build output.
+ *
+ * The asset URLs of the payload, and the resolver entries behind them, are relative to this
+ * directory. It comes from the bundle path, not from `extension.outputPath`, because a reloaded
+ * app's extension instances point `outputPath` back into their source directory until they are
+ * built again.
+ *
+ * @param extension - The extension.
+ * @param bundlePath - The dev bundle directory that the app watcher builds into.
+ * @returns The directory of the extension's build output.
+ */
+export function getExtensionBundleDirectory(extension: ExtensionInstance, bundlePath: string): string {
+  const extensionOutputPath = extension.getOutputPathForDirectory(bundlePath)
+  // If the extension has a custom output relative path, use that as the build directory
+  // ex. ext/dist/handle.js -> ext/dist
+  return extension.outputRelativePath ? dirname(extensionOutputPath) : extensionOutputPath
+}
+
 export async function getUIExtensionPayload(
   extension: ExtensionInstance,
   bundlePath: string,
@@ -68,9 +87,7 @@ export async function getUIExtensionPayload(
     const url = `${options.url}/extensions/${extension.devUUID}`
     const {localization, status: localizationStatus} = await getLocalization(extension, options)
     const renderer = await getUIExtensionRendererVersion(extension)
-    // If the extension has a custom output relative path, use that as the build directory
-    // ex. ext/dist/handle.js -> ext/dist
-    const buildDirectory = extension.outputRelativePath ? dirname(extensionOutputPath) : extensionOutputPath
+    const buildDirectory = getExtensionBundleDirectory(extension, bundlePath)
     const extensionPoints = await getExtensionPoints(extension, url, buildDirectory, resolver)
 
     let metafields: DevMetafield[] | null = null

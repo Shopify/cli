@@ -202,6 +202,10 @@ const coreData = createRuntimeMetadataContainer<
       allow_mutations_flag_used?: boolean
       variables_used?: boolean
     }
+    /** Names of the flags that oclif parsed from the command line. Only the event collector write sends them. */
+    commandLineFlagNames: string[]
+    /** Names of the flags that oclif applied from the environment file. Only the event collector write sends them. */
+    environmentFileFlagNames: string[]
   } & {environmentFlags: string} & PickByPrefix<MonorailEventSensitive, 'store_'>
 >({cmd_all_timing_network_ms: 0, cmd_all_timing_prompts_ms: 0})
 

@@ -1,8 +1,9 @@
-import {prepareAppStoreContext, prepareExecuteContext} from './execute-command-helpers.js'
+import {prepareAppStoreContext, prepareExecuteContext, recordGraphqlExecuteFlags} from './execute-command-helpers.js'
 import {linkedAppContext} from '../services/app-context.js'
 import {storeContext} from '../services/store-context.js'
 import {inTemporaryDirectory, writeFile} from '@shopify/cli-kit/node/fs'
 import {joinPath} from '@shopify/cli-kit/node/path'
+import {addSensitiveMetadata, getAllSensitiveMetadata} from '@shopify/cli-kit/node/metadata'
 import {describe, test, expect, vi, beforeEach} from 'vitest'
 
 vi.mock('../services/app-context.js')
@@ -109,15 +110,70 @@ describe('prepareExecuteContext', () => {
     shopName: 'Test Store',
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.mocked(linkedAppContext).mockResolvedValue(mockAppContextResult as any)
     vi.mocked(storeContext).mockResolvedValue(mockStore as any)
+    await addSensitiveMetadata(() => ({graphqlExecute: undefined}))
   })
 
   test('uses query from flags when provided', async () => {
     const result = await prepareExecuteContext(mockFlags)
 
     expect(result.query).toBe(mockFlags.query)
+  })
+
+  test('records the kind of the operation, for command analytics, before the app context is loaded', async () => {
+    vi.mocked(linkedAppContext).mockRejectedValue(new Error('Not linked'))
+
+    await expect(prepareExecuteContext(mockFlags)).rejects.toThrow('Not linked')
+
+    expect(getAllSensitiveMetadata().graphqlExecute).toEqual({operation_type: 'query'})
+  })
+
+  test.each([
+    {
+      name: 'a mutation',
+      query: 'mutation Secret { productDelete(input: {id: "1"}) { deletedProductId } }',
+      kind: 'mutation',
+    },
+    {name: 'a query in shorthand', query: '{ shop { name } }', kind: 'query'},
+    {
+      name: 'a query with a fragment',
+      query: 'query { shop { ...Name } } fragment Name on Shop { name }',
+      kind: 'query',
+    },
+    {name: 'a subscription', query: 'subscription { productUpdated { id } }', kind: 'unknown'},
+  ])('records $name as $kind, and never the operation', async ({query, kind}) => {
+    await prepareExecuteContext({...mockFlags, query})
+
+    expect(getAllSensitiveMetadata().graphqlExecute).toEqual({operation_type: kind})
+    expect(JSON.stringify(getAllSensitiveMetadata())).not.toContain('Secret')
+  })
+
+  test('keeps what the command recorded from its flags', async () => {
+    await recordGraphqlExecuteFlags({query: mockFlags.query, variables: ['{"id":1}']})
+
+    await prepareExecuteContext(mockFlags)
+
+    expect(getAllSensitiveMetadata().graphqlExecute).toEqual({
+      query_source: 'inline',
+      variables_used: true,
+      operation_type: 'query',
+    })
+  })
+
+  test.each([
+    {name: 'does not parse', query: 'query { shop {', error: 'Invalid GraphQL syntax'},
+    {
+      name: 'holds several operations',
+      query: 'query A { a } query B { b }',
+      error: 'must contain exactly one operation',
+    },
+  ])('records an unknown operation before it rejects one that $name', async ({query, error}) => {
+    await expect(prepareExecuteContext({...mockFlags, query})).rejects.toThrow(error)
+
+    expect(getAllSensitiveMetadata().graphqlExecute).toEqual({operation_type: 'unknown'})
+    expect(linkedAppContext).not.toHaveBeenCalled()
   })
 
   test('throws BugError when no query provided', async () => {
@@ -213,5 +269,48 @@ describe('prepareExecuteContext', () => {
     await expect(prepareExecuteContext(flagsWithMultipleOperations)).rejects.toThrow(
       'must contain exactly one operation',
     )
+  })
+})
+
+describe('recordGraphqlExecuteFlags', () => {
+  beforeEach(async () => {
+    await addSensitiveMetadata(() => ({graphqlExecute: undefined}))
+  })
+
+  test.each([
+    {
+      name: 'an inline query without variables',
+      flags: {query: 'query { shop { id } }'},
+      recorded: {query_source: 'inline', variables_used: false},
+    },
+    {
+      name: 'a query file with a variable file',
+      flags: {'query-file': '/tmp/operation.graphql', 'variable-file': '/tmp/variables.jsonl'},
+      recorded: {query_source: 'file', variables_used: true},
+    },
+    {
+      name: 'inline variables',
+      flags: {query: '{ shop { id } }', variables: '{"id":1}'},
+      recorded: {query_source: 'inline', variables_used: true},
+    },
+    {
+      name: 'variables given several times',
+      flags: {query: '{ shop { id } }', variables: ['{"id":1}', '{"id":2}']},
+      recorded: {query_source: 'inline', variables_used: true},
+    },
+    {
+      name: 'no variables given as a list',
+      flags: {'query-file': '/tmp/operation.graphql', variables: []},
+      recorded: {query_source: 'file', variables_used: false},
+    },
+    {
+      name: 'an empty inline query',
+      flags: {query: ''},
+      recorded: {query_source: 'inline', variables_used: false},
+    },
+  ])('records $name, and never the values', async ({flags, recorded}) => {
+    await recordGraphqlExecuteFlags(flags)
+
+    expect(getAllSensitiveMetadata().graphqlExecute).toEqual(recorded)
   })
 })

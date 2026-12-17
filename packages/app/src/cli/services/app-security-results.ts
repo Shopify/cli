@@ -15,6 +15,7 @@ import {resultsKey, type AppSecuritySelection} from './app-security-selection.js
 import {missingSuppressionPaths, readAppSecuritySuppressions} from './app-security-suppressions.js'
 import {
   combineFindings,
+  currentCheckVersions,
   type AgentFindingsDocument,
   type CombinedCheck,
   type DeterministicFindingsDocument,
@@ -96,6 +97,7 @@ export async function loadAppSecurityResults(
       entries: suppressionEntries,
       missingPaths: await missingSuppressionPaths(selection.appDirectory, suppressionEntries),
     },
+    currentVersions: currentCheckVersions(),
   })
   return {sources: {deterministic: deterministicSource, agent: agentSource}, checks, suppressions}
 }

@@ -164,7 +164,7 @@ describe('hasGit', () => {
   })
 })
 
-describe('analitycsDisabled', () => {
+describe('analyticsDisabled', () => {
   test('returns true when SHOPIFY_CLI_NO_ANALYTICS is truthy', () => {
     // Given
     const env = {SHOPIFY_CLI_NO_ANALYTICS: '1'}
@@ -291,7 +291,7 @@ describe('macAddress', () => {
 })
 
 describe('cloudEnvironment', () => {
-  test('when codespace environmentreturns correct cloud platform', () => {
+  test('when codespace environment returns correct cloud platform', () => {
     // Given
     const env = {CODESPACES: '1'}
 
@@ -302,7 +302,7 @@ describe('cloudEnvironment', () => {
     expect(got.platform).toBe('codespaces')
   })
 
-  test('when gitpod environmentreturns correct cloud platform', () => {
+  test('when gitpod environment returns correct cloud platform', () => {
     // Given
     const env = {GITPOD_WORKSPACE_URL: 'http://custom.gitpod.io'}
 
@@ -313,7 +313,7 @@ describe('cloudEnvironment', () => {
     expect(got.platform).toBe('gitpod')
   })
 
-  test('returns localhost when no cloud enviroment varible exist', () => {
+  test('returns localhost when no cloud environment variable exist', () => {
     // Given
     const env = {}
 

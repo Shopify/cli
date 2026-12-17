@@ -83,7 +83,7 @@ class TunnelClientInstance implements TunnelClient {
       return
     }
 
-    const args: string[] = ['tunnel', '--url', `http://localhost:${this.port}`, '--no-autoupdate']
+    const args: string[] = ['tunnel', '--url', `http://localhost:${this.port}`, '--no-autoupdate', ...postQuantumArgs()]
     const errors: string[] = []
 
     let connected = false
@@ -153,6 +153,20 @@ class TunnelClientInstance implements TunnelClient {
       },
     })
   }
+}
+
+/**
+ * Without --post-quantum, cloudflared silently falls back to classical key agreement when the TLS peer can't
+ * negotiate a post-quantum one. Only an explicit falsy SHOPIFY_CLI_CLOUDFLARED_ENFORCE_POST_QUANTUM turns
+ * enforcement off, so an unrecognised value keeps the stricter behaviour.
+ *
+ * Quick tunnels accept --post-quantum from cloudflared 2022.10.1. install() guarantees the binary is at least
+ * CURRENT_CLOUDFLARE_VERSION, unless SHOPIFY_CLI_IGNORE_CLOUDFLARED is set.
+ */
+function postQuantumArgs(env = process.env): string[] {
+  const falsyValues = ['0', 'false', 'FALSE', 'no', 'NO']
+  const enforcePostQuantum = !falsyValues.includes(env.SHOPIFY_CLI_CLOUDFLARED_ENFORCE_POST_QUANTUM ?? '')
+  return enforcePostQuantum ? ['--post-quantum'] : []
 }
 
 function whatToTry() {

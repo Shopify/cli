@@ -1,4 +1,3 @@
-// eslint-disable-next-line n/no-unsupported-features/node-builtins
 import {enableCompileCache} from 'node:module'
 
 if (enableCompileCache) enableCompileCache()

@@ -52,7 +52,7 @@ describe('handler', () => {
     expect(renderFatalError).toHaveBeenCalledWith(bugError)
   })
 
-  test('error output uses a BugError instance instance when the error type not extends from fatal', async () => {
+  test('error output uses a BugError instance when the error type not extends from fatal', async () => {
     // Given
     const unknownError = new Error('Unknown')
     vi.mocked(renderFatalError).mockResolvedValue('')

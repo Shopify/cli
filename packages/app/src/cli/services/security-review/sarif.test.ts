@@ -48,8 +48,10 @@ const credentialCheck = {
   description: 'Detects direct credential flows to console and logger sinks.',
   guide: 'https://shopify.dev/docs/apps/build/authentication-authorization',
   docsUrl: 'https://shopify.dev/docs/apps/build/security/app-security-checks/credential-log-leakage',
+  currentVersion: 2,
   precedence: 'prefer-agent',
   appliedPrecedence: 'prefer-agent',
+  agentResultOutdated: false,
   status: 'executed',
   bySource: {deterministic: {...sourceResult, analysisMode: 'ast'}, agent: sourceResult},
   findings: [
@@ -89,8 +91,10 @@ const tenantCheck = {
   description: "Detects database queries that don't reference the shop.",
   guide: null,
   docsUrl: null,
+  currentVersion: 2,
   precedence: 'union',
   appliedPrecedence: 'union',
+  agentResultOutdated: false,
   status: 'executed',
   bySource: {deterministic: null, agent: sourceResult},
   findings: [
@@ -261,6 +265,19 @@ const withoutResults = appSecurityReviewJsonOutputSchema.validate({
   missingCheckIds: ['SQL_INJECTION', 'SSRF_REQUEST_FORGERY'],
 })
 
+/** A check whose agent result was recorded for an older version of the check, with a deterministic pass. */
+const outdatedCheck = {
+  ...passedCheck,
+  id: 'TEXT_SETTING_HTML_SMUGGLING',
+  title: 'Text setting renders as HTML',
+  status: 'unresolved',
+  currentVersion: 3,
+  agentResultOutdated: true,
+  bySource: {deterministic: sourceResult, agent: sourceResult},
+} satisfies AppSecurityReviewResult['checks'][number]
+
+const outdated = appSecurityReviewJsonOutputSchema.validate({...result, checks: [credentialCheck, outdatedCheck]})
+
 /** Without a results file, every check has no result. */
 const noResultsFile = appSecurityReviewJsonOutputSchema.validate({
   ...result,
@@ -305,6 +322,7 @@ describe('appSecurityReviewSarif', () => {
     ['checks without results', withoutResults, []],
     ['no results file', noResultsFile, []],
     ['messages with brackets', bracketed, []],
+    ['an outdated agent result', outdated, []],
   ])('writes a valid SARIF 2.1.0 log for %s', async (_description, value, checkIds) => {
     const validation = jsonSchemaValidate(
       appSecurityReviewSarif(value, {checkIds}),
@@ -456,6 +474,26 @@ describe('appSecurityReviewSarif', () => {
       },
     ])
     expect(run).not.toHaveProperty('automationDetails')
+  })
+
+  test('says that a check with an outdated agent result is unresolved, in place of the generic notification', () => {
+    const [run] = appSecurityReviewSarif(outdated, {checkIds: []}).runs
+
+    expect(run!.invocations).toStrictEqual([
+      {
+        executionSuccessful: false,
+        toolExecutionNotifications: [
+          {
+            level: 'warning',
+            message: {
+              text: 'TEXT_SETTING_HTML_SMUGGLING is unresolved: the agent recorded it for version 2, and this CLI runs version 3. Have your coding agent run the check again and record it.',
+            },
+            descriptor: {id: 'agent-result-outdated'},
+            associatedRule: {id: 'TEXT_SETTING_HTML_SMUGGLING', index: 1},
+          },
+        ],
+      },
+    ])
   })
 
   test('lists the checks without results without a rule, and marks the execution unsuccessful', () => {

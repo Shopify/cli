@@ -49,11 +49,6 @@
     "vitest": "vitest",
     "type-check": "nx type-check"
   },
-  "eslintConfig": {
-    "extends": [
-      "../../.eslintrc.cjs"
-    ]
-  },
   "dependencies": {
     "esbuild": "0.28.1"
   },
@@ -64,7 +59,7 @@
     "@vitest/coverage-istanbul": "^3.2.7"
   },
   "engines": {
-    "node": ">=22.12.0"
+    "node": "^22.20.0 || >=24.5.0"
   },
   "os": [
     "darwin",

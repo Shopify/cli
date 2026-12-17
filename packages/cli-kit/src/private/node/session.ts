@@ -1,5 +1,5 @@
 import {applicationId} from './session/identity.js'
-import {validateSession} from './session/validate.js'
+import {isTokenExpired, requestedApplicationIds, validateSession} from './session/validate.js'
 import {allDefaultScopes, apiScopes} from './session/scopes.js'
 import {
   exchangeAccessForApplicationTokens,
@@ -23,7 +23,7 @@ import {normalizeStoreFqdn, identityFqdn} from '../../public/node/context/fqdn.j
 import {getIdentityTokenInformation, getAppAutomationToken} from '../../public/node/environment.js'
 import {AdminSession, ensureNoServiceAccountToken} from '../../public/node/session.js'
 import {nonRandomUUID} from '../../public/node/crypto.js'
-import {isEmpty} from '../../public/common/object.js'
+import {sleep} from '../../public/node/system.js'
 import {businessPlatformRequest} from '../../public/node/api/business-platform.js'
 
 /**
@@ -131,7 +131,7 @@ interface AnalyticsUserId {
   kind: UserIdKind | undefined
 }
 
-type AuthMethod =
+export type AuthMethod =
   | 'partners_token'
   | 'service_account_token'
   | 'device_auth'
@@ -212,15 +212,27 @@ export async function getLastSeenAuthMethod(): Promise<AuthMethod> {
 
   if (getCurrentSessionId()) return 'device_auth'
 
-  const appAutomationToken = getAppAutomationToken()
-  if (appAutomationToken) return automationTokenAuthMethod()
+  return getCredentialAuthMethod() ?? 'none'
+}
+
+/**
+ * Retrieves the authentication method of the token variable that `getLastSeenUserIdWithKindAfterAuth` derives a user ID
+ * of kind `credential` from. Both functions check the variables in the same order:
+ * 1. An automation token: `service_account_token` for SHOPIFY_SERVICE_ACCOUNT_TOKEN, `partners_token` for the app and
+ *    Partner variables.
+ * 2. A theme password: `theme_access_token` for a Theme Access password, `custom_app_token` for any other password.
+ *
+ * @returns The authentication method of the token variable, or `undefined` when no token variable is set.
+ */
+export function getCredentialAuthMethod(): AuthMethod | undefined {
+  if (getAppAutomationToken()) return automationTokenAuthMethod()
 
   const themePassword = themeToken()
   if (themePassword) {
     return isThemeAccessSession({token: themePassword, storeFqdn: ''}) ? 'theme_access_token' : 'custom_app_token'
   }
 
-  return 'none'
+  return undefined
 }
 
 export function setLastSeenAuthMethod(method: AuthMethod) {
@@ -269,8 +281,7 @@ export async function ensureAuthenticated(
 
   const sessions = (await sessionStore.fetch()) ?? {}
 
-  const storedCurrentSessionId = commandSessionId ? undefined : getCurrentSessionId()
-  let currentSessionId = forceNewSession ? undefined : (commandSessionId ?? storedCurrentSessionId)
+  let currentSessionId = forceNewSession ? undefined : (commandSessionId ?? getCurrentSessionId())
   if (!currentSessionId && !commandSessionId) {
     const userIds = Object.keys(sessions[fqdn] ?? {})
     if (userIds.length > 0) currentSessionId = userIds[0]
@@ -287,74 +298,30 @@ ${outputToken.json(applications)}
 
   const validationResult = await validateSession(scopes, applications, currentSession)
 
-  let newSession = {}
-  let sessionWasRefreshed = false
-  let refreshedSession: Session | undefined
+  let completeSession: Session
 
-  if (validationResult === 'needs_full_auth') {
-    await throwOnNoPrompt(noPrompt)
+  if (validationResult === 'needs_full_auth' || !currentSession) {
+    throwOnNoPrompt(noPrompt)
     outputDebug(outputContent`Initiating the full authentication flow...`)
-    newSession = await executeCompleteFlow(applications, currentSession?.identity.alias)
+    completeSession = await executeCompleteFlowAndSave(fqdn, applications, currentSession?.identity.alias)
   } else if (validationResult === 'needs_refresh' || forceRefresh) {
     outputDebug(outputContent`The current session is valid but needs refresh. Refreshing...`)
-    const refreshResult = await sessionStore.withSessionStoreLock(async (store) => {
-      const latestSessions = (await store.fetch()) ?? {}
-      const latestSession = currentSessionId ? latestSessions[fqdn]?.[currentSessionId] : undefined
-      if (!latestSession) {
-        return {kind: 'reauthenticate' as const, alias: currentSession?.identity.alias}
-      }
-
-      if (!currentSession || !hasSameSessionCredentials(latestSession, currentSession)) {
-        const latestValidationResult = await validateSession(scopes, applications, latestSession)
-        if (latestValidationResult === 'needs_full_auth') {
-          return {kind: 'reauthenticate' as const, alias: latestSession.identity.alias}
-        }
-        if (latestValidationResult === 'ok' && !forceRefresh) {
-          return {kind: 'session' as const, session: latestSession, refreshed: false}
-        }
-      }
-
-      try {
-        const refreshedSession = {...latestSession, ...(await refreshTokens(latestSession, applications))}
-        await store.storeSession(fqdn, latestSession.identity.userId, refreshedSession)
-        return {kind: 'session' as const, session: refreshedSession, refreshed: true}
-      } catch (error) {
-        if (error instanceof InvalidGrantError) {
-          if (noPrompt) {
-            await store.removeSession(fqdn, latestSession.identity.userId, latestSession)
-            await throwOnNoPrompt(true)
-          }
-          return {kind: 'reauthenticate' as const, alias: latestSession.identity.alias}
-        }
-        if (error instanceof InvalidRequestError) {
-          await store.removeSession(fqdn, latestSession.identity.userId, latestSession)
-          throw new AbortError('\nError validating auth session', "We've cleared the current session, please try again")
-        }
-        throw error
-      }
+    const outcome = await refreshOrRecoverSession({
+      fqdn,
+      session: currentSession,
+      scopes,
+      applications,
+      forceRefresh,
+      noPrompt,
     })
-
-    if (refreshResult.kind === 'reauthenticate') {
-      await throwOnNoPrompt(noPrompt)
-      newSession = await executeCompleteFlow(applications, refreshResult.alias)
+    if (outcome.type === 'refreshed') {
+      completeSession = outcome.session
     } else {
-      refreshedSession = refreshResult.session
-      sessionWasRefreshed = refreshResult.refreshed
+      outputDebug(outputContent`Initiating the full authentication flow...`)
+      completeSession = await executeCompleteFlowAndSave(fqdn, applications, outcome.alias)
     }
-  }
-
-  const completeSession = {...(refreshedSession ?? currentSession), ...newSession} as Session
-  const newSessionId = completeSession.identity.userId
-  // Save the new session info if it has changed
-  if (!isEmpty(newSession)) {
-    await sessionStore.withSessionStoreLock(async (store) => {
-      await store.storeSession(fqdn, newSessionId, completeSession)
-      if (!commandSessionId) store.setCurrentSessionId(newSessionId)
-    })
-  } else if (sessionWasRefreshed && !commandSessionId) {
-    await sessionStore.withSessionStoreLock(async (store) => {
-      if (store.getCurrentSessionId() === storedCurrentSessionId) store.setCurrentSessionId(newSessionId)
-    })
+  } else {
+    completeSession = currentSession
   }
 
   const tokens = await tokensFor(applications, completeSession)
@@ -369,7 +336,7 @@ ${outputToken.json(applications)}
   return tokens
 }
 
-async function throwOnNoPrompt(noPrompt: boolean) {
+function throwOnNoPrompt(noPrompt: boolean) {
   if (!noPrompt) return
   throw new AbortError(
     `The currently available CLI credentials are invalid.
@@ -379,13 +346,187 @@ The CLI is currently unable to prompt for reauthentication.`,
   )
 }
 
-function hasSameSessionCredentials(first: Session, second: Session): boolean {
-  return (
-    first.identity.userId === second.identity.userId &&
-    first.identity.accessToken === second.identity.accessToken &&
-    first.identity.refreshToken === second.identity.refreshToken &&
-    first.identity.expiresAt.getTime() === second.identity.expiresAt.getTime()
+// Re-read immediately, then back off up to 2.5 s so a winning parallel process can finish writing its rotated token.
+const ROTATED_SESSION_RETRY_DELAYS_SECONDS = [0, 0.25, 0.75, 1.5]
+
+type RefreshOutcome = {type: 'refreshed'; session: Session} | {type: 'needs_login'; alias: string | undefined}
+
+interface RefreshOrRecoverOptions {
+  fqdn: string
+  session: Session
+  scopes: string[]
+  applications: OAuthApplications
+  forceRefresh: boolean
+  noPrompt: boolean
+}
+
+async function executeCompleteFlowAndSave(
+  fqdn: string,
+  applications: OAuthApplications,
+  existingAlias?: string,
+): Promise<Session> {
+  const loggedInSession = await executeCompleteFlow(applications, existingAlias)
+  await sessionStore.withSessionStoreLock(async (store) => {
+    await store.updateSession(fqdn, loggedInSession.identity.userId, () => loggedInSession)
+    if (!commandSessionId) store.setCurrentSessionId(loggedInSession.identity.userId)
+  })
+  return loggedInSession
+}
+
+async function refreshOrRecoverSession(options: RefreshOrRecoverOptions): Promise<RefreshOutcome> {
+  const {fqdn, session, applications, noPrompt} = options
+
+  let rotatedIdentity: IdentityToken
+  try {
+    const identityToken = await refreshAccessToken(session.identity)
+    rotatedIdentity = {...identityToken, alias: session.identity.alias}
+  } catch (error) {
+    if (!(error instanceof InvalidGrantError || error instanceof InvalidRequestError)) throw error
+    return recoverFromRejectedRefresh(options, error)
+  }
+
+  // Persist the single-use rotated token before app-token exchange so parallel processes see it
+  // and a failed exchange does not lose the rotation. Keep the session if a racing process removed
+  // it via removeSession (which preserves currentSessionId), but do not resurrect after logout
+  // (which clears currentSessionId).
+  await sessionStore.updateSession(fqdn, session.identity.userId, (latest) => {
+    if (latest?.identity.refreshToken === session.identity.refreshToken) {
+      return {identity: rotatedIdentity, applications: latest.applications}
+    }
+    const currentId = getCurrentSessionId()
+    const removedWithoutLogout =
+      !latest && (currentId === session.identity.userId || (Boolean(commandSessionId) && Boolean(currentId)))
+    if (removedWithoutLogout) {
+      return {identity: rotatedIdentity, applications: session.applications}
+    }
+    return undefined
+  })
+
+  try {
+    const saved = await exchangeApplicationTokensAndSave(fqdn, rotatedIdentity, session.applications, applications)
+    return {type: 'refreshed', session: saved}
+  } catch (error) {
+    if (!(error instanceof InvalidGrantError || error instanceof InvalidRequestError)) throw error
+    const rejectedRotatedSession: Session = {identity: rotatedIdentity, applications: session.applications}
+    return handleRejectedRefresh(fqdn, rejectedRotatedSession, noPrompt, error)
+  }
+}
+
+async function recoverFromRejectedRefresh(
+  options: RefreshOrRecoverOptions,
+  error: InvalidGrantError | InvalidRequestError,
+): Promise<RefreshOutcome> {
+  const {fqdn, session, scopes, applications, forceRefresh, noPrompt} = options
+  const rotatedSession = await waitForRotatedSession(fqdn, session)
+  if (!rotatedSession) {
+    return handleRejectedRefresh(fqdn, session, noPrompt, error)
+  }
+
+  const rotatedValidation = await validateSession(scopes, applications, rotatedSession)
+  if (rotatedValidation === 'needs_full_auth') {
+    throwOnNoPrompt(noPrompt)
+    return {type: 'needs_login', alias: rotatedSession.identity.alias}
+  }
+
+  const canReuseDirectly =
+    rotatedValidation === 'ok' &&
+    (forceRefresh
+      ? requestedTokensRotated(applications, session, rotatedSession)
+      : hasRequestedApplicationTokens(applications, rotatedSession))
+
+  if (canReuseDirectly) {
+    outputDebug(outputContent`Another process already refreshed the session. Using its tokens.`)
+    return {type: 'refreshed', session: rotatedSession}
+  }
+
+  // Avoid exchanging an already-expired rotated identity token or deleting its untested refresh token.
+  if (isTokenExpired(rotatedSession.identity)) {
+    throwOnNoPrompt(noPrompt)
+    return {type: 'needs_login', alias: rotatedSession.identity.alias}
+  }
+
+  outputDebug(outputContent`Another process refreshed the identity token. Exchanging application tokens...`)
+  try {
+    const saved = await exchangeApplicationTokensAndSave(
+      fqdn,
+      rotatedSession.identity,
+      rotatedSession.applications,
+      applications,
+    )
+    return {type: 'refreshed', session: saved}
+  } catch (exchangeError) {
+    if (!(exchangeError instanceof InvalidGrantError || exchangeError instanceof InvalidRequestError)) {
+      throw exchangeError
+    }
+    return handleRejectedRefresh(fqdn, rotatedSession, noPrompt, exchangeError)
+  }
+}
+
+async function handleRejectedRefresh(
+  fqdn: string,
+  rejectedSession: Session,
+  noPrompt: boolean,
+  error: InvalidGrantError | InvalidRequestError,
+): Promise<RefreshOutcome> {
+  if (error instanceof InvalidGrantError) {
+    if (noPrompt) await sessionStore.removeSession(fqdn, rejectedSession)
+    throwOnNoPrompt(noPrompt)
+    return {type: 'needs_login', alias: rejectedSession.identity.alias}
+  }
+  const removed = await sessionStore.removeSession(fqdn, rejectedSession)
+  throw new AbortError(
+    '\nError validating auth session',
+    removed ? "We've cleared the current session, please try again" : 'Please try again',
   )
+}
+
+async function waitForRotatedSession(
+  fqdn: string,
+  rejectedSession: Session,
+  attempt = 0,
+): Promise<Session | undefined> {
+  const delaySeconds = ROTATED_SESSION_RETRY_DELAYS_SECONDS[attempt]
+  if (delaySeconds === undefined) return undefined
+  if (delaySeconds > 0) await sleep(delaySeconds)
+  const saved = (await sessionStore.fetch())?.[fqdn]?.[rejectedSession.identity.userId]
+  if (!saved) return undefined
+  if (saved.identity.refreshToken !== rejectedSession.identity.refreshToken) return saved
+  return waitForRotatedSession(fqdn, rejectedSession, attempt + 1)
+}
+
+function hasRequestedApplicationTokens(applications: OAuthApplications, session: Session): boolean {
+  return requestedApplicationIds(applications).every((id) => Boolean(session.applications[id]?.accessToken))
+}
+
+function requestedTokensRotated(
+  applications: OAuthApplications,
+  initialSession: Session,
+  rotatedSession: Session,
+): boolean {
+  if (rotatedSession.identity.accessToken === initialSession.identity.accessToken) return false
+  return requestedApplicationIds(applications).every((id) => {
+    const nextToken = rotatedSession.applications[id]?.accessToken
+    return Boolean(nextToken) && nextToken !== initialSession.applications[id]?.accessToken
+  })
+}
+
+async function exchangeApplicationTokensAndSave(
+  fqdn: string,
+  identityToken: IdentityToken,
+  fallbackApplications: Session['applications'],
+  applications: OAuthApplications,
+): Promise<Session> {
+  const exchangeScopes = getExchangeScopes(applications)
+  const applicationTokens = await exchangeAccessForApplicationTokens(
+    identityToken,
+    exchangeScopes,
+    applications.adminApi?.storeFqdn,
+  )
+  // Keep latest.identity so a newer rotation from another process is never overwritten.
+  const saved = await sessionStore.updateSession(fqdn, identityToken.userId, (latest) =>
+    latest ? {identity: latest.identity, applications: {...latest.applications, ...applicationTokens}} : undefined,
+  )
+  return saved ?? {identity: identityToken, applications: {...fallbackApplications, ...applicationTokens}}
 }
 
 /**
@@ -432,28 +573,6 @@ async function executeCompleteFlow(applications: OAuthApplications, existingAlia
   outputCompleted(`Logged in.`)
 
   return session
-}
-
-/**
- * Refresh the tokens for a given session.
- *
- * @param session - The session to refresh.
- */
-async function refreshTokens(session: Session, applications: OAuthApplications): Promise<Session> {
-  // Refresh Identity Token
-  const identityToken = await refreshAccessToken(session.identity)
-  // Exchange new identity token for application tokens
-  const exchangeScopes = getExchangeScopes(applications)
-  const applicationTokens = await exchangeAccessForApplicationTokens(
-    identityToken,
-    exchangeScopes,
-    applications.adminApi?.storeFqdn,
-  )
-
-  return {
-    identity: {...identityToken, alias: session.identity.alias},
-    applications: applicationTokens,
-  }
 }
 
 /**

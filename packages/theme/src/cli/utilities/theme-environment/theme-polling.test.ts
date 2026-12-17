@@ -61,7 +61,7 @@ describe('pollRemoteJsonChanges', async () => {
     })
   })
 
-  test('does not download newly added files from remote theme when file with equivalent checksum is already presenty locally', async () => {
+  test('does not download newly added files from remote theme when file with equivalent checksum is already present locally', async () => {
     // Given
     const remoteChecksums: Checksum[] = []
     const updatedRemoteChecksums = [{checksum: '1', key: 'templates/asset.json'}]

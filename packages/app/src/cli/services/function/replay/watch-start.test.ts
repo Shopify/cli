@@ -1,4 +1,5 @@
 import {watchReplayJson} from './json.js'
+import {ReplayFileWatcher} from './file-watcher.js'
 import {captureFunctionRun} from '../runner.js'
 import {type FunctionRunData} from '../replay.js'
 import {testAppLinked, testFunctionExtension} from '../../../models/app/app.test-data.js'
@@ -21,6 +22,15 @@ import {AsyncResource} from 'node:async_hooks'
 vi.mock('../runner.js')
 const watch = chokidar.watch.bind(chokidar)
 const writeResult = output.outputResult
+// Resolves when the event it stands for happens, so a test waits for that event however long a loaded machine takes,
+// instead of polling for vi.waitFor's one second.
+function signal() {
+  let send!: () => void
+  const received = new Promise<void>((resolve) => {
+    send = resolve
+  })
+  return {send, received}
+}
 const types = (stdout: string) =>
   stdout
     .trim()
@@ -39,6 +49,7 @@ async function nativeReplay(
       rescan: MockInstance<ExtensionInstance['rescanImports']>
       build: MockInstance<ExtensionInstance['buildForBundle']>
       modes: ReturnType<typeof commandEventOutputMode>[]
+      executed: Promise<void>
     },
   ) => Promise<void>,
   mode: 'edit' | 'hold' | 'pre-scan-abort',
@@ -77,6 +88,7 @@ async function nativeReplay(
     const nativeContext = new AsyncResource('native-replay-event')
     const watchers: FSWatcher[] = []
     let release: (() => void) | undefined
+    const firstScanHeld = signal()
     const watchSpy = vi.spyOn(chokidar, 'watch').mockImplementation((paths, options) => {
       const watcher = watch(paths, options)
       watchers.push(watcher)
@@ -86,14 +98,17 @@ async function nativeReplay(
           release = () => {
             nativeContext.runInAsyncScope(emit, undefined, event, ...args)
           }
+          firstScanHeld.send()
           return false
         }
         return nativeContext.runInAsyncScope(emit, undefined, event, ...args)
       })
       return watcher
     })
+    const executionWritten = signal()
     const resultSpy = vi.spyOn(output, 'outputResult').mockImplementation((content) => {
       writeResult(content)
+      if (String(content).includes('"type":"execution"')) executionWritten.send()
       if (mode === 'edit' && String(content).includes('"status":"watching"')) writeFileSync(sourcePath, 'edited')
     })
     const startSpy =
@@ -113,7 +128,7 @@ async function nativeReplay(
           }),
         )
         try {
-          if (mode === 'hold') await vi.waitFor(() => expect(release).toBeTypeOf('function'))
+          if (mode === 'hold') await firstScanHeld.received
           await run({
             ...streams,
             controller,
@@ -126,6 +141,7 @@ async function nativeReplay(
             rescan,
             build,
             modes,
+            executed: executionWritten.received,
           })
         } finally {
           controller.abort()
@@ -155,7 +171,7 @@ test('rebuilds an immediate edit and retains JSON context for native diagnostics
 })
 
 test.each(['rescan', 'error', 'abort'] as const)('handles %s during native startup', async (outcome) => {
-  await nativeReplay(async ({stdout, running, controller, watchers, release, change, rescan, build}) => {
+  await nativeReplay(async ({stdout, running, controller, watchers, release, change, rescan, build, executed}) => {
     expect(stdout()).toBe('')
     if (outcome === 'error') {
       const rejected = expect(running).rejects.toThrow('Initial scan failed')
@@ -168,25 +184,40 @@ test.each(['rescan', 'error', 'abort'] as const)('handles %s during native start
       expect(captureFunctionRun).not.toHaveBeenCalled()
     } else {
       let finish!: () => void
+      const restartRequested = signal()
+      const buildStarted = signal()
       rescan.mockResolvedValueOnce(true)
+      // The first scan is released only once the rescan's restart has reached the watcher, while that scan still runs.
+      const start = ReplayFileWatcher.prototype.start
+      const startSpy = vi.spyOn(ReplayFileWatcher.prototype, 'start')
+      startSpy.mockImplementation(function (this: ReplayFileWatcher) {
+        const startup = start.call(this)
+        restartRequested.send()
+        return startup
+      })
       build.mockImplementationOnce(
         () =>
           new Promise<void>((resolve) => {
             finish = resolve
+            buildStarted.send()
           }),
       )
       try {
         change()
-        await vi.waitFor(() => expect(rescan).toHaveBeenCalledOnce())
+        await restartRequested.received
+        expect(rescan).toHaveBeenCalledOnce()
         release()
-        await vi.waitFor(() => expect(build).toHaveBeenCalledOnce())
+        await buildStarted.received
+        expect(build).toHaveBeenCalledOnce()
         expect(watchers).toHaveLength(2)
         expect(stdout()).toBe('')
         finish()
-        await vi.waitFor(() => expect(captureFunctionRun).toHaveBeenCalledOnce())
+        await executed
+        expect(captureFunctionRun).toHaveBeenCalledOnce()
         expect(types(stdout())).toEqual(['status', 'build', 'execution'])
       } finally {
         finish?.()
+        startSpy.mockRestore()
       }
     }
   }, 'hold')

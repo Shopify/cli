@@ -8,6 +8,7 @@ import {
   getCurrentSessionId,
   setCurrentSessionId,
   removeCurrentSessionId,
+  getOrCreateCliInstallId,
   runAtMinimumInterval,
   getConfigStoreForPartnerStatus,
   getCachedPartnerAccountStatus,
@@ -191,6 +192,37 @@ describe('removeCurrentSessionId', () => {
 
       // Then
       expect(config.get('currentDevSessionId')).toBeUndefined()
+    })
+  })
+})
+
+describe('getOrCreateCliInstallId', () => {
+  test('stores a random ID on first use and returns the same ID on later calls', async () => {
+    await inTemporaryDirectory(async (cwd) => {
+      // Given
+      const config = new LocalStorage<ConfSchema>({cwd})
+
+      // When
+      const firstId = getOrCreateCliInstallId(config)
+      const secondId = getOrCreateCliInstallId(new LocalStorage<ConfSchema>({cwd}))
+
+      // Then
+      expect(firstId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      expect(secondId).toBe(firstId)
+      expect(config.get('cliInstallId')).toBe(firstId)
+    })
+  })
+
+  test('creates a different ID in a different configuration', async () => {
+    await inTemporaryDirectory(async (firstCwd) => {
+      await inTemporaryDirectory(async (secondCwd) => {
+        // When
+        const firstId = getOrCreateCliInstallId(new LocalStorage<ConfSchema>({cwd: firstCwd}))
+        const secondId = getOrCreateCliInstallId(new LocalStorage<ConfSchema>({cwd: secondCwd}))
+
+        // Then
+        expect(secondId).not.toBe(firstId)
+      })
     })
   })
 })

@@ -20,6 +20,13 @@ vi.mock('./ui/components/DevSessionUI.js')
 const developerPlatformClient = testDeveloperPlatformClient()
 const devSessionStatusManager = new DevSessionStatusManager()
 
+/** Resolves once the stream has handled the chunk. A stream handles its writes in order. */
+async function written(stream: Writable, chunk: string | Buffer) {
+  await new Promise<void>((resolve, reject) => {
+    stream.write(chunk, (error) => (error ? reject(error) : resolve()))
+  })
+}
+
 afterEach(() => {
   mockAndCaptureOutput().clear()
 })
@@ -137,6 +144,10 @@ describe('ui', () => {
               const completed = vi.fn()
               const burstSize = 1000
               let lateOutput: Writable | undefined
+              let burstHandled!: (handled: Promise<void>) => void
+              const burstWritten = new Promise<void>((resolve) => {
+                burstHandled = resolve
+              })
               const running = renderDev({
                 processes: [
                   {
@@ -158,7 +169,10 @@ describe('ui', () => {
                       const unicode = Buffer.from('éclair\r\n')
                       childStderr.write(unicode.subarray(0, 1))
                       childStderr.write(unicode.subarray(1))
-                      for (let index = 0; index < burstSize; index++) childStdout.write(Buffer.from(`line ${index}\n`))
+                      for (let index = 0; index < burstSize - 1; index++)
+                        childStdout.write(Buffer.from(`line ${index}\n`))
+                      // A loaded machine can take seconds to log the burst, so the test waits for its last line.
+                      burstHandled(written(childStdout, Buffer.from(`line ${burstSize - 1}\n`)))
                       lateOutput = childStdout
                     },
                   },
@@ -170,10 +184,11 @@ describe('ui', () => {
                 devSessionStatusManager: new DevSessionStatusManager(),
               }).then(completed)
               try {
-                await vi.waitFor(() => expect(stdout()).toContain(`line ${burstSize - 1}`))
+                await burstWritten
+                expect(stdout()).toContain(`line ${burstSize - 1}`)
                 expect(completed).not.toHaveBeenCalled()
-                lateOutput?.write('After setup')
-                await vi.waitFor(() => expect(stdout()).toContain('After setup'))
+                await written(lateOutput!, 'After setup')
+                expect(stdout()).toContain('After setup')
                 lateOutput?.write(Buffer.from('Last partial line'))
                 abortController.abort()
                 await running

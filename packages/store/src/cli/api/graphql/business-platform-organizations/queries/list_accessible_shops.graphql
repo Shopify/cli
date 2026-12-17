@@ -1,8 +1,39 @@
-query ListAccessibleShops($first: Int!, $filters: [ShopFilterInput!]) {
+query ListAccessibleShops(
+  $first: Int!
+  $filters: [ShopFilterInput!]
+  $search: String
+  $includeCollaborators: Boolean!
+  $collaboratorFilters: [ShopFilterInput!]!
+) {
   organization {
     id
     name
-    accessibleShops(first: $first, sort: SHOP_CREATED_AT_DESC, filters: $filters) {
+    accessibleShops(first: $first, sort: SHOP_CREATED_AT_DESC, filters: $filters, search: $search) {
+      edges {
+        node {
+          id
+          shopifyShopId
+          name
+          storeType
+          planName
+          primaryDomain
+          url
+          createdAt
+        }
+      }
+      pageInfo {
+        hasNextPage
+      }
+    }
+    # Without a store type filter, Business Platform returns only the stores that the organization owns. It returns
+    # the stores that the organization can access as a collaborator only for the collaborator store type, so
+    # $collaboratorFilters holds the filters of that store type.
+    collaboratorShops: accessibleShops(
+      first: $first
+      sort: SHOP_CREATED_AT_DESC
+      filters: $collaboratorFilters
+      search: $search
+    ) @include(if: $includeCollaborators) {
       edges {
         node {
           id

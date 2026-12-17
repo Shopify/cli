@@ -57,7 +57,7 @@ describe('showMultipleCLIWarningIfNeeded', () => {
     expect(renderInfo).not.toHaveBeenCalled()
   })
 
-  test('renders warning warning with local dependency message when process is not global', async () => {
+  test('renders warning with local dependency message when process is not global', async () => {
     // Given
     const dependencies = {'@shopify/cli': '3.68.0'}
 

@@ -566,7 +566,7 @@ describe('addNPMDependenciesIfNeeded', () => {
 describe('checkForCachedNewVersion', () => {
   beforeEach(isolateVersionCache)
 
-  test('returnes undefined when there is no cached value', () => {
+  test('returns undefined when there is no cached value', () => {
     // Given
     const currentVersion = '2.2.2'
     const dependency = 'dependency'
@@ -578,7 +578,7 @@ describe('checkForCachedNewVersion', () => {
     expect(result).toBeUndefined()
   })
 
-  test('returnes undefined when the cached value is lower than or equal to the current version', async () => {
+  test('returns undefined when the cached value is lower than or equal to the current version', async () => {
     // Given
     const currentVersion = '2.2.2'
     const newestVersion = '2.2.2'
@@ -593,7 +593,7 @@ describe('checkForCachedNewVersion', () => {
     expect(result).toBe(undefined)
   })
 
-  test('returnes a version string when the cached value is greater than the current version', async () => {
+  test('returns a version string when the cached value is greater than the current version', async () => {
     // Given
     const currentVersion = '2.2.2'
     const newestVersion = '2.2.3'

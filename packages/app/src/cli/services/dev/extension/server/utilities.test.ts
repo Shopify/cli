@@ -29,7 +29,7 @@ describe('getRedirectURL()', () => {
     )
   })
 
-  test('returns a URL with a dev param if the surface is checkout and the etension has a resourceURL', async () => {
+  test('returns a URL with a dev param if the surface is checkout and the extension has a resourceURL', async () => {
     const extension = await testUIExtension({
       configuration: {type: 'checkout_ui_extension', name: 'test', metafields: []},
     })

@@ -225,22 +225,6 @@ describe('listStores', () => {
     })
   })
 
-  test('caps the listing at 250 entries and flags truncation when more were returned', async () => {
-    mockOrganizations([acme])
-    const entries = Array.from({length: 251}, (_unused, index) => ({
-      store: `shop-${index}.myshopify.com`,
-      createdAt: '2026-01-15T00:00:00Z',
-      organizationId: '1234',
-      organizationName: 'Acme',
-    }))
-    vi.spyOn(bpSource, 'listBusinessPlatformStores').mockResolvedValue({entries, hasMore: false})
-
-    const result = await listStores()
-
-    expect(result.stores).toHaveLength(250)
-    expect(result.truncated).toBe(true)
-  })
-
   test('flags truncation when the source reports more stores even under the limit', async () => {
     mockOrganizations([acme])
     vi.spyOn(bpSource, 'listBusinessPlatformStores').mockResolvedValue({

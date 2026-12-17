@@ -2,6 +2,7 @@ import {agentFindingsDocument, deterministicFindingsDocument} from './fixtures/f
 import {
   activeFindings,
   combineFindings,
+  isAgentResultOutdated,
   isAgentResultStale,
   isCheckPassed,
   summarizeCombinedChecks,
@@ -76,10 +77,12 @@ function combineOne(
   deterministic: StoredCheck | null,
   agent: StoredCheck | null,
   generatedAt: GeneratedAt = {},
+  currentVersions?: ReadonlyMap<string, number>,
 ): CombinedCheck {
   const {checks} = combineFindings({
     deterministic: deterministic ? deterministicDocument([deterministic], generatedAt.deterministic) : null,
     agent: agent ? agentDocument([agent], generatedAt.agent) : null,
+    currentVersions,
   })
   expect(checks).toHaveLength(1)
   return checks[0]!
@@ -231,6 +234,95 @@ describe('combineFindings', () => {
 
       expect(combined.applied_precedence).toBe('union')
       expect(isAgentResultStale(combined)).toBe(false)
+    })
+  })
+
+  describe('outdated agent results', () => {
+    const deterministicFinding = finding({message: 'Deterministic finding.'})
+    const agentFinding = finding({message: 'Agent finding.'})
+    const currentVersion = 3
+    const currentVersions = new Map([['CHECK', currentVersion]])
+    const dispositions = (combined: CombinedCheck) =>
+      combined.findings.map(({source, disposition}) => ({source, disposition}))
+
+    test('makes an agent-only check with an older agent version unresolved, and keeps its findings active', () => {
+      const agent = check({version: currentVersion - 1, findings: [agentFinding]})
+      const combined = combineOne(null, agent, {}, currentVersions)
+
+      expect(combined.status).toBe('unresolved')
+      expect(combined.current_version).toBe(currentVersion)
+      expect(combined.by_source.agent).toMatchObject({version: currentVersion - 1, status: 'executed'})
+      expect(isAgentResultOutdated(combined)).toBe(true)
+      expect(isAgentResultStale(combined)).toBe(false)
+      expect(dispositions(combined)).toEqual([{source: 'agent', disposition: 'active'}])
+    })
+
+    test("doesn't let an outdated prefer-agent result without findings supersede a current deterministic finding", () => {
+      const deterministic = check({version: currentVersion, findings: [deterministicFinding]})
+      const agent = check({version: currentVersion - 1, precedence: 'prefer-agent'})
+      const combined = combineOne(deterministic, agent, {deterministic: OLDER, agent: NEWER}, currentVersions)
+
+      expect(combined.precedence).toBe('prefer-agent')
+      expect(combined.applied_precedence).toBe('union')
+      expect(combined.status).toBe('unresolved')
+      expect(dispositions(combined)).toEqual([{source: 'deterministic', disposition: 'active'}])
+      expect(isAgentResultOutdated(combined)).toBe(true)
+      expect(isAgentResultStale(combined)).toBe(false)
+    })
+
+    test('makes a union check unresolved when the agent result is outdated, though both sources executed it', () => {
+      const deterministic = check({version: currentVersion})
+      const agent = check({version: currentVersion - 1, precedence: 'union'})
+      const combined = combineOne(deterministic, agent, {}, currentVersions)
+
+      expect(combined.applied_precedence).toBe('union')
+      expect(combined.status).toBe('unresolved')
+      expect(isAgentResultOutdated(combined)).toBe(true)
+    })
+
+    test('counts a higher agent version as outdated too', () => {
+      const combined = combineOne(null, check({version: currentVersion + 1}), {}, currentVersions)
+
+      expect(combined.status).toBe('unresolved')
+      expect(isAgentResultOutdated(combined)).toBe(true)
+    })
+
+    test('applies prefer-agent to a current agent version, superseding the deterministic findings', () => {
+      const deterministic = check({version: currentVersion, findings: [deterministicFinding]})
+      const agent = check({version: currentVersion, precedence: 'prefer-agent'})
+      const combined = combineOne(deterministic, agent, {deterministic: OLDER, agent: NEWER}, currentVersions)
+
+      expect(combined.applied_precedence).toBe('prefer-agent')
+      expect(combined.status).toBe('executed')
+      expect(combined.current_version).toBe(currentVersion)
+      expect(isAgentResultOutdated(combined)).toBe(false)
+      expect(dispositions(combined)).toEqual([{source: 'deterministic', disposition: 'superseded'}])
+    })
+
+    test.each([
+      ['without current versions', undefined],
+      ['for a check that the current versions leave out', new Map([['OTHER_CHECK', currentVersion]])],
+    ])('compares no version %s', (_, versions) => {
+      const combined = combineOne(null, check({version: currentVersion - 1}), {}, versions)
+
+      expect(combined.status).toBe('executed')
+      expect(combined).not.toHaveProperty('current_version')
+      expect(isAgentResultOutdated(combined)).toBe(false)
+    })
+
+    test('counts an agent result that is both older and outdated as outdated, not stale', () => {
+      const deterministic = check({version: currentVersion, findings: [deterministicFinding]})
+      const agent = check({version: currentVersion - 1, precedence: 'prefer-agent', findings: [agentFinding]})
+      const combined = combineOne(deterministic, agent, {deterministic: NEWER, agent: OLDER}, currentVersions)
+
+      expect(combined.applied_precedence).toBe('union')
+      expect(combined.status).toBe('unresolved')
+      expect(isAgentResultOutdated(combined)).toBe(true)
+      expect(isAgentResultStale(combined)).toBe(false)
+      expect(dispositions(combined)).toEqual([
+        {source: 'deterministic', disposition: 'active'},
+        {source: 'agent', disposition: 'active'},
+      ])
     })
   })
 

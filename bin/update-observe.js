@@ -1,31 +1,34 @@
 #!/usr/bin/env node
 /**
- * Updates Observe resources (SLOs, alert rules, error projects) that pin the
- * latest CLI version. Replaces the manual post-release steps in the release
+ * Points the CLI's Observe resources (SLOs, alert rules, error projects) at the
+ * newest release line. Replaces the manual post-release steps in the release
  * runbook (https://github.com/Shopify/develop-app-inner-loop/issues/2694) that
  * require clicking through observe.shopify.io to update version filters by hand.
  *
+ * The resources track a whole line, X.Y.x, so that line's patches need no
+ * update: run this for each minor or major release, X.Y.0.
+ *
  * For each resource the script:
  *   1. Fetches the live config from the Monitoring API.
- *   2. Patches only the version-touching fields by rewriting any X.Y.Z literal
- *      it finds in the live name, raw SLI expression, and version filter
- *      values. The JSON config holds no templates — the live values from
- *      Observe are the source of truth, so manual edits to surrounding text
- *      are preserved.
+ *   2. Patches only the version-touching fields to match the line
+ *      (bin/observe-version.js): each version in the name becomes X.Y.x,
+ *      `cli_version` matchers in a raw SLI expression and histogram SLI filters
+ *      become the regex X[.]Y[.][0-9]+, and the version filter of an alert or
+ *      error project starts with X.Y. SLIs also drop the job matcher
+ *      `job=~"@shopify/(app|store):.*"`, and a traffic guard that multiplies
+ *      (`* on()`) becomes a filter (`and on()`). The JSON config holds no
+ *      templates — the live values from Observe are the source of truth, so
+ *      manual edits to surrounding text are preserved.
  *   3. Re-upserts the full resource so non-version fields (objective, alertType,
  *      notificationPolicyId, vaultTeamId, etc.) are preserved verbatim.
  *
  * Usage:
- *   pnpm update-observe -- --version=3.94.2                              # update all resources
- *   pnpm update-observe -- --version=3.94.2 --resource=slo-p50-latency   # update one resource
- *   pnpm update-observe -- --version=3.94.2 --dry-run                    # print payloads without sending
+ *   pnpm update-observe --version=5.3.0                              # update all resources
+ *   pnpm update-observe --version=5.3.0 --resource=slo-p50-latency   # update one resource
+ *   pnpm update-observe --version=5.3.0 --dry-run                    # print payloads without sending
  *
- * --version is required and must be concrete semver X.Y.Z. Wildcards
- * (`*`) are intentionally not allowed in the CLI argument — if a live
- * resource in Observe pins a partial version like `3.*.*` or `4.90.*`, the
- * script preserves those wildcard components and only rewrites the numeric
- * ones. So given `--version=4.95.3`, a live `3.*.*` becomes `4.*.*` and a
- * live `4.90.*` becomes `4.95.*`.
+ * --version is required and must be a minor or major release, X.Y.0. A patch
+ * is refused: its line's resources already cover it.
  * --resource selects a single resource by its `key` from
  *   bin/observe-cli-resources.json. Omit to update all of them.
  *
@@ -41,6 +44,14 @@
  * Templates live in bin/observe-cli-resources.json. To add or remove a managed
  * resource, edit that file — no script changes required.
  */
+import {
+  lineErrorFilters,
+  lineExpression,
+  lineHistogramFilters,
+  lineName,
+  releaseLine,
+  versionRefusal,
+} from './observe-version.js'
 import {spawn} from 'node:child_process'
 import {chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs'
 import {homedir, platform} from 'node:os'
@@ -61,28 +72,10 @@ const {values: args} = parseArgs({
 
 const dryRun = args['dry-run']
 const version = args.version
-if (!version) fail('--version is required (e.g. --version=3.94.2)')
-if (!/^\d+\.\d+\.\d+$/.test(version)) fail(`Version must be concrete semver X.Y.Z (got: ${version})`)
-
-// Matches a 3-component version literal: digits or `*` separated by dots.
-// Used to find/rewrite versions inside live names, expressions, and filter values.
-const VERSION_LITERAL_RE = /(?<![\w.])(\d+|\*)\.(\d+|\*)\.(\d+|\*)(?![\w.])/g
-
-const targetParts = version.split('.')
-
-// Apply the target version to an existing version literal, component by
-// component. Wildcard components in the LIVE value are preserved — only
-// numeric components are rewritten. So if Observe pins `3.*.*` and we run
-// with --version=4.95.3, we produce `4.*.*` (the wildcards stay).
-const applyVersion = (existing) => {
-  const eParts = existing.split('.')
-  if (eParts.length !== 3) return version // unexpected shape; fall back to the literal target
-  return eParts.map((e, i) => (e === '*' ? '*' : targetParts[i])).join('.')
-}
-
-// Rewrite every version literal found inside an arbitrary string.
-const patchVersionString = (str) =>
-  typeof str === 'string' ? str.replace(VERSION_LITERAL_RE, (match) => applyVersion(match)) : str
+if (!version) fail('--version is required (e.g. --version=5.3.0)')
+const line = releaseLine(version)
+if (!line) fail(versionRefusal(version))
+const lineLabel = `${line.major}.${line.minor}.x`
 
 const config = JSON.parse(readFileSync(join(__dirname, 'observe-cli-resources.json'), 'utf-8'))
 let COOKIE = null  // populated lazily; see authenticate()
@@ -177,7 +170,7 @@ const buildSloInput = (live, resource) => {
 
   const input = stripUndefined({
     id: live.id,
-    name: patchVersionString(live.name),
+    name: lineName(live.name, line),
     objective: live.objective,
     vaultTeamId: live.vaultTeam?.id,
     serviceId: live.service?.name,
@@ -209,15 +202,11 @@ const buildSloInput = (live, resource) => {
       throw new Error(`Resource ${resource.key} is a RawSLI but has no live expression to patch`)
     }
     input.rawSLIInput = {
-      expression: patchVersionString(live.sli.expression),
-      weightExpression: patchVersionString(live.sli.weightExpression) || undefined,
+      expression: lineExpression(live.sli.expression, line),
+      weightExpression: live.sli.weightExpression ? lineExpression(live.sli.weightExpression, line) : undefined,
     }
   } else {
-    const filters = live.sli.metric.filters.map((f) => ({
-      key: f.key,
-      op: f.op,
-      value: f.key === 'cli_version' && f.op === '=' ? applyVersion(f.value) : f.value,
-    }))
+    const filters = lineHistogramFilters(live.sli.metric.filters, line).map((f) => ({key: f.key, op: f.op, value: f.value}))
     input.histogramSLIInput = {
       metric: {
         metricName: live.sli.metric.metricName,
@@ -232,29 +221,15 @@ const buildSloInput = (live, resource) => {
   return input
 }
 
-const patchVersionInFilterJson = (jsonString, column) => {
-  const parsed = JSON.parse(jsonString)
-  const patchGroup = (group) => {
-    if (group.filters) {
-      for (const f of group.filters) {
-        if (f.column === column && typeof f.value === 'string') f.value = applyVersion(f.value)
-      }
-    }
-    if (group.filter_groups) group.filter_groups.forEach(patchGroup)
-  }
-  patchGroup(parsed)
-  return JSON.stringify(parsed)
-}
-
 const buildRuleInput = (live, resource) => {
   if (!live.customErrorFilters) {
     throw new Error(`Alert rule ${resource.key} has no customErrorFilters to patch`)
   }
   return stripUndefined({
     id: live.id,
-    name: patchVersionString(live.name),
+    name: lineName(live.name, line),
     vaultTeamId: live.vaultTeam?.id,
-    expression: patchVersionString(live.expression),
+    expression: live.expression ? lineExpression(live.expression, line) : live.expression,
     dataSourceType: live.dataSourceType,
     for: live.for,
     sustainType: live.sustainType || undefined,
@@ -271,7 +246,7 @@ const buildRuleInput = (live, resource) => {
     notificationPolicyId: live.notificationPolicy?.id,
     servicesDbServiceName: live.servicesDbService?.name,
     errorAlertFlavor: live.errorAlertFlavor,
-    customErrorFilters: patchVersionInFilterJson(live.customErrorFilters, resource.versionFilterColumn),
+    customErrorFilters: lineErrorFilters(live.customErrorFilters, resource.versionFilterColumn, line),
     includedVersionCount: live.includedVersionCount,
     disableGrouping: live.disableGrouping,
     maxGroups: live.maxGroups,
@@ -298,13 +273,13 @@ const buildErrorProjectInput = (live, resource) => {
   }
   return stripUndefined({
     id: live.id,
-    name: patchVersionString(live.name),
+    name: lineName(live.name, line),
     zone: live.zone || undefined,
     serviceName: live.serviceName || undefined,
     vaultTeamID: live.vaultTeam?.id,
     platformType: live.platformType || undefined,
     priorityCountType: live.priorityCountType,
-    errorFilters: patchVersionInFilterJson(live.errorFilters, resource.versionFilterColumn),
+    errorFilters: lineErrorFilters(live.errorFilters, resource.versionFilterColumn, line),
     severityThresholds: live.severityThresholds?.map((t) => ({severityId: t.severity.id, value: t.value})),
     includedVersionCount: live.includedVersionCount,
     useLlm: live.useLlm,
@@ -550,7 +525,7 @@ const main = async () => {
   await authenticate()
 
   const scope = args.resource ? `resource=${args.resource}` : `${selected.length} resources`
-  console.log(`Updating Observe ${scope} for ${config.service} → cli_version=${version}${dryRun ? ' (dry run)' : ''}`)
+  console.log(`Updating Observe ${scope} for ${config.service} → the ${lineLabel} line${dryRun ? ' (dry run)' : ''}`)
 
   const results = await Promise.all(selected.map(updateOne))
   const failed = results.filter((ok) => !ok).length

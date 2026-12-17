@@ -31,8 +31,10 @@ const ACTIVE_IDS = [
   'LIQUID_UNSAFE_RENDER',
   'UNSAFE_INNERHTML',
   'APP_PROXY_LIQUID_INJECTION',
+  'MISSING_AUTHORIZATION_CHECK',
   'STATIC_FRAME_ANCESTORS',
   'WEAK_SHOP_VALIDATION',
+  'SESSION_TOKEN_CLAIM_VALIDATION',
 ].sort()
 
 const source = (content: string, path = 'app/routes/example.tsx'): SourceFile => ({
@@ -86,6 +88,7 @@ describe('deterministic rules product contract', () => {
   test('bumps deterministic versions when scanner behavior changes', () => {
     expect(DETERMINISTIC_CHECKS.get('REQUEST_CONTROLLED_ADMIN_CONTEXT')?.version).toBe(4)
     expect(DETERMINISTIC_CHECKS.get('APP_PROXY_LIQUID_INJECTION')?.version).toBe(3)
+    expect(DETERMINISTIC_CHECKS.get('MISSING_AUTHORIZATION_CHECK')?.version).toBe(4)
     expect(DETERMINISTIC_CHECKS.get('INSECURE_WEBHOOK_URL')?.version).toBe(3)
     expect(DETERMINISTIC_CHECKS.get('COMMITTED_SECRET')?.version).toBe(4)
     expect(DETERMINISTIC_CHECKS.get('UNAUTHENTICATED_ENDPOINT')?.version).toBe(3)
@@ -94,7 +97,7 @@ describe('deterministic rules product contract', () => {
     expect(DETERMINISTIC_CHECKS.get('DEPRECATED_SCRIPT_TAG_SCOPE')?.version).toBe(3)
     expect(DETERMINISTIC_CHECKS.get('CREDENTIAL_LOG_LEAKAGE')?.version).toBe(3)
     expect(DETERMINISTIC_CHECKS.get('CREDENTIAL_BROWSER_LEAKAGE')?.version).toBe(3)
-    expect(DETERMINISTIC_CHECKS.get('UNSAFE_INNERHTML')?.version).toBe(4)
+    expect(DETERMINISTIC_CHECKS.get('UNSAFE_INNERHTML')?.version).toBe(5)
     expect(DETERMINISTIC_CHECKS.get('LIQUID_UNSAFE_RENDER')?.version).toBe(2)
     expect(DETERMINISTIC_CHECKS.get('STATIC_FRAME_ANCESTORS')?.version).toBe(2)
     expect(DETERMINISTIC_CHECKS.get('MISSING_DEPENDENCY_SECURITY_AUTOMATION')?.version).toBe(2)
@@ -397,6 +400,58 @@ describe('JavaScript regex mode', () => {
     expect(scanUnsafeInnerHTML([source('// element.innerHTML = payload\nelement.textContent = payload')])).toHaveLength(
       0,
     )
+  })
+})
+
+describe('UNSAFE_INNERHTML literal boundaries', () => {
+  test('ignores the reported static multiline HTML with and without a semicolon', () => {
+    const reporterSource = `const newElement = document.createElement('div');
+newElement.innerHTML = \`
+  <div>
+    <p>Example False Positive</p>
+  </div>
+\`;`
+    expect(scanUnsafeInnerHTML([source(reporterSource)])).toEqual([])
+    // Without a literal token, assignment whitespace reaches appendChild as the RHS.
+    const withoutSemicolon = `${reporterSource.slice(0, -1)}\ndocument.body.appendChild(newElement)`
+    expect(scanUnsafeInnerHTML([source(withoutSemicolon)])).toEqual([])
+  })
+
+  test.each([
+    ["element.innerHTML = ''\nnextStatement()", 0],
+    ["element.innerHTML = '<p>' + name + '</p>'", 1],
+    ['element.innerHTML = `static`', 0],
+    ['element.innerHTML = `static\nHTML`\nnextStatement()', 0],
+    [`element.innerHTML = \`\${name}\``, 1],
+    [`element.innerHTML = \`<div>\n\${DOMPurify.sanitize(payload)}\n</div>\``, 0],
+    [`element.innerHTML = \`<li>\n\${escapeHtml(item.name)}\n</li>\``, 0],
+    [`element.innerHTML = '<p>' + \`\${name}\``, 1],
+    [`element.innerHTML = \`\n<p>\${name}</p>\n\``, 1],
+    [`element.innerHTML = \`\\\${name}\`\nnextStatement()`, 0],
+    ['element.innerHTML = payload', 1],
+    ['element.innerHTML =\n  payload', 1],
+    ['element.innerHTML = DOMPurify.sanitize(payload)', 0],
+    ["script.src = '/static.js'\nnextStatement()", 0],
+    ['script.src = url', 1],
+    ["script.src = '/cdn/' + file", 1],
+    ['element.outerHTML = payload', 1],
+    ["element.insertAdjacentHTML('beforeend', payload)", 1],
+    ["element.insertAdjacentHTML('beforeend', '<p>' + payload)", 1],
+    ["element.insertAdjacentHTML('beforeend', '<p>static</p>')", 0],
+    ['element.dangerouslySetInnerHTML = {{__html: payload}}', 1],
+    ["element.dangerouslySetInnerHTML = {{__html: '<p>' + payload}}", 1],
+    ['eval(payload)', 1],
+    ["eval('prefix' + payload)", 1],
+    ['new Function(payload)', 1],
+    ["new Function('return ' + body)", 1],
+    ["eval('static')\nnextStatement()", 0],
+  ])('scans %s with %i findings', (content, count) => {
+    expect(scanUnsafeInnerHTML([source(content)])).toHaveLength(count)
+  })
+
+  test('preserves UTF-16 offsets and reports the sink line for multiline values', () => {
+    const content = "const label = '😀'; element.innerHTML = `\nstatic\n`;\nelement.outerHTML =\n  payload"
+    expect(scanUnsafeInnerHTML([source(content)]).map(({location}) => location.line)).toEqual([4])
   })
 })
 

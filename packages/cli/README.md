@@ -5739,7 +5739,7 @@ QUERY FLAGS
       [env: SHOPIFY_FLAG_SINCE]
 
   --sort=<option>
-      Select the oldest/newest matches using server-side sorting. Omit for faster, less-throttled retrieval.
+      Select the oldest/newest matches using server-side sorting. Costs 2 credits per search instead of 1.
       [env: SHOPIFY_FLAG_SORT]
       <options: timestamp>
 
@@ -5758,13 +5758,17 @@ DESCRIPTION
   Returns a list of historical app logs and exits. Defaults to all supported log types. Use --type to select a type;
   repeat it to select multiple.
 
-  Fast retrieval is the default: leave out --sort. Prefer this mode with a narrow time window and selective filters to
-  consume less throttle capacity. The CLI orders the returned records oldest first, but when the limit is reached they
-  aren't necessarily the oldest or newest matches.
+  Fast retrieval is the default: leave out --sort. The CLI orders the returned records oldest first, but when the limit
+  is reached they aren't necessarily the oldest or newest matches.
 
   Use server-side sorting only when selecting the oldest or newest matching records matters: --sort timestamp selects
   oldest first; add --order desc for newest first. This sorts before the result limit and is subject to API query
   limits.
+
+  Each search spends credits from your throttle budget for the organization, which all your apps and CLI sessions there
+  share. A search without --sort costs 1 credit; a search with --sort costs 2. The time window and --limit don't change
+  the cost, and a throttled search costs nothing. With --json, a throttled search fails with the error code
+  rate-limited, and error.details.retryAfterSeconds gives the seconds to wait when the API returns it.
 
   When fewer than --limit records are returned, all matching records available at query time were returned. Sorting
   isn't needed to establish completeness.
@@ -5820,6 +5824,30 @@ DESCRIPTION
           "type": "string"
         },
         "description": "Empty when fewer than the requested limit are returned."
+      },
+      "throttleStatus": {
+        "type": "object",
+        "properties": {
+          "maximumAvailable": {
+            "type": "number",
+            "description": "Credits in the throttle budget when it is full."
+          },
+          "currentlyAvailable": {
+            "type": "number",
+            "description": "Credits available when the API answered."
+          },
+          "restoreRate": {
+            "type": "number",
+            "description": "Credits restored per second."
+          }
+        },
+        "required": [
+          "maximumAvailable",
+          "currentlyAvailable",
+          "restoreRate"
+        ],
+        "additionalProperties": false,
+        "description": "The throttle budget that your apps in the organization share. Included when the API returns it, so scripts can pace their searches."
       }
     },
     "required": [
@@ -7097,6 +7125,9 @@ DESCRIPTION
   The document must include a `scope` with the `include_dirs`, `excludes` and `no_git_ignore` values of the `check` run
   it describes, exactly as typed. It's recorded as reported and never compared with the scan's files.
 
+  Each `check_version` must be the check's current `version`, as `agent-checks.json` gives it. A document that records a
+  check for another version, such as one written before a Shopify CLI upgrade that changed the check, is rejected.
+
   Each finding is stored with the redacted lines of code that it cites, read from the cited files that `check` scans
   with that scope: files in the app directory and its extension and web directories, and in the `--include-dir`
   directories that the latest `check` recorded when its `include_dirs` are the same. Files that `--exclude` or Git
@@ -7313,6 +7344,10 @@ DESCRIPTION
 
   The summary shows the scan directories and the scope of the latest scan, and the scope the agent reported. It notes
   when the agent findings were recorded for a different scope than the latest scan; that doesn't change the exit code.
+
+  A check whose agent result was recorded for another version of the check than this CLI runs, such as before a Shopify
+  CLI upgrade that changed the check, is unresolved until your coding agent runs it again and records it, and its agent
+  result replaces no deterministic finding.
 
   The agent results are optional. Use `--check-id` to narrow the review to specific checks, `--verbose` for full
   reasoning and evidence, and for suppressed and superseded findings in full, and `--blocking` to exit with code 1 when
@@ -8173,6 +8208,18 @@ DESCRIPTION
             ],
             "description": "The check's page on shopify.dev, or null when the results files predate it."
           },
+          "currentVersion": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The version of the check that this CLI runs, or null when this CLI has no such check."
+          },
           "precedence": {
             "type": "string",
             "enum": [
@@ -8187,7 +8234,11 @@ DESCRIPTION
               "union",
               "prefer-agent"
             ],
-            "description": "The precedence that applied: union when a prefer-agent agent result is older than the deterministic one."
+            "description": "The precedence that applied: union when a prefer-agent agent result is older than the deterministic one, or when the agent result is outdated (agentResultOutdated)."
+          },
+          "agentResultOutdated": {
+            "type": "boolean",
+            "description": "Whether the agent recorded the check for another version than currentVersion, such as before a Shopify CLI upgrade that changed the check. Such an agent result settles nothing: status is unresolved, and appliedPrecedence is union, until the agent records the check again."
           },
           "status": {
             "type": "string",
@@ -8196,7 +8247,7 @@ DESCRIPTION
               "not-applicable",
               "unresolved"
             ],
-            "description": "The combined status. Under union, executed when either source executed the check."
+            "description": "The combined status. Under union, executed when either source executed the check. Unresolved when agentResultOutdated is true."
           },
           "bySource": {
             "type": "object",
@@ -8246,8 +8297,10 @@ DESCRIPTION
           "description",
           "guide",
           "docsUrl",
+          "currentVersion",
           "precedence",
           "appliedPrecedence",
+          "agentResultOutdated",
           "status",
           "bySource",
           "findings"

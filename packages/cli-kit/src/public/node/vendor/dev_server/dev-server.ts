@@ -1,5 +1,6 @@
 import {createServer as createServer2024} from './dev-server-2024.js'
 import {createServer as createServer2016} from './dev-server-2016.js'
+import {manifestPath} from '../../../../private/node/dev-server-manifest.js'
 import fs from 'node:fs'
 
 import type {DevServer as DevServerType, DevServerCore as DevServerCoreType, HostOptions} from './types.js'
@@ -56,7 +57,7 @@ function inferenceModeAndProjectIsEdition2016(projectName: string): boolean {
     fs.accessSync(INFERENCE_MODE_SENTINEL)
 
     try {
-      fs.accessSync(`/opt/nginx/etc/manifest/${projectName}/current/edition-2024`)
+      fs.accessSync(manifestPath([projectName, 'current', 'edition-2024']))
       return false
     } catch {
       return true

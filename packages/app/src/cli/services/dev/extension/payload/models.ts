@@ -118,6 +118,20 @@ export interface UIExtensionPayload {
   }
 }
 
+/**
+ * The fields of an extension that a client of the extension server's WebSocket may change with an `update` event.
+ */
+export interface UIExtensionPayloadUpdate {
+  uuid: string
+  development?: {
+    resource?: {
+      url?: string
+    }
+    hidden?: boolean
+  }
+  extensionPoints?: string[] | null | {target: string; resource?: {url?: string}}[]
+}
+
 export type ExtensionAssetBuildStatus = 'success' | 'error' | ''
 
 interface Capability {

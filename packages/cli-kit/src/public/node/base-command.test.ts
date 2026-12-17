@@ -1,4 +1,4 @@
-import Command from './base-command.js'
+import Command, {type FlagOutput} from './base-command.js'
 import {Environments} from './environments.js'
 import {encodeToml as encodeTOML} from './toml/codec.js'
 import {globalFlags, jsonFlag, requiredIfNonInteractive} from './cli.js'
@@ -9,6 +9,7 @@ import {mockAndCaptureOutput, withCapturedStandardStreams} from './testing/outpu
 import {AbortError} from './error.js'
 import {unstyled} from './output.js'
 import {defineJsonOutputSchema} from './json-output-schema.js'
+import {addSensitiveMetadata, getAllSensitiveMetadata} from './metadata.js'
 import {zod} from './schema.js'
 import {runAtMinimumInterval} from '../../private/node/conf-store.js'
 import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest'
@@ -380,6 +381,67 @@ describe('command events', () => {
 describe('command analytics', () => {
   test('keeps error messages in command analytics unless a command withholds them', () => {
     expect(MockCommand.withholdsErrorMessageFromAnalytics).toBe(false)
+  })
+
+  class CommandWithFlagForms extends Command {
+    static strict = false
+
+    /* eslint-disable @shopify/cli/command-flags-with-env */
+    static flags = {
+      ...globalFlags,
+      path: Flags.string({char: 'p'}),
+      message: Flags.string({char: 'm', aliases: ['msg']}),
+      force: Flags.boolean({char: 'f', allowNo: true}),
+      ignore: Flags.string({multiple: true}),
+      unused: Flags.string({default: 'sample-default'}),
+    }
+    /* eslint-enable @shopify/cli/command-flags-with-env */
+
+    async run(): Promise<void> {
+      await this.parse(CommandWithFlagForms)
+    }
+
+    async catch(error: Error): Promise<void> {
+      testError = error
+    }
+  }
+
+  test('records the declared name of each flag that oclif parsed from the command line, once', async () => {
+    // Given
+    testError = undefined
+    vi.stubEnv('SHOPIFY_FLAG_VERBOSE', '1')
+
+    // When
+    await CommandWithFlagForms.run([
+      '-p',
+      'sample-app',
+      '--msg',
+      '--sample-value',
+      '--no-force',
+      '--ignore',
+      'sample-a',
+      '--ignore=sample-b',
+      'sample-argument',
+      '--',
+      '--sample-after',
+      '-x',
+    ])
+
+    // Then
+    expect(testError).toBeUndefined()
+    expect(getAllSensitiveMetadata().commandLineFlagNames).toEqual(['path', 'message', 'force', 'ignore'])
+  })
+
+  test('records no flag name when oclif refuses an argument that matches no declared flag', async () => {
+    // Given
+    await addSensitiveMetadata(() => ({commandLineFlagNames: undefined}))
+
+    // When
+    await CommandWithFlagForms.run(['--mesage', '--sample-value', '--force'])
+
+    // Then
+    expect(testError?.message).toMatch(/Nonexistent flags: --mesage, --sample-value/)
+    expect(getAllSensitiveMetadata().commandLineFlagNames).toBeUndefined()
   })
 })
 
@@ -976,6 +1038,47 @@ describe('applying environments', async () => {
     `)
   })
 
+  runTestInTmpDir(
+    'records the names of the declared flags that the environment applied and the command line did not set',
+    async (tmpDir: string) => {
+      // When
+      await MockCommand.run([
+        '--path',
+        tmpDir,
+        '--environment',
+        'validEnvironmentWithIrrelevantFlag',
+        '--someString',
+        'cheesy',
+      ])
+
+      // Then
+      expect(getAllSensitiveMetadata().commandLineFlagNames).toEqual(['path', 'environment', 'someString'])
+      expect(getAllSensitiveMetadata().environmentFileFlagNames).toEqual(['someBoolean'])
+    },
+  )
+
+  runTestInTmpDir(
+    'records no name for a flag that the command filters out of the environment',
+    async (tmpDir: string) => {
+      // Given
+      class MockCommandWithFilteredEnvironment extends MockCommand {
+        async run(): Promise<void> {
+          await this.parse(MockCommandWithFilteredEnvironment)
+        }
+
+        protected filterEnvironmentFlags(environment: FlagOutput): FlagOutput {
+          return Object.fromEntries(Object.entries(environment).filter(([name]) => name !== 'someBoolean'))
+        }
+      }
+
+      // When
+      await MockCommandWithFilteredEnvironment.run(['--path', tmpDir, '--environment', 'validEnvironment'])
+
+      // Then
+      expect(getAllSensitiveMetadata().environmentFileFlagNames).toEqual(['someString'])
+    },
+  )
+
   test('shows a warning about NPM separator when using a flag that matches a NPM config env variable', async () => {
     // Given
     const outputMock = mockAndCaptureOutput()
@@ -1138,7 +1241,7 @@ describe('removeDuplicatedPlugins', () => {
       const result = await super.init()
 
       // Capture the plugins after init (which calls removeDuplicatedPlugins)
-      // eslint-disable-next-line require-atomic-updates
+
       capturedPlugins = new Map(this.config.plugins)
 
       return result

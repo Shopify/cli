@@ -4,6 +4,7 @@ import {writeAppSecuritySuppressionsFixture} from '../../../services/app-securit
 import {storedAgentDocument} from '../../../services/app-security-engine/tests/fixtures/findings-documents.js'
 import {appSecurityArtifactPaths, appSecuritySuppressionsPath} from '../../../services/app-security-artifacts.js'
 import {deterministicFindingsDocumentSchema} from '../../../services/app-security-engine/results/schema.js'
+import {currentCheckVersions} from '../../../services/app-security-engine/index.js'
 import {appFromIdentifiers} from '../../../services/context.js'
 import {validAppConfiguration} from '../../../services/app-security-selection.test-data.js'
 import {Config} from '@oclif/core'
@@ -1216,13 +1217,13 @@ describe('app security check --json command boundary', () => {
           checks: [
             {
               id: 'CREDENTIAL_LOG_LEAKAGE',
-              version: 1,
+              version: currentCheckVersions().get('CREDENTIAL_LOG_LEAKAGE')!,
               status: 'executed',
               snapshot: {
                 title: 'Credential reaches a log sink',
                 severity: 'high',
                 description: 'Detects direct credential flows to console and logger sinks.',
-                current_version: 1,
+                current_version: currentCheckVersions().get('CREDENTIAL_LOG_LEAKAGE')!,
                 precedence: 'prefer-agent',
               },
               findings: [],

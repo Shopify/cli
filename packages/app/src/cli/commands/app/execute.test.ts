@@ -1,5 +1,5 @@
 import Execute from './execute.js'
-import {prepareExecuteContext} from '../../utilities/execute-command-helpers.js'
+import {prepareExecuteContext, recordGraphqlExecuteFlags} from '../../utilities/execute-command-helpers.js'
 import {createAdminSessionAsApp, resolveApiVersion} from '../../services/graphql/common.js'
 import {
   testAppLinked,
@@ -11,7 +11,7 @@ import {
 import {Config} from '@oclif/core'
 import {afterEach, beforeEach, expect, test, vi} from 'vitest'
 import {ClientError} from 'graphql-request'
-// eslint-disable-next-line @shopify/typescript-prefer-build-client-schema -- Local execution fixture without an introspection response.
+// eslint-disable-next-line @shopify/cli/prefer-build-client-schema -- Local execution fixture without an introspection response.
 import {GraphQLError, buildSchema, graphql} from 'graphql'
 import {adminRequestDoc} from '@shopify/cli-kit/node/api/admin'
 import {runWithCommandEventsForCommand} from '@shopify/cli-kit/node/command-events'
@@ -67,6 +67,17 @@ async function runCommand(flags: string[]) {
 
 test('withholds its error messages, which can quote the operation or its variables, from command analytics', () => {
   expect(Execute.withholdsErrorMessageFromAnalytics).toBe(true)
+})
+
+test('records how the operation was run for command analytics', async () => {
+  vi.mocked(adminRequestDoc).mockResolvedValue({shop: {name: 'Test shop'}})
+
+  await withCapturedStandardStreams(() => runCommand(['--variables', '{"id":1}', '--json']))
+
+  expect(recordGraphqlExecuteFlags).toHaveBeenCalledOnce()
+  const flags = vi.mocked(recordGraphqlExecuteFlags).mock.calls[0]![0]
+  expect(flags).toMatchObject({query, variables: '{"id":1}'})
+  expect(flags).not.toHaveProperty('allow-mutations')
 })
 
 test('preserves native GraphQL aliases, order, and UTF-8 on stdout and in output files', async () => {

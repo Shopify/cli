@@ -1,0 +1,53 @@
+name: 'Build the @shopify/cli tarball'
+description: 'Builds the @shopify/cli tarball that a release of the checked-out commit would publish, and uploads it as an artifact'
+inputs:
+  artifact-name:
+    required: true
+    description: 'Name of the artifact to upload the tarball as'
+outputs:
+  tarball:
+    description: 'File name of the tarball in packages/cli'
+    value: ${{ steps.pack.outputs.tarball }}
+  version:
+    description: 'Version of @shopify/cli in the tarball'
+    value: ${{ steps.pack.outputs.version }}
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup deps
+      uses: ./.github/actions/setup-cli-deps
+      with:
+        node-version: 24.22.1
+
+    # The same build the release runs, before it publishes.
+    - name: Bundle
+      shell: bash
+      run: pnpm bundle-for-release
+      env:
+        SHOPIFY_CLI_BUILD_REPO: ${{ github.repository }}
+
+    # The release's prepack also generates the manifest and copies the README. Its error-reporting
+    # source map upload is left out, and the tarball excludes source maps either way.
+    - name: Pack @shopify/cli
+      id: pack
+      shell: bash
+      working-directory: packages/cli
+      run: |
+        set -euo pipefail
+        pnpm oclif manifest
+        cp ../../README.md README.md
+        TARBALL=$(npm pack --ignore-scripts | tail -n 1)
+        VERSION=$(tar -xzOf "$TARBALL" package/package.json | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).version')
+        {
+          echo "tarball=$TARBALL"
+          echo "version=$VERSION"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Upload the tarball
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: packages/cli/${{ steps.pack.outputs.tarball }}
+        if-no-files-found: error
+        # The tarball is already compressed.
+        compression-level: 0

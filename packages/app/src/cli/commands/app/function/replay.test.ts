@@ -159,7 +159,6 @@ test.each([
         })
       } finally {
         // The signal handler runs inside this test; restore the worker's exit status.
-        // eslint-disable-next-line require-atomic-updates
         process.exitCode = previousExitCode
       }
     })

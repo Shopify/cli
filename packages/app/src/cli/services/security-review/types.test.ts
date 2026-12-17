@@ -56,8 +56,10 @@ const check = {
   description: 'Detects direct credential flows to console and logger sinks.',
   guide: null,
   docsUrl: 'https://shopify.dev/docs/apps/build/security/app-security-checks/credential-log-leakage',
+  currentVersion: 2,
   precedence: 'prefer-agent',
   appliedPrecedence: 'prefer-agent',
+  agentResultOutdated: false,
   status: 'executed',
   bySource: {deterministic: sourceResult, agent: {...sourceResult, analysisMode: null}},
   findings: [deterministicFinding, agentFinding],
@@ -234,6 +236,22 @@ describe('appSecurityReviewJsonOutputSchema', () => {
     ],
     ['a stale entry with its likely finding', {...result, suppressions: withLikelyFinding}],
     [
+      'a check whose agent result is outdated',
+      {
+        ...result,
+        checks: [
+          {
+            ...check,
+            currentVersion: 3,
+            appliedPrecedence: 'union',
+            agentResultOutdated: true,
+            status: 'unresolved',
+          },
+        ],
+      },
+    ],
+    ["a check that this CLI doesn't run", {...result, checks: [{...check, currentVersion: null}]}],
+    [
       'an entry that --suppress re-attached, with its previous code, kind and reason',
       {...result, savedSuppressions: {...savedSuppressions, entries: [reattachedEntry]}},
     ],
@@ -284,6 +302,8 @@ describe('appSecurityReviewJsonOutputSchema', () => {
       {...result, checks: [{...check, findings: [{...agentFinding, location: {...location, column: 1.5}}]}]},
     ],
     ['a docs URL that is not a URL', {...result, checks: [{...check, docsUrl: 'credential-log-leakage'}]}],
+    ['a zero current version', {...result, checks: [{...check, currentVersion: 0}]}],
+    ['a missing agentResultOutdated', {...result, checks: [{...check, agentResultOutdated: undefined}]}],
     ['an empty check guide', {...result, checks: [{...check, guide: ''}]}],
     ['an empty snippet', {...result, checks: [{...check, findings: [{...deterministicFinding, snippet: ''}]}]}],
     [

@@ -163,6 +163,17 @@ export const RULE_CATALOG: RuleCatalogEntry[] = [
     docsUrl: `${CHECK_DOCS_BASE_URL}/eol-api-version`,
   },
   {
+    id: 'SESSION_TOKEN_CLAIM_VALIDATION',
+    title: 'Session token claims not fully validated',
+    severity: 'high',
+    points: -20,
+    description:
+      'Detects session token verification that checks the signature but not exp, nbf, aud, or the shop in iss and dest.',
+    fix: "Use the Shopify app library's session token validation, or check every claim and take the shop only from dest.",
+    guide: 'https://shopify.dev/docs/apps/build/authentication-authorization/session-tokens',
+    docsUrl: `${CHECK_DOCS_BASE_URL}/session-token-claim-validation`,
+  },
+  {
     id: 'WEAK_SHOP_VALIDATION',
     title: 'Shop domain validation regex is not anchored',
     severity: 'high',
@@ -365,8 +376,9 @@ export const RULE_CATALOG: RuleCatalogEntry[] = [
     title: 'Authorization check may be missing',
     severity: 'high',
     points: -15,
-    description: 'Investigates authenticated handlers that may not authorize access to the requested resource.',
-    fix: 'Authorize the actor and resource after authentication.',
+    description:
+      'Investigates authenticated handlers that may not authorize access to the requested resource, and detects app proxy routes that change settings for the whole store, such as shop metafields, script tags or theme files.',
+    fix: 'Authorize the actor and resource after authentication. Change store settings only in admin routes that authenticate.admin(request) protects.',
     docsUrl: `${CHECK_DOCS_BASE_URL}/missing-authorization-check`,
   },
   {
@@ -380,11 +392,13 @@ export const RULE_CATALOG: RuleCatalogEntry[] = [
   },
   {
     id: 'TEXT_SETTING_HTML_SMUGGLING',
-    title: 'Text setting may be rendered as unsafe HTML',
+    title: 'Setting may render unsafe HTML or serve user-written code',
     severity: 'high',
     points: -15,
-    description: 'Investigates merchant-configurable text rendered as HTML without sanitization.',
-    fix: 'Render settings as text or sanitize with a strict allowlist.',
+    description:
+      'Investigates merchant-configurable text rendered as HTML without sanitization, and settings that store JavaScript or HTML that a user writes and serve it to storefronts, with write paths that let someone other than the store owner change them or leave no audit record.',
+    fix: 'Render settings as text or sanitize with a strict allowlist. Replace a setting that serves code with structured settings that you render escaped. Until you remove it, let only the store owner change it, and keep an audit record of every change.',
+    guide: 'https://shopify.dev/docs/apps/build/security/storefront/dont-serve-user-written-code',
     docsUrl: `${CHECK_DOCS_BASE_URL}/text-setting-html-smuggling`,
   },
   {

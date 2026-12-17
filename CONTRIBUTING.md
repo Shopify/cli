@@ -34,6 +34,8 @@ The CLI follows [semantic versioning](https://semver.org). Pick the bump type th
 | `minor` | New feature or behaviour that is backwards-compatible |
 | `major` | Breaking change to a stable interface (see table below) |
 
+CI checks the bump against what the pull request changes in the commands, as recorded in the oclif manifests. A `patch` changeset can't come with a new command, flag, alias, environment variable, option value, argument or `--json` output field, hidden ones included, or with a hidden one made visible. A `patch` or `minor` changeset can't come with one that is removed, renamed or made required, with a new required flag or argument, or with a new limit on how an existing one is used, such as a list of values, a flag it can't be combined with, or no more repeats. Hiding one, or keeping its old name as an alias, doesn't remove it. A `patch` changeset also can't change the public API of `@shopify/cli-kit`: an export, or an entry of its `exports` map, added, changed or removed needs at least a `minor`. Pull requests without a changeset aren't checked.
+
 ### What counts as a breaking change
 
 The following interfaces are **stable** — any incompatible change to them requires a `major` bump:
@@ -63,6 +65,7 @@ Before removing or incompatibly changing a stable interface:
 
 - This repository is published from Shopify's internal monorepo. The mirror carries each upstream merge to GitHub: it opens or refreshes a pull request here automatically, and merges it once `main`'s required checks pass. GitHub `main` publishes only nightlies, never a release: on each push, its release workflow only checks that every version on `main` is on npm.
 - Minor and patch releases ship from a `stable/X.Y` branch. Only Dev Experience members can create one: for a minor, a Dev Experience member creates it before the release, at a green `main` commit, with `git push origin <commit>:refs/heads/stable/X.Y`. That line's patches go to the same branch.
+- Most fixes whose changesets are all `patch` are backported to the newest `stable/X.Y` branch and released as a patch soon after they merge, so use `patch` only for bug fixes, and add the changeset in the pull request that fixes the bug.
 - `release.yml` pushes each version bump to `changeset-release/stable/X.Y`. GitHub Actions can't open pull requests here, so the release owner opens "Version Packages - stable/X.Y" from that branch, closes and reopens it to run its checks, and QAs its head commit with `release-qa-package.yml`.
 - The release owner checks that `stable/X.Y` hasn't moved since the bump, then merges the pull request pinned to the QA'd commit: `gh pr merge <number> --merge --admin --match-head-commit <commit>`. Use a merge commit (`--merge`): a squash merge publishes nothing. `release.yml` then publishes from `stable/X.Y` only the versions that the merge changed. After the release, the version bump is applied upstream, and the mirror carries it to `main`.
 - Never merge "Version Packages - main" on GitHub. It would put commits on GitHub `main` that the mirror didn't make, and the mirror would refuse every later publish.

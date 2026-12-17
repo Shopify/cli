@@ -188,6 +188,11 @@ describe('install-cloudflare', () => {
     })
   })
 
+  test('installs a version whose quick tunnels support --post-quantum', () => {
+    // cloudflared added --post-quantum to quick tunnels in 2022.10.1, and the tunnel passes it by default
+    expect(versionIsGreaterThan(CURRENT_CLOUDFLARE_VERSION, '2022.10.0')).toBe(true)
+  })
+
   test('throws an error if the platform is unsupported', async () => {
     await inTemporaryDirectory(async (_tmpDir) => {
       // Given

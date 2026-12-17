@@ -1,6 +1,0 @@
----
-description: 
-globs: 
-alwaysApply: true
----
-See [AGENTS.md](mdc:AGENTS.md) for repository-specific agent instructions, coding guidelines, changeset conventions, and further reading.

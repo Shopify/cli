@@ -187,7 +187,7 @@ describe('migrateAppModules()', () => {
     })
   })
 
-  test('Returns updated remoteExensions', async () => {
+  test('Returns updated remoteExtensions', async () => {
     const extensionsToMigrate = [
       {local: getLocalExtension(), remote: getRemoteExtension()},
       {local: getLocalExtension(), remote: getRemoteExtension()},

@@ -8,6 +8,7 @@ export interface AuthConfig {
 
 interface NavigationResponse {
   ok(): boolean
+  status?(): number
 }
 
 interface UrlWaiter {
@@ -18,14 +19,86 @@ export class AuthSetupError extends Error {
   readonly stage: AuthStage
   readonly reason: string
   readonly retryable: boolean
+  /** The HTTP status of a failed page load. The error carries nothing else from the response. */
+  readonly status?: number
+  /** Where the browser was when a login step failed, as `describeLandingPage` names it. */
+  readonly landingPage?: string
 
-  constructor(stage: AuthStage, reason: string) {
-    super(`[e2e][auth] failed stage=${stage} reason=${reason}`)
+  constructor(stage: AuthStage, reason: string, status?: number, landingPage?: string) {
+    super(`[e2e][auth] failed stage=${stage} reason=${reason}${failureDetails({status, landingPage})}`)
     this.name = 'AuthSetupError'
     this.stage = stage
     this.reason = reason
-    this.retryable = isRetryableAuthFailure(stage, reason)
+    // A 429 or 403 means the account is being throttled or blocked. Retrying from every job at once
+    // would only add to it.
+    this.retryable = status !== 429 && status !== 403 && isRetryableAuthFailure(stage, reason)
+    this.status = status
+    this.landingPage = landingPage
   }
+}
+
+/** The `status=` and `landed_on=` fields of an auth log line, each only when known. */
+export function failureDetails({status, landingPage}: {status?: number; landingPage?: string}): string {
+  const statusField = status === undefined ? '' : ` status=${status}`
+  const landingPageField = landingPage === undefined ? '' : ` landed_on=${landingPage}`
+  return `${statusField}${landingPageField}`
+}
+
+/**
+ * Names a page by its host and first path segment only, such as `accounts.shopify.com/lookup`.
+ * E2E logs are public, and the rest of a URL can carry store handles, organization IDs or tokens.
+ * A page that isn't on the web, such as `about:blank` or a `data:` URL, is named by its scheme.
+ */
+export function describeLandingPage(rawUrl: string): string | undefined {
+  try {
+    const url = new URL(rawUrl)
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return url.protocol
+    const firstSegment = url.pathname.split('/')[1]
+    return firstSegment ? `${url.hostname}/${firstSegment}` : url.hostname
+    // eslint-disable-next-line no-catch-all/no-catch-all
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The error for a failed login step that had a page open, with the page the browser stopped on. An
+ * error that isn't an `AuthSetupError` becomes one with the given stage and reason, without its message.
+ */
+export function failureWithLandingPage(
+  error: unknown,
+  pageUrl: string,
+  stage: AuthStage,
+  reason: string,
+): AuthSetupError {
+  const failure = error instanceof AuthSetupError ? error : new AuthSetupError(stage, reason)
+  return new AuthSetupError(failure.stage, failure.reason, failure.status, describeLandingPage(pageUrl))
+}
+
+export interface AuthRetryOptions {
+  maxAttempts: number
+  delayMs: number
+}
+
+/**
+ * Attempts and delay for each authentication stage. E2E_AUTH_ATTEMPTS and E2E_AUTH_RETRY_DELAY_MS
+ * override the defaults of 2 attempts, 1 second apart.
+ */
+export function readAuthRetryOptions(env: NodeJS.ProcessEnv = process.env): AuthRetryOptions {
+  return {
+    maxAttempts: readIntegerSetting(env, 'E2E_AUTH_ATTEMPTS', 2, 1),
+    delayMs: readIntegerSetting(env, 'E2E_AUTH_RETRY_DELAY_MS', 1_000, 0),
+  }
+}
+
+function readIntegerSetting(env: NodeJS.ProcessEnv, name: string, fallback: number, minimum: number): number {
+  const value = env[name]?.trim()
+  if (!value) return fallback
+  const parsed = Number(value)
+  if (!Number.isInteger(parsed) || parsed < minimum) {
+    throw new Error(`${name} must be a whole number of at least ${minimum}, not "${value}"`)
+  }
+  return parsed
 }
 
 export function readAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig {
@@ -53,7 +126,8 @@ export function readAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
 function isRetryableAuthFailure(stage: AuthStage, reason: string): boolean {
   return (
     (stage === 'device-code-generation' && reason === 'timeout') ||
-    (stage === 'browser-login' && (reason === 'page-load' || reason === 'cli-confirmation-timeout')) ||
+    (stage === 'browser-login' &&
+      (reason === 'page-load' || reason === 'login-form' || reason === 'cli-confirmation-timeout')) ||
     (stage === 'session-prewarm' && reason.endsWith('-page-load'))
   )
 }
@@ -91,6 +165,7 @@ export async function runAuthStages<T>({
   complete,
   dispose,
   onRetry,
+  maxAttempts,
   delayMs,
 }: {
   authenticate: () => Promise<T>
@@ -98,11 +173,12 @@ export async function runAuthStages<T>({
   complete: (authenticatedSession: T) => Promise<void>
   dispose: (authenticatedSession: T) => Promise<void>
   onRetry?: (failure: AuthSetupError, nextAttempt: number) => void
+  maxAttempts?: number
   delayMs?: number
 }): Promise<void> {
-  const authenticatedSession = await retryAuthOperation(authenticate, {onRetry, delayMs})
+  const authenticatedSession = await retryAuthOperation(authenticate, {onRetry, maxAttempts, delayMs})
   try {
-    await retryAuthOperation(() => prewarm(authenticatedSession), {onRetry, delayMs})
+    await retryAuthOperation(() => prewarm(authenticatedSession), {onRetry, maxAttempts, delayMs})
     await complete(authenticatedSession)
   } finally {
     await dispose(authenticatedSession)
@@ -116,7 +192,7 @@ export async function requireSuccessfulNavigation(
 ): Promise<void> {
   try {
     const response = await navigate()
-    if (!response?.ok()) throw new AuthSetupError(stage, reason)
+    if (!response?.ok()) throw new AuthSetupError(stage, reason, response?.status?.())
   } catch (error) {
     if (error instanceof AuthSetupError) throw error
     throw new AuthSetupError(stage, reason)

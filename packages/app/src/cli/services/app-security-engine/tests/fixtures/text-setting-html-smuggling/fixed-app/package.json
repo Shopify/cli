@@ -1,0 +1,11 @@
+{
+  "name": "text-setting-custom-code-fixed-app",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@shopify/shopify-app-react-router": "^1.0.0",
+    "@shopify/shopify-app-session-storage-memory": "^5.0.0",
+    "react": "^18.3.1",
+    "react-router": "^7.6.0"
+  }
+}

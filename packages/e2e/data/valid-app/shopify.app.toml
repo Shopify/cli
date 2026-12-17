@@ -26,9 +26,11 @@ api_version = "2025-01"
   topics = ["products/create"]
   uri = "https://example.com/webhooks/products/create"
 
+  # Not orders/create: topics with protected customer data need access that each new app must request in the Dev
+  # Dashboard, and the tests create a new app for every run.
   [[webhooks.subscriptions]]
-  topics = ["orders/create"]
-  uri = "https://example.com/webhooks/orders/create"
+  topics = ["orders/delete"]
+  uri = "https://example.com/webhooks/orders/delete"
 
 [app_proxy]
 url = "https://example.com/proxy"

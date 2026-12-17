@@ -15,6 +15,11 @@ const FAKE_SHOPIFY_TOKEN = ['shpat', '_', '0123456789abcdef'.repeat(2)].join('')
 
 const tenant = loadChecks().get('MISSING_TENANT_ISOLATION')!
 
+/** The check's current version, so the tests keep passing when a check's version changes. */
+function versionOf(checkId: string): number {
+  return loadChecks().get(checkId)!.version
+}
+
 function finding(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     check_id: tenant.id,
@@ -54,7 +59,7 @@ describe('recordAgentFindings', () => {
         {check_id: tenant.id, check_version: tenant.version, status: 'executed'},
         {
           check_id: 'OPEN_REDIRECT',
-          check_version: 1,
+          check_version: versionOf('OPEN_REDIRECT'),
           status: 'not_applicable',
           reason: {code: 'no_redirects', message: 'The app never redirects'},
         },
@@ -96,19 +101,19 @@ describe('recordAgentFindings', () => {
   })
 
   test('writes the exact document for a check with no findings', () => {
+    const check = loadChecks().get('OPEN_REDIRECT')!
     const document = recordAccepted({
       schema_version: 1,
       checks_executed: [
         {
           check_id: 'OPEN_REDIRECT',
-          check_version: 2,
+          check_version: check.version,
           status: 'unresolved',
           reason: {code: 'needs_runtime', message: 'Redirects are built at runtime'},
         },
       ],
     })
     const entry = RULE_CATALOG.find((catalogEntry) => catalogEntry.id === 'OPEN_REDIRECT')!
-    const check = loadChecks().get('OPEN_REDIRECT')!
 
     expect(document).toEqual({
       schema_version: 1,
@@ -119,7 +124,7 @@ describe('recordAgentFindings', () => {
       checks: [
         {
           id: 'OPEN_REDIRECT',
-          version: 2,
+          version: check.version,
           status: 'unresolved',
           reason: {code: 'needs_runtime', message: 'Redirects are built at runtime'},
           snapshot: {
@@ -148,7 +153,7 @@ describe('recordAgentFindings', () => {
       schema_version: 2,
       checks_executed: [
         {check_id: tenant.id, check_version: 0},
-        {check_id: 'OPEN_REDIRECT', check_version: 1, status: 'unresolved'},
+        {check_id: 'OPEN_REDIRECT', check_version: versionOf('OPEN_REDIRECT'), status: 'unresolved'},
       ],
       findings: [finding(), finding({line: 0}), finding({evidence: []})],
     })
@@ -217,22 +222,50 @@ describe('recordAgentFindings', () => {
     ])
   })
 
-  test('keeps the claimed check_version even when it differs from the current version', () => {
-    const claimedVersion = tenant.version + 4
-    const document = recordAccepted({
+  test.each([
+    ['lower', tenant.version - 1],
+    ['higher', tenant.version + 1],
+  ])('rejects a checks_executed entry with a %s check_version than the current one', (_order, claimedVersion) => {
+    const errors = recordRejected({
       schema_version: 1,
       checks_executed: [{check_id: tenant.id, check_version: claimedVersion, status: 'executed'}],
-      findings: [finding({check_version: claimedVersion})],
     })
 
-    expect(document.checks[0]!.version).toBe(claimedVersion)
+    expect(errors).toEqual([
+      `checks_executed[0] (${tenant.id}): check_version ${claimedVersion} is not the current version of this check, ${tenant.version}: run the check again as agent-checks.json describes it now, and record check_version ${tenant.version}`,
+    ])
+  })
+
+  test('rejects a finding whose check_version is not the current one, and every other error with it', () => {
+    const claimedVersion = tenant.version + 1
+    const errors = recordRejected({
+      schema_version: 1,
+      checks_executed: [{check_id: tenant.id, check_version: tenant.version, status: 'executed'}],
+      findings: [finding(), finding({line: 2, check_version: claimedVersion})],
+    })
+
+    expect(errors).toEqual([
+      `findings[1] (${tenant.id}): check_version ${claimedVersion} is not the current version of this check, ${tenant.version}: run the check again as agent-checks.json describes it now, and record check_version ${tenant.version}`,
+    ])
+  })
+
+  test('records the current check_version of a check', () => {
+    const document = recordAccepted({
+      schema_version: 1,
+      checks_executed: [{check_id: tenant.id, check_version: tenant.version, status: 'executed'}],
+      findings: [finding()],
+    })
+
+    expect(document.checks[0]!.version).toBe(tenant.version)
     expect(document.checks[0]!.snapshot.current_version).toBe(tenant.version)
   })
 
   test('snapshots title, description, guide, and docs URL from the catalog, and severity and version from the check', () => {
     const document = recordAccepted({
       schema_version: 1,
-      checks_executed: [{check_id: 'SCOPE_OVER_REQUEST', check_version: 1, status: 'executed'}],
+      checks_executed: [
+        {check_id: 'SCOPE_OVER_REQUEST', check_version: versionOf('SCOPE_OVER_REQUEST'), status: 'executed'},
+      ],
     })
     const entry = RULE_CATALOG.find((catalogEntry) => catalogEntry.id === 'SCOPE_OVER_REQUEST')!
     const check = loadChecks().get('SCOPE_OVER_REQUEST')!
@@ -252,9 +285,9 @@ describe('recordAgentFindings', () => {
     const document = recordAccepted({
       schema_version: 1,
       checks_executed: [
-        {check_id: 'CREDENTIAL_LOG_LEAKAGE', check_version: 1, status: 'executed'},
-        {check_id: 'COMMITTED_SECRET', check_version: 2, status: 'executed'},
-        {check_id: 'SCOPE_OVER_REQUEST', check_version: 1, status: 'executed'},
+        {check_id: 'CREDENTIAL_LOG_LEAKAGE', check_version: versionOf('CREDENTIAL_LOG_LEAKAGE'), status: 'executed'},
+        {check_id: 'COMMITTED_SECRET', check_version: versionOf('COMMITTED_SECRET'), status: 'executed'},
+        {check_id: 'SCOPE_OVER_REQUEST', check_version: versionOf('SCOPE_OVER_REQUEST'), status: 'executed'},
       ],
     })
 
@@ -271,7 +304,7 @@ describe('recordAgentFindings', () => {
       checks_executed: [
         {
           check_id: 'OPEN_REDIRECT',
-          check_version: 1,
+          check_version: versionOf('OPEN_REDIRECT'),
           status: 'unresolved',
           reason: {code: 'needs_runtime', message: `Token ${FAKE_SHOPIFY_TOKEN} is used at runtime`},
         },
@@ -298,7 +331,12 @@ describe('recordAgentFindings', () => {
     const errors = recordRejected({
       schema_version: 1,
       checks_executed: [
-        {check_id: tenant.id, check_version: 1, status: 'not_applicable', reason: {code: 'n/a', message: 'No data'}},
+        {
+          check_id: tenant.id,
+          check_version: tenant.version,
+          status: 'not_applicable',
+          reason: {code: 'n/a', message: 'No data'},
+        },
       ],
       findings: [finding()],
     })
@@ -309,42 +347,43 @@ describe('recordAgentFindings', () => {
   test('rejects an unresolved check without a reason', () => {
     const errors = recordRejected({
       schema_version: 1,
-      checks_executed: [{check_id: tenant.id, check_version: 1, status: 'unresolved'}],
+      checks_executed: [{check_id: tenant.id, check_version: tenant.version, status: 'unresolved'}],
     })
 
     expect(errors).toEqual([`checks_executed[0] (${tenant.id}): unresolved requires a reason`])
   })
 
   test('rejects a duplicate check_id in checks_executed', () => {
-    const entry = {check_id: tenant.id, check_version: 1, status: 'executed'}
+    const entry = {check_id: tenant.id, check_version: tenant.version, status: 'executed'}
     const errors = recordRejected({schema_version: 1, checks_executed: [entry, entry]})
 
     expect(errors).toEqual([`checks_executed[1] (${tenant.id}): duplicate check_id in checks_executed`])
   })
 
-  test('creates an executed entry, using the claimed version, for a finding without a checks_executed entry', () => {
+  test('creates an executed entry, with the current version, for a finding without a checks_executed entry', () => {
     const document = recordAccepted({
       schema_version: 1,
-      findings: [finding({check_version: 5}), finding({line: 2, check_version: 5})],
+      findings: [finding(), finding({line: 2})],
     })
 
     expect(document.checks).toHaveLength(1)
-    expect(document.checks[0]).toMatchObject({id: tenant.id, version: 5, status: 'executed'})
+    expect(document.checks[0]).toMatchObject({id: tenant.id, version: tenant.version, status: 'executed'})
     expect(document.checks[0]!.findings).toHaveLength(2)
     expect(document.checks[0]!.reason).toBeUndefined()
   })
 
-  test('rejects findings that disagree on check_version', () => {
-    expect(
-      recordRejected({schema_version: 1, findings: [finding({check_version: 1}), finding({check_version: 2})]}),
-    ).toEqual([`${tenant.id}: findings claim different check_version values (1, 2)`])
-    expect(
-      recordRejected({
-        schema_version: 1,
-        checks_executed: [{check_id: tenant.id, check_version: 3, status: 'executed'}],
-        findings: [finding({check_version: 1})],
-      }),
-    ).toEqual([`${tenant.id}: findings claim check_version 1, but its checks_executed entry claims 3`])
+  test('rejects each finding whose check_version is not the current one, naming the current version', () => {
+    const lowerVersion = tenant.version - 1
+    const higherVersion = tenant.version + 1
+    const errors = recordRejected({
+      schema_version: 1,
+      findings: [finding({check_version: lowerVersion}), finding({check_version: higherVersion})],
+    })
+
+    expect(errors).toEqual([
+      `findings[0] (${tenant.id}): check_version ${lowerVersion} is not the current version of this check, ${tenant.version}: run the check again as agent-checks.json describes it now, and record check_version ${tenant.version}`,
+      `findings[1] (${tenant.id}): check_version ${higherVersion} is not the current version of this check, ${tenant.version}: run the check again as agent-checks.json describes it now, and record check_version ${tenant.version}`,
+    ])
   })
 
   test('rejects unsafe paths', () => {

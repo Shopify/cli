@@ -13,6 +13,7 @@ import nodeFetch, {RequestInfo, RequestInit, Response} from 'node-fetch'
 import {pipeline} from 'stream/promises'
 
 export {FetchError, Request, Response} from 'node-fetch'
+export {isNetworkError} from '../../private/node/api.js'
 
 /**
  * Create a new FormData object.

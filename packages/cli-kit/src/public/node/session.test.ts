@@ -49,7 +49,19 @@ const partnersToken: ApplicationToken = {
 
 vi.mock('../../private/node/session.js')
 vi.mock('../../private/node/session/exchange.js')
-vi.mock('../../private/node/session/store.js')
+vi.mock('../../private/node/session/store.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../private/node/session/store.js')>()
+  return {
+    fetch: vi.fn(),
+    remove: vi.fn(),
+    removeSession: vi.fn(),
+    updateSession: vi.fn(),
+    getSessionAlias: vi.fn(),
+    setSessionAlias: vi.fn(),
+    findSessionByAlias: vi.fn(),
+    UnreadableSessionStoreError: actual.UnreadableSessionStoreError,
+  }
+})
 vi.mock('../../private/node/session/automation-token.js')
 vi.mock('../../private/node/session/permanent-store-domain.js')
 vi.mock('./environment.js')
@@ -477,7 +489,7 @@ describe('ensureAuthenticatedAppManagementAndBusinessPlatform', () => {
     await expect(got).rejects.toThrow('No App Management or Business Platform token found after ensuring authenticated')
   })
 
-  test('returns app managment and business platform tokens if CLI token envvar is defined', async () => {
+  test('returns app management and business platform tokens if CLI token envvar is defined', async () => {
     // Given
     vi.mocked(getAppAutomationToken).mockReturnValue('custom_cli_token')
     vi.mocked(exchangeAppAutomationTokenForAppManagementAccessToken).mockResolvedValueOnce({
@@ -695,6 +707,19 @@ describe('logout', () => {
     // Then
     expect(revokeRefreshToken).toHaveBeenCalledOnce()
     expect(revokeRefreshToken).toHaveBeenCalledWith('refresh-1')
+    expect(sessionStore.remove).toHaveBeenCalledOnce()
+  })
+
+  test('clears an unreadable session store without throwing', async () => {
+    // Given
+    vi.spyOn(fqdnModule, 'identityFqdn').mockResolvedValue('fqdn.com')
+    vi.mocked(sessionStore.fetch).mockRejectedValue(new sessionStore.UnreadableSessionStoreError())
+
+    // When
+    await logout()
+
+    // Then
+    expect(revokeRefreshToken).not.toHaveBeenCalled()
     expect(sessionStore.remove).toHaveBeenCalledOnce()
   })
 

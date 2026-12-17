@@ -11,9 +11,11 @@ export default class Logs extends BaseCommand {
   static summary = 'Lists historical app logs.'
   static descriptionWithMarkdown = `Returns a list of historical app logs and exits. Defaults to all supported log types. Use --type to select a type; repeat it to select multiple.
 
-Fast retrieval is the default: leave out --sort. Prefer this mode with a narrow time window and selective filters to consume less throttle capacity. The CLI orders the returned records oldest first, but when the limit is reached they aren't necessarily the oldest or newest matches.
+Fast retrieval is the default: leave out --sort. The CLI orders the returned records oldest first, but when the limit is reached they aren't necessarily the oldest or newest matches.
 
 Use server-side sorting only when selecting the oldest or newest matching records matters: --sort timestamp selects oldest first; add --order desc for newest first. This sorts before the result limit and is subject to API query limits.
+
+Each search spends credits from your throttle budget for the organization, which all your apps and CLI sessions there share. A search without --sort costs 1 credit; a search with --sort costs 2. The time window and --limit don't change the cost, and a throttled search costs nothing. With --json, a throttled search fails with the error code rate-limited, and error.details.retryAfterSeconds gives the seconds to wait when the API returns it.
 
 When fewer than --limit records are returned, all matching records available at query time were returned. Sorting isn't needed to establish completeness.
 

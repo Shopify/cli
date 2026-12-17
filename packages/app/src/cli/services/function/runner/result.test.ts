@@ -51,7 +51,6 @@ test('prints one failed execution result and retains its nonzero exit code', asy
     })
   } finally {
     // Tests run serially and restore the process state after the captured callback.
-    // eslint-disable-next-line require-atomic-updates
     process.exitCode = previousExitCode
   }
 })

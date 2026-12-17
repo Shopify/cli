@@ -10,7 +10,7 @@ import {
   writeCheckArtifacts,
 } from './app-security-artifacts.js'
 import {formatAppSecurityCommand, resolveAppSecurityCommands} from './app-security-commands.js'
-import {combineFindings} from './app-security-engine/index.js'
+import {combineFindings, currentCheckVersions} from './app-security-engine/index.js'
 import {scanAppDirectory} from './app-security-engine/tests/scan-directory.js'
 import {agentFindingsDocument} from './app-security-engine/tests/fixtures/findings-documents.js'
 import {resultsKey, type AppSecuritySelection} from './app-security-selection.js'
@@ -158,7 +158,9 @@ describe('loadAppSecurityResults', () => {
         deterministic: {path: artifactPathsFor(selection).deterministicFindingsPath, document: deterministic},
         agent: null,
       })
-      expect(results.checks).toEqual(combineFindings({deterministic, agent: null}).checks)
+      expect(results.checks).toEqual(
+        combineFindings({deterministic, agent: null, currentVersions: currentCheckVersions()}).checks,
+      )
       expect(results.checks.length).toBeGreaterThan(0)
     })
   })
@@ -171,7 +173,10 @@ describe('loadAppSecurityResults', () => {
       const results = await loadAppSecurityResults(selection)
 
       expect(results.sources).toEqual({deterministic: null, agent: {path, document: agentFindingsDocument}})
-      expect(results.checks).toEqual(combineFindings({deterministic: null, agent: agentFindingsDocument}).checks)
+      expect(results.checks).toEqual(
+        combineFindings({deterministic: null, agent: agentFindingsDocument, currentVersions: currentCheckVersions()})
+          .checks,
+      )
       expect(results.checks.map((check) => check.id)).toEqual([
         'CREDENTIAL_LOG_LEAKAGE',
         'MISSING_TENANT_ISOLATION',
@@ -193,7 +198,9 @@ describe('loadAppSecurityResults', () => {
         deterministic: {path: artifactPathsFor(selection).deterministicFindingsPath, document: deterministic},
         agent: {path: agentPath, document: agentFindingsDocument},
       })
-      expect(results.checks).toEqual(combineFindings({deterministic, agent: agentFindingsDocument}).checks)
+      expect(results.checks).toEqual(
+        combineFindings({deterministic, agent: agentFindingsDocument, currentVersions: currentCheckVersions()}).checks,
+      )
       const credentialLeak = results.checks.find((check) => check.id === 'CREDENTIAL_LOG_LEAKAGE')
       expect(credentialLeak?.by_source.agent).not.toBeNull()
     })

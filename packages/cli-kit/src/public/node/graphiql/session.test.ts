@@ -405,7 +405,6 @@ describe('runGraphiQLSession', () => {
       await expect(fetch(new URL('/graphiql/ping', url))).rejects.toThrow()
       expect(listeners()).toEqual(before)
     } finally {
-      // eslint-disable-next-line require-atomic-updates -- This test owns and restores the process exit code.
       process.exitCode = originalExitCode
     }
   })

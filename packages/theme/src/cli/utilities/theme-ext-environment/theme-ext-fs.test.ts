@@ -142,7 +142,7 @@ describe('theme-ext-fs', () => {
   })
 
   describe('read', async () => {
-    test('"read" returns returns the content from the local disk and updates the file map', async () => {
+    test('"read" returns the content from the local disk and updates the file map', async () => {
       // Given
       const root = joinPath(locationOfThisFile, '../fixtures/theme-ext')
       const key = 'snippets/stars.liquid'

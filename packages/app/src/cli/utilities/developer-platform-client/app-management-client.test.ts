@@ -2043,7 +2043,7 @@ describe('ensureUserAccessToStore', () => {
     })
   })
 
-  test('skips provisioniong when not available', async () => {
+  test('skips provisioning when not available', async () => {
     // Given
     const store = testOrganizationStore({})
     store.provisionable = false

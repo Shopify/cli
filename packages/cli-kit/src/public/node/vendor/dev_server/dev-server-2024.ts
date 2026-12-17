@@ -1,5 +1,6 @@
 import {assertConnectable, getIpFromHosts} from './network/index.js'
 import {assertCompatibleEnvironment} from './env.js'
+import {manifestPath} from '../../../../private/node/dev-server-manifest.js'
 import fs from 'node:fs'
 import os from 'node:os'
 
@@ -76,7 +77,7 @@ function assertInternalIpv4Address(ip: string): void {
 function resolveBackendHost(name: string): string {
   let host: string
   try {
-    host = fs.readlinkSync(`/opt/nginx/etc/manifest/${name}/current`)
+    host = fs.readlinkSync(manifestPath([name, 'current']))
   } catch (error) {
     host = `${name}.root.shopify.dev.internal`
   }

@@ -13,12 +13,13 @@ import * as templates from '../templates.js'
 import * as payload from '../payload.js'
 import {UIExtensionPayload} from '../payload/models.js'
 import {testUIExtension} from '../../../../models/app/app.test-data.js'
+import {ExtensionInstance} from '../../../../models/extensions/extension-instance.js'
 import {AppEventWatcher} from '../../app-events/app-event-watcher.js'
 import {copyConfigKeyEntry} from '../../../build/steps/include-assets/copy-config-key-entry.js'
 import {describe, expect, vi, test} from 'vitest'
-import {inTemporaryDirectory, mkdir, touchFile, writeFile} from '@shopify/cli-kit/node/fs'
+import {inTemporaryDirectory, mkdir, symlink, touchFile, writeFile} from '@shopify/cli-kit/node/fs'
 import * as h3 from 'h3'
-import {joinPath} from '@shopify/cli-kit/node/path'
+import {dirname, joinPath} from '@shopify/cli-kit/node/path'
 import {isServiceAccountTokenSet} from '@shopify/cli-kit/node/session'
 
 import type {H3Event} from 'h3'
@@ -75,6 +76,40 @@ function getOptions({
     },
     getExtensions: () => extensions,
   } as unknown as GetExtensionsMiddlewareOptions
+}
+
+// `app dev` builds every extension into this folder of the app directory.
+function devBundlePath(appDirectory: string) {
+  return joinPath(appDirectory, '.shopify', 'dev-bundle')
+}
+
+function getAssetOptions({
+  extensions,
+  appDirectory,
+  assetResolvers,
+}: {
+  extensions: ExtensionInstance[]
+  appDirectory: string
+  assetResolvers?: Map<string, Map<string, string>>
+}) {
+  return getOptions({
+    devOptions: {
+      extensions,
+      appWatcher: {buildOutputPath: devBundlePath(appDirectory)} as unknown as AppEventWatcher,
+    },
+    assetResolvers,
+  })
+}
+
+/**
+ * Creates the directory of the dev bundle that holds the extension's build output, and points the
+ * extension's outputPath into it, as a build for the bundle does. Returns the directory.
+ */
+async function createBundleOutputDirectory(extension: ExtensionInstance, appDirectory: string) {
+  extension.outputPath = extension.getOutputPathForDirectory(devBundlePath(appDirectory))
+  const outputDirectory = dirname(extension.outputPath)
+  await mkdir(outputDirectory)
+  return outputDirectory
 }
 
 describe('corsMiddleware()', () => {
@@ -251,19 +286,10 @@ describe('getExtensionAssetMiddleware()', () => {
   test('returns built asset from extension build output directory', async () => {
     await inTemporaryDirectory(async (tmpDir: string) => {
       const extension = await testUIExtension({directory: tmpDir})
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
+      await writeFile(joinPath(outputDir, extension.outputFileName), 'compiled bundle content')
 
-      const options = getOptions({
-        devOptions: {
-          extensions: [extension],
-        },
-      })
-
-      // Create the built output file in dist/ (e.g. dist/handle.js)
-      const outputDir = joinPath(tmpDir, 'dist')
-      await mkdir(outputDir)
-      const outputFile = joinPath(outputDir, extension.outputFileName)
-      await touchFile(outputFile)
-      await writeFile(outputFile, 'compiled bundle content')
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
 
       const event = getMockEvent({
         params: {
@@ -285,17 +311,11 @@ describe('getExtensionAssetMiddleware()', () => {
     // The dev server serves whatever lives there, keyed by the manifest's output-relative name.
     await inTemporaryDirectory(async (tmpDir: string) => {
       const extension = await testUIExtension({directory: tmpDir})
-
-      const options = getOptions({
-        devOptions: {
-          extensions: [extension],
-        },
-      })
-
-      const outputDir = joinPath(tmpDir, 'dist')
-      await mkdir(outputDir)
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
       const fileName = 'tools.json'
       await writeFile(joinPath(outputDir, fileName), '{"tools": []}')
+
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
 
       const event = getMockEvent({
         params: {
@@ -311,19 +331,52 @@ describe('getExtensionAssetMiddleware()', () => {
     })
   })
 
+  test('serves the index.html of a directory in the output directory', async () => {
+    await inTemporaryDirectory(async (tmpDir: string) => {
+      const extension = await testUIExtension({directory: tmpDir})
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
+      await mkdir(joinPath(outputDir, 'docs'))
+      await writeFile(joinPath(outputDir, 'docs', 'index.html'), '<p>docs</p>')
+
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
+
+      const event = getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'docs'}})
+      const result = await getExtensionAssetMiddleware(options)(event)
+
+      expect(event.node.res.setHeader).toHaveBeenCalledWith('Content-Type', 'text/html')
+      expect(String(result)).toBe('<p>docs</p>')
+    })
+  })
+
+  test('returns 404 for a directory whose index.html is a directory with a link that points outside', async () => {
+    await inTemporaryDirectory(async (tmpDir: string) => {
+      vi.spyOn(utilities, 'sendError').mockImplementation(() => {})
+      const extension = await testUIExtension({directory: tmpDir})
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
+      await writeFile(joinPath(tmpDir, 'outside.html'), 'outside content')
+      await mkdir(joinPath(outputDir, 'docs', 'index.html'))
+      await symlink(joinPath(tmpDir, 'outside.html'), joinPath(outputDir, 'docs', 'index.html', 'index.html'))
+
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
+
+      const event = getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'docs'}})
+      const result = await getExtensionAssetMiddleware(options)(event)
+
+      expect(result).toBeUndefined()
+      expect(utilities.sendError).toHaveBeenCalledWith(event, {
+        statusCode: 404,
+        statusMessage: 'Not Found',
+      })
+    })
+  })
+
   test('returns 404 when the requested file is not present in the output directory', async () => {
     await inTemporaryDirectory(async (tmpDir: string) => {
       vi.spyOn(utilities, 'sendError').mockImplementation(() => {})
       const extension = await testUIExtension({directory: tmpDir})
+      await createBundleOutputDirectory(extension, tmpDir)
 
-      const options = getOptions({
-        devOptions: {
-          extensions: [extension],
-        },
-      })
-
-      const outputDir = joinPath(tmpDir, 'dist')
-      await mkdir(outputDir)
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
 
       const event = getMockEvent({
         params: {
@@ -342,15 +395,12 @@ describe('getExtensionAssetMiddleware()', () => {
     await inTemporaryDirectory(async (tmpDir: string) => {
       vi.spyOn(utilities, 'sendError').mockImplementation(() => {})
       const extension = await testUIExtension({directory: tmpDir})
-
-      const options = getOptions({
-        devOptions: {
-          extensions: [extension],
-        },
-      })
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
 
       // A file outside outputDir that we want to ensure can't be reached.
-      await writeFile(joinPath(tmpDir, 'secret.txt'), 'secret')
+      await writeFile(joinPath(dirname(outputDir), 'secret.txt'), 'secret')
+
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
 
       const event = getMockEvent({
         params: {
@@ -365,6 +415,139 @@ describe('getExtensionAssetMiddleware()', () => {
         statusCode: 404,
         statusMessage: 'Not Found',
       })
+    })
+  })
+
+  test('serves a reloaded extension from the dev bundle, not from its source directory', async () => {
+    // Reloading the app replaces the extension instances. A new instance's outputPath points into
+    // the extension's source directory until the extension is built again. For ui_extension, whose
+    // output file is `<handle>.js`, the directory of that path is the source directory itself.
+    await inTemporaryDirectory(async (tmpDir: string) => {
+      vi.spyOn(utilities, 'sendError').mockImplementation(() => {})
+      const extensionDirectory = joinPath(tmpDir, 'extensions', 'my-ui-ext')
+      await mkdir(extensionDirectory)
+      await writeFile(joinPath(extensionDirectory, 'shopify.extension.toml'), 'name = "my-ui-ext"')
+      const extension = await testUIExtension({
+        directory: extensionDirectory,
+        configuration: {name: 'my-ui-ext', type: 'ui_extension', handle: 'my-ui-ext', metafields: []} as any,
+      })
+      const outputDir = joinPath(devBundlePath(tmpDir), extension.uid)
+      await mkdir(outputDir)
+      await writeFile(joinPath(outputDir, 'my-ui-ext.js'), 'compiled bundle content')
+
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
+
+      const builtEvent = getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'my-ui-ext.js'}})
+      const sourceEvent = getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'shopify.extension.toml'}})
+      const built = await getExtensionAssetMiddleware(options)(builtEvent)
+      await getExtensionAssetMiddleware(options)(sourceEvent)
+
+      expect(String(built)).toBe('compiled bundle content')
+      expect(utilities.sendError).toHaveBeenCalledWith(sourceEvent, {
+        statusCode: 404,
+        statusMessage: 'Not Found',
+      })
+    })
+  })
+
+  test('returns 404 for a file next to an extension directory whose name contains a dot', async () => {
+    // admin_link has no output file, so its output path is a directory. A dot in that directory's
+    // name must not make its parent, the app directory, the directory that the route serves.
+    await inTemporaryDirectory(async (tmpDir: string) => {
+      vi.spyOn(utilities, 'sendError').mockImplementation(() => {})
+      await writeFile(joinPath(tmpDir, 'app-file.txt'), 'app content')
+      const extension = await testUIExtension({
+        directory: joinPath(tmpDir, 'admin-link.v1'),
+        configuration: {name: 'admin-link', type: 'admin_link', handle: 'admin-link', metafields: []} as any,
+      })
+      await mkdir(joinPath(devBundlePath(tmpDir), extension.uid))
+
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
+
+      const event = getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'app-file.txt'}})
+      await getExtensionAssetMiddleware(options)(event)
+
+      expect(utilities.sendError).toHaveBeenCalledWith(event, {
+        statusCode: 404,
+        statusMessage: 'Not Found',
+      })
+    })
+  })
+
+  test('returns 404 for a symbolic link in the output directory that points outside of it', async () => {
+    await inTemporaryDirectory(async (tmpDir: string) => {
+      vi.spyOn(utilities, 'sendError').mockImplementation(() => {})
+      const extension = await testUIExtension({directory: tmpDir})
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
+      await writeFile(joinPath(tmpDir, 'outside.txt'), 'outside content')
+      await symlink(joinPath(tmpDir, 'outside.txt'), joinPath(outputDir, 'linked.txt'))
+
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
+
+      const event = getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'linked.txt'}})
+      await getExtensionAssetMiddleware(options)(event)
+
+      expect(utilities.sendError).toHaveBeenCalledWith(event, {
+        statusCode: 404,
+        statusMessage: 'Not Found',
+      })
+    })
+  })
+
+  test('returns 404 for a file under a linked directory that points outside of the output directory', async () => {
+    await inTemporaryDirectory(async (tmpDir: string) => {
+      vi.spyOn(utilities, 'sendError').mockImplementation(() => {})
+      const extension = await testUIExtension({directory: tmpDir})
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
+      await mkdir(joinPath(tmpDir, 'outside'))
+      await writeFile(joinPath(tmpDir, 'outside', 'file.txt'), 'outside content')
+      await symlink(joinPath(tmpDir, 'outside'), joinPath(outputDir, 'linked'))
+
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
+
+      const event = getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'linked/file.txt'}})
+      await getExtensionAssetMiddleware(options)(event)
+
+      expect(utilities.sendError).toHaveBeenCalledWith(event, {
+        statusCode: 404,
+        statusMessage: 'Not Found',
+      })
+    })
+  })
+
+  test('serves a link inside the output directory with the content type of the link name', async () => {
+    await inTemporaryDirectory(async (tmpDir: string) => {
+      const extension = await testUIExtension({directory: tmpDir})
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
+      await writeFile(joinPath(outputDir, 'generated-styles'), 'body {}')
+      await symlink(joinPath(outputDir, 'generated-styles'), joinPath(outputDir, 'styles.css'))
+
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
+
+      const event = getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'styles.css'}})
+      const result = await getExtensionAssetMiddleware(options)(event)
+
+      expect(event.node.res.setHeader).toHaveBeenCalledWith('Content-Type', 'text/css')
+      expect(String(result)).toBe('body {}')
+    })
+  })
+
+  test('serves assets when the path to the app directory contains a symbolic link', async () => {
+    // macOS keeps temporary directories under /var, which is a symbolic link to /private/var.
+    await inTemporaryDirectory(async (tmpDir: string) => {
+      await mkdir(joinPath(tmpDir, 'real-app'))
+      await symlink(joinPath(tmpDir, 'real-app'), joinPath(tmpDir, 'app'))
+      const appDirectory = joinPath(tmpDir, 'app')
+      const extension = await testUIExtension({directory: appDirectory})
+      const outputDir = await createBundleOutputDirectory(extension, appDirectory)
+      await writeFile(joinPath(outputDir, extension.outputFileName), 'compiled bundle content')
+
+      const options = getAssetOptions({extensions: [extension], appDirectory})
+
+      const event = getMockEvent({params: {extensionId: extension.devUUID, assetPath: extension.outputFileName}})
+      const result = await getExtensionAssetMiddleware(options)(event)
+
+      expect(String(result)).toBe('compiled bundle content')
     })
   })
 
@@ -385,7 +568,7 @@ describe('getExtensionAssetMiddleware()', () => {
         extension.devUUID,
         new Map([[`target1/${extension.outputFileName}.map`, `dist/${extension.outputFileName}.map`]]),
       )
-      const options = getOptions({devOptions: {extensions: [extension]}, assetResolvers: resolvers})
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir, assetResolvers: resolvers})
 
       const event = getMockEvent({
         params: {
@@ -406,7 +589,7 @@ describe('getExtensionAssetMiddleware()', () => {
       vi.spyOn(utilities, 'sendError').mockImplementation(() => {})
       const extension = await testUIExtension({directory: tmpDir})
 
-      const options = getOptions({devOptions: {extensions: [extension]}})
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir})
 
       // Readable on disk, but unreachable because no resolver entry points at it.
       const localBuildDir = joinPath(tmpDir, 'dist')
@@ -448,7 +631,7 @@ describe('getExtensionAssetMiddleware()', () => {
       await writeFile(joinPath(tmpDir, 'tools.json'), toolsContent)
 
       // product_subscription's outputRelativePath is `dist/${handle}.js`, so
-      // outputDir resolves to `<extDir>/dist`.
+      // outputDir resolves to `<bundle>/<uid>/dist`.
       const extension = await testUIExtension({
         directory: extDir,
         configuration: {
@@ -459,8 +642,7 @@ describe('getExtensionAssetMiddleware()', () => {
           extension_points: [{target: 'target1', tools: '../tools.json'}],
         } as any,
       })
-      const outputDir = joinPath(extDir, 'dist')
-      await mkdir(outputDir)
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
 
       // Simulate the real include_assets step running against the config.
       const buildResult = await copyConfigKeyEntry({
@@ -477,7 +659,7 @@ describe('getExtensionAssetMiddleware()', () => {
       // Simulate what payload generation would register for this extension.
       const resolvers = new Map<string, Map<string, string>>()
       resolvers.set(extension.devUUID, new Map([[`target1/tools`, flattened]]))
-      const options = getOptions({devOptions: {extensions: [extension]}, assetResolvers: resolvers})
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir, assetResolvers: resolvers})
 
       // Request the opaque URL the payload would have emitted.
       const servedEvent = getMockEvent({
@@ -508,8 +690,7 @@ describe('getExtensionAssetMiddleware()', () => {
     // distinct content per target even though the URL shape is uniform.
     await inTemporaryDirectory(async (tmpDir: string) => {
       const extension = await testUIExtension({directory: tmpDir})
-      const outputDir = joinPath(tmpDir, 'dist')
-      await mkdir(outputDir)
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
       await writeFile(joinPath(outputDir, 'tools.json'), '{"source":"outside"}')
       await writeFile(joinPath(outputDir, 'tools-1.json'), '{"source":"inside"}')
 
@@ -521,7 +702,7 @@ describe('getExtensionAssetMiddleware()', () => {
           ['target-b/tools', 'tools-1.json'],
         ]),
       )
-      const options = getOptions({devOptions: {extensions: [extension]}, assetResolvers: resolvers})
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir, assetResolvers: resolvers})
 
       const eventA = getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'target-a/tools'}})
       const eventB = getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'target-b/tools'}})
@@ -540,7 +721,7 @@ describe('getExtensionAssetMiddleware()', () => {
     // one entry per file so the middleware serves individual fetches.
     await inTemporaryDirectory(async (tmpDir: string) => {
       const extension = await testUIExtension({directory: tmpDir})
-      const outputDir = joinPath(tmpDir, 'dist')
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
       await mkdir(joinPath(outputDir, 'subdir'))
       await writeFile(joinPath(outputDir, 'foo.json'), '{"ok":true}')
       await writeFile(joinPath(outputDir, 'subdir/bar.png'), 'nested')
@@ -553,7 +734,7 @@ describe('getExtensionAssetMiddleware()', () => {
           ['TARGET/assets/subdir/bar.png', 'subdir/bar.png'],
         ]),
       )
-      const options = getOptions({devOptions: {extensions: [extension]}, assetResolvers: resolvers})
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir, assetResolvers: resolvers})
 
       const rootFile = await getExtensionAssetMiddleware(options)(
         getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'TARGET/assets/foo.json'}}),
@@ -574,11 +755,12 @@ describe('getExtensionAssetMiddleware()', () => {
     await inTemporaryDirectory(async (tmpDir: string) => {
       vi.spyOn(utilities, 'sendError').mockImplementation(() => {})
       const extension = await testUIExtension({directory: tmpDir})
-      await writeFile(joinPath(tmpDir, 'secret.txt'), 'secret')
+      const outputDir = await createBundleOutputDirectory(extension, tmpDir)
+      await writeFile(joinPath(dirname(outputDir), 'secret.txt'), 'secret')
 
       const resolvers = new Map<string, Map<string, string>>()
       resolvers.set(extension.devUUID, new Map([['evil/tools', '../secret.txt']]))
-      const options = getOptions({devOptions: {extensions: [extension]}, assetResolvers: resolvers})
+      const options = getAssetOptions({extensions: [extension], appDirectory: tmpDir, assetResolvers: resolvers})
 
       const event = getMockEvent({params: {extensionId: extension.devUUID, assetPath: 'evil/tools'}})
       await getExtensionAssetMiddleware(options)(event)

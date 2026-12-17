@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/consistent-type-definitions */
 import * as Types from './types.js'
 
 import {TypedDocumentNode as DocumentNode} from '@graphql-typed-document-node/core'
@@ -10,11 +9,7 @@ export type StagedUploadsCreateMutationVariables = Types.Exact<{
 export type StagedUploadsCreateMutation = {
   stagedUploadsCreate?: {
     stagedTargets?:
-      | {
-          url?: string | null
-          resourceUrl?: string | null
-          parameters: {name: string; value: string}[]
-        }[]
+      | {url?: string | null; resourceUrl?: string | null; parameters: {name: string; value: string}[]}[]
       | null
     userErrors: {field?: string[] | null; message: string}[]
   } | null

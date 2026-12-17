@@ -2,11 +2,17 @@ import StoreBulkExecute from './execute.js'
 import {renderExecuteBulkOperationResult} from '../../../services/store/bulk/execute-result.js'
 import {logBulkOperationStart} from '../../../services/store/bulk/progress.js'
 import {executeBulkOperation, prepareBulkOperation} from '../../../services/store/bulk/execute-bulk-operation.js'
+import {
+  recordGraphqlExecuteFlags,
+  recordGraphqlOperationType,
+  recordParsedGraphqlOperationType,
+} from '../../../services/store/execute/analytics.js'
 import {beforeEach, describe, expect, test, vi} from 'vitest'
 
 vi.mock('../../../services/store/bulk/execute-bulk-operation.js')
 vi.mock('../../../services/store/bulk/execute-result.js')
 vi.mock('../../../services/store/bulk/progress.js')
+vi.mock('../../../services/store/execute/analytics.js')
 
 describe('store bulk execute command', () => {
   beforeEach(() => {
@@ -40,6 +46,38 @@ describe('store bulk execute command', () => {
 
   test('withholds its error messages, which can quote the operation or its variables, from command analytics', () => {
     expect(StoreBulkExecute.withholdsErrorMessageFromAnalytics).toBe(true)
+  })
+
+  test('records how the operation was run for command analytics', async () => {
+    await StoreBulkExecute.run([
+      '--store',
+      'shop.myshopify.com',
+      '--query',
+      'mutation { productUpdate(input: {}) { product { id } } }',
+      '--variables',
+      '{"input":{}}',
+    ])
+
+    expect(recordGraphqlExecuteFlags).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: 'mutation { productUpdate(input: {}) { product { id } } }',
+        variables: ['{"input":{}}'],
+        'allow-mutations': false,
+      }),
+    )
+    expect(recordGraphqlOperationType).toHaveBeenCalledWith('mutation { productUpdate(input: {}) { product { id } } }')
+  })
+
+  test.each([
+    {name: 'does not parse', query: 'query { products {'},
+    {name: 'holds several operations', query: 'query A { a } query B { b }'},
+  ])('records an unknown operation before it rejects one that $name', async ({query}) => {
+    await expect(StoreBulkExecute.run(['--store', 'shop.myshopify.com', '--query', query])).rejects.toThrow()
+
+    expect(recordParsedGraphqlOperationType).toHaveBeenCalledOnce()
+    expect(recordParsedGraphqlOperationType).toHaveBeenCalledWith(undefined)
+    expect(recordGraphqlOperationType).not.toHaveBeenCalled()
+    expect(prepareBulkOperation).not.toHaveBeenCalled()
   })
 
   test('forwards watch, output-file, and allow-mutations flags', async () => {

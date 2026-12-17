@@ -410,6 +410,16 @@ export function ensureNoServiceAccountToken(): void {
   throw new AbortError(`This command can't use ${variable}.`, `Unset ${variable} to run it with your Shopify account.`)
 }
 
+async function fetchSessionsForLogout() {
+  try {
+    return await sessionStore.fetch()
+  } catch (error) {
+    // Logout is the recovery path for an unreadable store, so clear it instead of failing.
+    if (error instanceof sessionStore.UnreadableSessionStoreError) return undefined
+    throw error
+  }
+}
+
 /**
  * Logout from Shopify. Revokes the stored tokens at Identity, best effort, then removes local session data.
  *
@@ -418,7 +428,7 @@ export function ensureNoServiceAccountToken(): void {
 export async function logout(): Promise<void> {
   let revokeFailed = false
   try {
-    const sessions = await sessionStore.fetch()
+    const sessions = await fetchSessionsForLogout()
     const envRefreshToken = getIdentityTokenInformation()?.refreshToken
     const refreshTokens = Object.values(sessions?.[await identityFqdn()] ?? {})
       .map((session) => session.identity.refreshToken)

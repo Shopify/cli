@@ -49,7 +49,7 @@ export async function watchReplay({
 
   const fail = (error: Error) => {
     if (signal.aborted) return
-    failure ??= error
+    failure = error
     abortController.abort()
   }
   const run = async (currentExtension: ExtensionInstance<FunctionConfigType>) => {

@@ -21,6 +21,7 @@ const config: OffsitePaymentsAppExtensionConfigType = {
   supports_3ds: false,
   supports_oversell_protection: false,
   test_mode_available: true,
+  enforce_authorization_expiry: true,
   supports_deferred_payments: false,
   supports_installments: false,
   targeting: [{target: 'payments.offsite.render'}],
@@ -37,10 +38,11 @@ const config: OffsitePaymentsAppExtensionConfigType = {
 describe('OffsitePaymentsAppExtensionSchema', () => {
   test('validates a configuration with valid fields', async () => {
     // When
-    const {success} = OffsitePaymentsAppExtensionSchema.safeParse(config)
+    const {success, data} = OffsitePaymentsAppExtensionSchema.safeParse(config)
 
     // Then
     expect(success).toBe(true)
+    expect(data?.enforce_authorization_expiry).toBe(true)
   })
 
   test('returns an error if no target is provided', async () => {
@@ -159,6 +161,7 @@ describe('offsitePaymentsAppExtensionDeployConfig', () => {
       supported_payment_methods: config.supported_payment_methods,
       supported_buyer_contexts: config.supported_buyer_contexts,
       test_mode_available: config.test_mode_available,
+      enforce_authorization_expiry: config.enforce_authorization_expiry,
       default_buyer_label: config.buyer_label,
       buyer_label_to_locale: config.buyer_label_translations,
       supports_oversell_protection: config.supports_oversell_protection,
@@ -166,5 +169,19 @@ describe('offsitePaymentsAppExtensionDeployConfig', () => {
       supports_deferred_payments: config.supports_deferred_payments,
       supports_installments: config.supports_installments,
     })
+  })
+
+  test('maps enforce_authorization_expiry as undefined when not provided in extension configuration', async () => {
+    // Given
+    const configWithoutEnforceAuthorizationExpiry = {
+      ...config,
+      enforce_authorization_expiry: undefined,
+    }
+
+    // When
+    const result = await offsitePaymentsAppExtensionDeployConfig(configWithoutEnforceAuthorizationExpiry)
+
+    // Then
+    expect(result?.enforce_authorization_expiry).toBeUndefined()
   })
 })

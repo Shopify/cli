@@ -8,6 +8,7 @@ import {
 } from './handlers.js'
 import {SetupWebSocketConnectionOptions} from './models.js'
 import {ExtensionsEndpointPayload} from '../payload/models.js'
+import {ExtensionsPayloadStore, ExtensionsPayloadStoreOptions} from '../payload/store.js'
 import {vi, describe, test, expect, Mock} from 'vitest'
 import {useConcurrentOutputContext} from '@shopify/cli-kit/node/ui/components'
 import WebSocket, {RawData, WebSocketServer} from 'ws'
@@ -113,7 +114,7 @@ describe('getConnectionDoneHandler()', () => {
       }),
     )
   })
-  test('on client connection registers a message handler for incomming messages', () => {
+  test('on client connection registers a message handler for incoming messages', () => {
     const wss = getMockWebsocketServer()
     const options = getMockSetupWebSocketConnectionOptions()
     const ws = getMockWebsocket()
@@ -170,7 +171,7 @@ describe('getConnectionDoneHandler()', () => {
   })
 })
 describe('getOnMessageHandler()', () => {
-  test('on an incomming update message updates the app and the extensions', () => {
+  test('on an incoming update message updates the app and the extensions', () => {
     const wss = getMockWebsocketServer()
     const options = getMockSetupWebSocketConnectionOptions()
     const eventApp = {apiKey: 'test-app-api-key'}
@@ -218,7 +219,7 @@ describe('getOnMessageHandler()', () => {
 
     expect(options.payloadStore.updateExtensions).not.toHaveBeenCalled()
   })
-  test('on an incomming dispatch notify clients', () => {
+  test('on an incoming dispatch notify clients', () => {
     const wss = getMockWebsocketServer()
     const options = getMockSetupWebSocketConnectionOptions()
     const data = JSON.stringify({
@@ -335,13 +336,72 @@ describe('getOnMessageHandler()', () => {
     const wss = getMockWebsocketServer()
     const options = getMockSetupWebSocketConnectionOptions()
     const app = {apiKey: 'test-app-api-key', title: 'Updated app'}
-    const extension = {uuid: 'extension', development: {status: 'success'}}
+    const extension = {uuid: 'extension', development: {hidden: true, resource: {url: '/products/1'}}}
     const extensions = extensionPoints === undefined ? [extension] : [{...extension, extensionPoints}]
 
     getOnMessageHandler(wss, options)(Buffer.from(JSON.stringify({event: 'update', data: {app, extensions}})))
 
     expect(options.payloadStore.updateApp).toHaveBeenCalledWith(app)
     expect(options.payloadStore.updateExtensions).toHaveBeenCalledWith(extensions)
+  })
+
+  function createHostExtensionUpdate() {
+    return {
+      uuid: 'extension',
+      name: 'Renamed extension',
+      development: {hidden: true, status: 'error', resource: {url: '/products/1'}},
+      extensionPoints: [
+        {target: 'admin.product-details.block.render', default_placement: 'footer', resource: {url: '/products/2'}},
+      ],
+    }
+  }
+
+  test('applies only the fields that a client may change to the stored extension', () => {
+    const createStoredExtension = ({hidden = false, resourceUrl = '', extensionPointResourceUrl = ''} = {}) => ({
+      uuid: 'extension',
+      name: 'Extension',
+      development: {hidden, status: 'success', resource: {url: resourceUrl}},
+      extensionPoints: [
+        {
+          target: 'admin.product-details.block.render',
+          default_placement: 'header',
+          resource: {url: extensionPointResourceUrl},
+        },
+      ],
+    })
+
+    const wss = getMockWebsocketServer()
+    const payloadStore = new ExtensionsPayloadStore(
+      {
+        app: {apiKey: 'test-app-api-key'},
+        extensions: [createStoredExtension()],
+      } as unknown as ExtensionsEndpointPayload,
+      {} as ExtensionsPayloadStoreOptions,
+    )
+    const options = {...getMockSetupWebSocketConnectionOptions(), payloadStore}
+    const message = {event: 'update', data: {extensions: [createHostExtensionUpdate()]}}
+
+    getOnMessageHandler(wss, options)(Buffer.from(JSON.stringify(message)))
+
+    expect(payloadStore.getRawPayload().extensions).toEqual([
+      createStoredExtension({hidden: true, resourceUrl: '/products/1', extensionPointResourceUrl: '/products/2'}),
+    ])
+  })
+
+  test('passes only the fields that a client may change to the payload store', () => {
+    const wss = getMockWebsocketServer()
+    const options = getMockSetupWebSocketConnectionOptions()
+    const message = {event: 'update', data: {extensions: [createHostExtensionUpdate()]}}
+
+    getOnMessageHandler(wss, options)(Buffer.from(JSON.stringify(message)))
+
+    expect(options.payloadStore.updateExtensions).toHaveBeenCalledWith([
+      {
+        uuid: 'extension',
+        development: {hidden: true, resource: {url: '/products/1'}},
+        extensionPoints: [{target: 'admin.product-details.block.render', resource: {url: '/products/2'}}],
+      },
+    ])
   })
 
   test('preserves additional fields in a valid dispatch message', () => {

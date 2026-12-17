@@ -1,0 +1,272 @@
+{
+  "app dev with every configuration file value at its limit": {
+    "@type": "type.googleapis.com/shopify.apps.cli.CliCommandEvent",
+    "command_family": "COMMAND_FAMILY_APP",
+    "command": "app dev",
+    "command_topic": "app",
+    "succeeded": true,
+    "exit_mode": "EXIT_MODE_OK",
+    "started_at": "2026-01-01T00:00:00.000Z",
+    "duration_ms": "1200",
+    "network_duration_ms": "300",
+    "active_duration_ms": "900",
+    "is_employee": false,
+    "auth_method": "AUTH_METHOD_DEVICE_AUTH",
+    "graphql_request_ids": [
+      "request-1",
+      "request-2"
+    ],
+    "runtime": {
+      "cli_version": "3.80.0",
+      "node_version": "22.12.0",
+      "os_platform": "darwin",
+      "cpu_architecture": "arm64"
+    },
+    "environment": {
+      "shell": "zsh",
+      "shopify_plugins": [
+        "@shopify/app",
+        "@shopify/theme"
+      ]
+    },
+    "agent": {
+      "detection_state": "DETECTION_STATE_NONE"
+    },
+    "app_command": {
+      "available_config_count": 2,
+      "config_files": [
+        {
+          "file_name": "shopify.app.toml",
+          "client_id": "client-id-default",
+          "linked": false
+        },
+        {
+          "file_name": "shopify.app.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.toml",
+          "client_id": "client-id-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "linked": true
+        }
+      ]
+    },
+    "app_dev_details": {
+      "tunnel_type": "cloudflare"
+    }
+  },
+  "app dev with every configuration file value over its limit": {
+    "@type": "type.googleapis.com/shopify.apps.cli.CliCommandEvent",
+    "command_family": "COMMAND_FAMILY_APP",
+    "command": "app dev",
+    "command_topic": "app",
+    "succeeded": true,
+    "exit_mode": "EXIT_MODE_OK",
+    "started_at": "2026-01-01T00:00:00.000Z",
+    "duration_ms": "1200",
+    "network_duration_ms": "300",
+    "active_duration_ms": "900",
+    "is_employee": false,
+    "auth_method": "AUTH_METHOD_DEVICE_AUTH",
+    "graphql_request_ids": [
+      "request-1",
+      "request-2"
+    ],
+    "runtime": {
+      "cli_version": "3.80.0",
+      "node_version": "22.12.0",
+      "os_platform": "darwin",
+      "cpu_architecture": "arm64"
+    },
+    "environment": {
+      "shell": "zsh",
+      "shopify_plugins": [
+        "@shopify/app",
+        "@shopify/theme"
+      ]
+    },
+    "agent": {
+      "detection_state": "DETECTION_STATE_NONE"
+    },
+    "app_command": {
+      "available_config_count": 2,
+      "config_files": [
+        {
+          "file_name": "shopify.app.toml",
+          "client_id": "client-id-default",
+          "linked": false
+        },
+        {
+          "file_name": "shopify.app.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "client_id": "client-id-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "linked": true
+        }
+      ]
+    },
+    "app_dev_details": {
+      "tunnel_type": "cloudflare"
+    }
+  },
+  "app dev with client IDs that it cannot use": {
+    "@type": "type.googleapis.com/shopify.apps.cli.CliCommandEvent",
+    "command_family": "COMMAND_FAMILY_APP",
+    "command": "app dev",
+    "command_topic": "app",
+    "succeeded": true,
+    "exit_mode": "EXIT_MODE_OK",
+    "started_at": "2026-01-01T00:00:00.000Z",
+    "duration_ms": "1200",
+    "network_duration_ms": "300",
+    "active_duration_ms": "900",
+    "is_employee": false,
+    "auth_method": "AUTH_METHOD_DEVICE_AUTH",
+    "graphql_request_ids": [
+      "request-1",
+      "request-2"
+    ],
+    "runtime": {
+      "cli_version": "3.80.0",
+      "node_version": "22.12.0",
+      "os_platform": "darwin",
+      "cpu_architecture": "arm64"
+    },
+    "environment": {
+      "shell": "zsh",
+      "shopify_plugins": [
+        "@shopify/app",
+        "@shopify/theme"
+      ]
+    },
+    "agent": {
+      "detection_state": "DETECTION_STATE_NONE"
+    },
+    "app_command": {
+      "available_config_count": 2,
+      "config_files": [
+        {
+          "file_name": "shopify.app.dev.toml",
+          "linked": false
+        },
+        {
+          "file_name": "shopify.app.toml",
+          "linked": true
+        }
+      ]
+    },
+    "app_dev_details": {
+      "tunnel_type": "cloudflare"
+    }
+  },
+  "app dev with no configuration files": {
+    "@type": "type.googleapis.com/shopify.apps.cli.CliCommandEvent",
+    "command_family": "COMMAND_FAMILY_APP",
+    "command": "app dev",
+    "command_topic": "app",
+    "succeeded": true,
+    "exit_mode": "EXIT_MODE_OK",
+    "started_at": "2026-01-01T00:00:00.000Z",
+    "duration_ms": "1200",
+    "network_duration_ms": "300",
+    "active_duration_ms": "900",
+    "is_employee": false,
+    "auth_method": "AUTH_METHOD_DEVICE_AUTH",
+    "graphql_request_ids": [
+      "request-1",
+      "request-2"
+    ],
+    "runtime": {
+      "cli_version": "3.80.0",
+      "node_version": "22.12.0",
+      "os_platform": "darwin",
+      "cpu_architecture": "arm64"
+    },
+    "environment": {
+      "shell": "zsh",
+      "shopify_plugins": [
+        "@shopify/app",
+        "@shopify/theme"
+      ]
+    },
+    "agent": {
+      "detection_state": "DETECTION_STATE_NONE"
+    },
+    "app_command": {
+      "available_config_count": 0
+    },
+    "app_dev_details": {
+      "tunnel_type": "cloudflare"
+    }
+  },
+  "store execute with an operation that it cannot classify": {
+    "@type": "type.googleapis.com/shopify.apps.cli.CliCommandEvent",
+    "command_family": "COMMAND_FAMILY_STORE",
+    "command": "store execute",
+    "command_topic": "store",
+    "succeeded": true,
+    "exit_mode": "EXIT_MODE_OK",
+    "started_at": "2026-01-01T00:00:00.000Z",
+    "duration_ms": "1200",
+    "network_duration_ms": "300",
+    "active_duration_ms": "900",
+    "is_employee": false,
+    "auth_method": "AUTH_METHOD_DEVICE_AUTH",
+    "graphql_request_ids": [
+      "request-1",
+      "request-2"
+    ],
+    "runtime": {
+      "cli_version": "3.80.0",
+      "node_version": "22.12.0",
+      "os_platform": "darwin",
+      "cpu_architecture": "arm64"
+    },
+    "environment": {
+      "shell": "zsh",
+      "shopify_plugins": [
+        "@shopify/app",
+        "@shopify/theme"
+      ]
+    },
+    "agent": {
+      "detection_state": "DETECTION_STATE_NONE"
+    },
+    "graphql_execute_details": {
+      "variables_used": true
+    }
+  },
+  "app execute that also has data of other app details": {
+    "@type": "type.googleapis.com/shopify.apps.cli.CliCommandEvent",
+    "command_family": "COMMAND_FAMILY_APP",
+    "command": "app execute",
+    "command_topic": "app",
+    "succeeded": true,
+    "exit_mode": "EXIT_MODE_OK",
+    "started_at": "2026-01-01T00:00:00.000Z",
+    "duration_ms": "1200",
+    "network_duration_ms": "300",
+    "active_duration_ms": "900",
+    "is_employee": false,
+    "auth_method": "AUTH_METHOD_DEVICE_AUTH",
+    "graphql_request_ids": [
+      "request-1",
+      "request-2"
+    ],
+    "runtime": {
+      "cli_version": "3.80.0",
+      "node_version": "22.12.0",
+      "os_platform": "darwin",
+      "cpu_architecture": "arm64"
+    },
+    "environment": {
+      "shell": "zsh",
+      "shopify_plugins": [
+        "@shopify/app",
+        "@shopify/theme"
+      ]
+    },
+    "agent": {
+      "detection_state": "DETECTION_STATE_NONE"
+    },
+    "graphql_execute_details": {
+      "operation_type": "OPERATION_TYPE_MUTATION",
+      "query_source": "QUERY_SOURCE_INLINE",
+      "variables_used": false
+    }
+  }
+}

@@ -1,13 +1,10 @@
-const {Linter, RuleTester} = require('eslint')
-const typescriptParser = require('@typescript-eslint/parser')
+const {RuleTester} = require('oxlint/plugins-dev')
 
 const rule = require('./command-json-output')
 
 const ruleTester = new RuleTester({
   languageOptions: {
-    ecmaVersion: 2022,
     sourceType: 'module',
-    parser: typescriptParser,
   },
 })
 
@@ -142,16 +139,26 @@ ruleTester.run('command-json-output', rule, {
 })
 
 test('rejects path exceptions in the rule configuration', () => {
-  const linter = new Linter()
+  const {mkdtempSync, rmSync, writeFileSync} = require('node:fs')
+  const {tmpdir} = require('node:os')
+  const {dirname, join} = require('node:path')
+  const {spawnSync} = require('node:child_process')
 
-  expect(() =>
-    linter.verify('export default class Logs extends Command {}', [
-      {
-        plugins: {'@shopify/cli': {rules: {'command-json-output': rule}}},
-        rules: {
-          '@shopify/cli/command-json-output': ['error', {exceptions: ['packages/app/src/cli/commands/app/logs.ts']}],
-        },
-      },
-    ]),
-  ).toThrow('should NOT have more than 0 items')
+  const cwd = mkdtempSync(join(tmpdir(), 'cli-json-rule-'))
+  try {
+    const ruleName = '@shopify/cli/command-json-output'
+    const config = {
+      jsPlugins: [{name: '@shopify/cli', specifier: require.resolve('../index.js')}],
+      rules: {[ruleName]: ['error', {exceptions: ['logs.ts']}]},
+    }
+    writeFileSync(join(cwd, 'oxlint.json'), JSON.stringify(config))
+    writeFileSync(join(cwd, 'logs.ts'), 'export default class Logs extends Command {}')
+    const oxlint = join(dirname(require.resolve('oxlint/package.json')), 'bin/oxlint')
+    const result = spawnSync(process.execPath, [oxlint, '--config', 'oxlint.json', 'logs.ts'], {cwd, encoding: 'utf8'})
+
+    expect(result.status).not.toBe(0)
+    expect(result.stderr + result.stdout).toContain(`Rule '${ruleName}' does not accept options`)
+  } finally {
+    rmSync(cwd, {recursive: true, force: true, maxRetries: 2})
+  }
 })

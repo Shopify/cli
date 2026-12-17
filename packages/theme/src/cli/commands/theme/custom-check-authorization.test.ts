@@ -61,7 +61,6 @@ test.each([
     })
   } finally {
     // Each invocation completes before the test restores the process exit status.
-    // eslint-disable-next-line require-atomic-updates
     process.exitCode = previousExitCode
   }
 })

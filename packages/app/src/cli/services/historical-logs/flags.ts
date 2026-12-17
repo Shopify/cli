@@ -94,8 +94,7 @@ export const historicalLogFlags = {
     env: 'SHOPIFY_FLAG_LIMIT',
   }),
   sort: Flags.string({
-    description:
-      'Select the oldest/newest matches using server-side sorting. Omit for faster, less-throttled retrieval.',
+    description: 'Select the oldest/newest matches using server-side sorting. Costs 2 credits per search instead of 1.',
     options: ['timestamp'],
     helpGroup: 'QUERY',
     env: 'SHOPIFY_FLAG_SORT',

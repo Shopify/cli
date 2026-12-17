@@ -12,6 +12,7 @@ import {
 } from './security-suppressions-output.js'
 import {
   activeFindings,
+  isAgentResultOutdated,
   isAgentResultStale,
   isCheckPassed,
   skippedFileCounts,
@@ -97,6 +98,8 @@ type SecurityReviewSummary = {
   agentResultsPending?: string
   /** Present when a filtered check shows both sources because its agent result is stale. */
   staleAgentResults?: string
+  /** Present when a filtered check is unresolved because its agent result is for another version of the check. */
+  outdatedAgentResults?: string
   coverage?: string
   /** The latest scan's directories and scope, and the scope the agent reported. Empty without any results file. */
   scopeLines: string[]
@@ -138,6 +141,8 @@ const SCOPE_DIFFERS_NOTE = 'Agent findings were recorded for a different scope t
 /** Marks a check whose `prefer-agent` agent result is older than the deterministic one, so both sources count. */
 const STALE_AGENT_RESULT_MARKER = 'agent result stale'
 const STALE_AGENT_RESULT_EXPLANATION = 'The agent result is older than the deterministic result, so both are shown.'
+const OUTDATED_AGENT_RESULT_EXPLANATION =
+  'The agent result is for another version of the check, so it settles nothing and replaces no deterministic finding.'
 
 const renderers: Record<SecurityReviewAlertType, (options: RenderAlertOptions) => void> = {
   info: renderInfo,
@@ -420,6 +425,7 @@ export function buildSecurityReviewSummary(input: SecurityReviewPresenterInput):
   const summary = summarizeCombinedChecks(result.checks)
   const deterministic = result.sources.deterministic?.document
   const staleChecks = result.checks.filter(isAgentResultStale).length
+  const outdatedChecks = result.checks.filter(isAgentResultOutdated).length
   const awaitingAgent = checksAwaitingAgentResult(input)
 
   const failed = reviewFailed(result)
@@ -434,6 +440,7 @@ export function buildSecurityReviewSummary(input: SecurityReviewPresenterInput):
     otherChecks: otherChecksLines(result.checks, awaitingAgent.ids, summary),
     ...(anyFilePresent && awaitingAgent.total > 0 ? {agentResultsPending: agentResultsPendingLine(awaitingAgent)} : {}),
     ...(staleChecks > 0 ? {staleAgentResults: staleAgentResultsLine(staleChecks)} : {}),
+    ...(outdatedChecks > 0 ? {outdatedAgentResults: outdatedAgentResultsLine(outdatedChecks)} : {}),
     ...(deterministic ? {coverage: coverageLine(deterministic)} : {}),
     scopeLines: scopeLines(result.sources),
     ...(result.scopeDiffers ? {scopeNote: SCOPE_DIFFERS_NOTE} : {}),
@@ -445,7 +452,12 @@ export function buildSecurityReviewSummary(input: SecurityReviewPresenterInput):
     ...(failed
       ? {blocking: failedGatesLine(result)}
       : {
-          nextSteps: nextSteps(result, summary, anyFilePresent, staleChecks, awaitingAgent.total, input.commands),
+          nextSteps: nextSteps(result, summary, anyFilePresent, {
+            staleChecks,
+            outdatedChecks,
+            awaitingAgentChecks: awaitingAgent.total,
+            commands: input.commands,
+          }),
         }),
   }
 }
@@ -520,6 +532,11 @@ function failedGatesLine(result: SecurityReviewResult): string {
 function staleAgentResultsLine(staleChecks: number): string {
   const verb = staleChecks === 1 ? 'shows' : 'show'
   return `${countLabel(staleChecks, 'check')} ${verb} both sources because the agent results are older than the deterministic results.`
+}
+
+function outdatedAgentResultsLine(outdatedChecks: number): string {
+  const [verb, their] = outdatedChecks === 1 ? ['is', 'its agent result is'] : ['are', 'their agent results are']
+  return `${countLabel(outdatedChecks, 'check')} ${verb} unresolved because ${their} for another version of the check.`
 }
 
 /** The checks that still need the agent, split by why, so the summary can say what the agent adds. */
@@ -715,13 +732,19 @@ function formatAge(timestamp: string, now: Date): string {
   return timeAgo(new Date(time), now)
 }
 
+/** The counts of filtered checks that the next steps depend on, and the commands they suggest. */
+interface NextStepsInput {
+  staleChecks: number
+  outdatedChecks: number
+  awaitingAgentChecks: number
+  commands: AppSecurityCommands
+}
+
 function nextSteps(
   result: SecurityReviewResult,
   summary: CombinedChecksSummary,
   anyFilePresent: boolean,
-  staleChecks: number,
-  awaitingAgentChecks: number,
-  commands: AppSecurityCommands,
+  {staleChecks, outdatedChecks, awaitingAgentChecks, commands}: NextStepsInput,
 ): TokenItem<InlineToken>[] {
   const checkCommand = {command: formatAppSecurityCommand(commands.scan)}
   if (!anyFilePresent) return [['Run', checkCommand, 'or have your coding agent run it.']]
@@ -730,17 +753,22 @@ function nextSteps(
   // `check` rewrites deterministic-findings.json but never touches agent-findings.json; only the agent does.
   if (summary.withFindings > 0) {
     const fixStep: InlineToken[] = ['Fix the issues, then run', checkCommand, 'again.']
-    if (result.sources.agent === null || staleChecks > 0) {
-      // The stale step below says how to refresh the agent findings.
+    if (result.sources.agent === null || staleChecks > 0 || outdatedChecks > 0) {
+      // The refresh step below says how to refresh the agent findings.
       steps.push(fixStep)
     } else {
       steps.push([...fixStep, 'To refresh agent findings, have your agent run the command and record its findings.'])
     }
   }
-  // The stale step has the agent run its checks again, so it stands in for the step for checks without an agent result.
-  if (staleChecks > 0) {
+  // The refresh step has the agent run its checks again, so it stands in for the step for checks without an agent
+  // result.
+  if (staleChecks > 0 || outdatedChecks > 0) {
+    const reasons = [
+      outdatedChecks > 0 ? `Agent results are for another version of ${countLabel(outdatedChecks, 'check')}.` : '',
+      staleChecks > 0 ? 'Agent results are older than the deterministic results.' : '',
+    ].filter(Boolean)
     steps.push([
-      'Agent results are older than the deterministic results. Have your coding agent run',
+      `${reasons.join(' ')} Have your coding agent run`,
       checkCommand,
       'and record its findings again to refresh them.',
     ])
@@ -769,6 +797,7 @@ function summaryAlert(summary: SecurityReviewSummary): SecurityReviewAlert {
   if (summary.otherChecks.length > 0) sections.push({title: 'Other checks', body: summary.otherChecks.join('\n')})
   if (summary.agentResultsPending) sections.push({body: summary.agentResultsPending})
   if (summary.staleAgentResults) sections.push({body: summary.staleAgentResults})
+  if (summary.outdatedAgentResults) sections.push({body: summary.outdatedAgentResults})
   if (summary.coverage) sections.push({body: {subdued: summary.coverage}})
   if (summary.scopeLines.length > 0) sections.push({body: {subdued: summary.scopeLines.join('\n')}})
   if (summary.scopeNote) sections.push({body: summary.scopeNote})
@@ -787,7 +816,8 @@ function summaryAlert(summary: SecurityReviewSummary): SecurityReviewAlert {
     })
   }
   if (summary.blocking === undefined) {
-    // Nothing left to suggest when both result files are present and no check has findings or is stale.
+    // Nothing left to suggest when both result files are present and no check has findings or a stale or outdated
+    // agent result.
     if (summary.nextSteps.length > 0) sections.push({title: 'Next steps', body: {list: {items: summary.nextSteps}}})
   } else {
     sections.push({title: 'Blocking', body: summary.blocking})
@@ -915,8 +945,8 @@ function checkOutcomeLabel(check: CombinedCheck, awaitingAgentIds: Set<string>):
 }
 
 /**
- * The statuses are shown when the sources disagree, and always for a stale check: there both results count,
- * so each comes with its age and a line says why.
+ * The statuses are shown when the sources disagree, and always for a check with a stale or outdated agent result:
+ * there both results count, so each comes with its age and a line says why.
  */
 function checkWithFindingsAlert(
   check: CombinedCheck,
@@ -942,10 +972,19 @@ function checkWithFindingsAlert(
 }
 
 /**
- * For a stale check, both sources' statuses with their ages, then the explanation. Otherwise the statuses alone
- * when the sources disagree, and nothing when they agree.
+ * For a check with an outdated or a stale agent result, both sources' statuses with their ages, then the
+ * explanation. Otherwise the statuses alone when the sources disagree, and nothing when they agree.
  */
 function sourceStatusSections(check: CombinedCheck, now: Date): AlertCustomSection[] {
+  if (isAgentResultOutdated(check)) {
+    const rows = SOURCE_ORDER.flatMap((source) => {
+      const result = check.by_source[source]
+      if (!result) return []
+      const marker = source === 'agent' ? outdatedAgentResultMarker(check, result) : undefined
+      return [[source, joinParts([sourceStatusText(result), marker]), formatAge(result.generated_at, now)]]
+    })
+    return [{body: {tabularData: rows, firstColumnSubdued: true}}, {body: {subdued: OUTDATED_AGENT_RESULT_EXPLANATION}}]
+  }
   if (isAgentResultStale(check)) {
     const rows = SOURCE_ORDER.flatMap((source) => {
       const result = check.by_source[source]
@@ -962,19 +1001,28 @@ function sourceStatusSections(check: CombinedCheck, now: Date): AlertCustomSecti
 }
 
 /**
- * One row per present source: its status and, for unresolved and not applicable results, the reason. A stale
- * agent result carries the stale marker.
+ * One row per present source: its status and, for unresolved and not applicable results, the reason. An outdated
+ * agent result carries the outdated marker, and a stale one the stale marker.
  */
 function sourceStatusRows(check: CombinedCheck, options: {withDispositions: boolean}): InlineToken[][] {
-  const stale = isAgentResultStale(check)
   const rows = SOURCE_ORDER.flatMap((source) => {
     const result = check.by_source[source]
     if (!result) return []
-    const marker = stale && source === 'agent' ? STALE_AGENT_RESULT_MARKER : undefined
+    const marker = source === 'agent' ? agentResultMarker(check, result) : undefined
     return [[source, joinParts([sourceStatusText(result), marker])]]
   })
   const counts = options.withDispositions ? checkDispositionCounts(check) : ''
   return counts === '' ? rows : [...rows, ['findings', counts]]
+}
+
+function agentResultMarker(check: CombinedCheck, agent: SourceCheckResult): string | undefined {
+  if (isAgentResultOutdated(check)) return outdatedAgentResultMarker(check, agent)
+  return isAgentResultStale(check) ? STALE_AGENT_RESULT_MARKER : undefined
+}
+
+/** Marks an agent result recorded for another version of the check than the one this CLI runs. */
+function outdatedAgentResultMarker(check: CombinedCheck, agent: SourceCheckResult): string {
+  return `agent result outdated: version ${agent.version}, current version ${check.current_version}`
 }
 
 function sourceStatusText(result: SourceCheckResult): string {

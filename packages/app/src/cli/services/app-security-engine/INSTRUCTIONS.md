@@ -89,7 +89,7 @@ Write a single JSON document that covers every check you ran:
 ```
 
 - {{SCOPE_GUIDANCE}}
-- `check_version` echoes the check's `version` from {{AGENT_CHECKS_PATH}}.
+- `check_version` echoes the check's `version` from {{AGENT_CHECKS_PATH}}. `record` rejects any other version, so a check that a CLI upgrade changed must be run again before it is recorded.
 - Record every check you ran in `checks_executed`, including checks without findings.
 - `status` is one of:
   - `executed`: you investigated the check, whether or not it produced findings.
@@ -119,7 +119,7 @@ Show the combined results:
 {{REVIEW_COMMAND}}
 ```
 
-It combines {{DETERMINISTIC_FINDINGS_PATH}} with {{AGENT_FINDINGS_PATH}} into one result per check. `checks` lists every check, most severe first, with its `severity`, `status`, `docsUrl` and `findings`. Each finding has its `source` (`deterministic` or `agent`), `location`, `message` and `evidence`. Locations have an absolute `filePath` and a one-based `line` and `column`, as recorded, or `null` when there is none. Only findings whose `disposition` is `active` count; `suppressed` and `superseded` ones don't. `coverage` describes what the latest scan covered, including `filesSkipped` and `gaps`. `resultsFiles` gives each results file's `generatedAt` and `engine` (the CLI and ruleset versions), and `scopeDiffers` is `true` when the agent recorded its findings for another scope than the latest scan. Add `--check-id <ID>` (repeatable) to narrow the review to specific checks. `review` is the only combined view: it applies check precedence, suppressions and result ages. Report from its result; don't combine the results files yourself.
+It combines {{DETERMINISTIC_FINDINGS_PATH}} with {{AGENT_FINDINGS_PATH}} into one result per check. `checks` lists every check, most severe first, with its `severity`, `status`, `docsUrl` and `findings`. Each finding has its `source` (`deterministic` or `agent`), `location`, `message` and `evidence`. Locations have an absolute `filePath` and a one-based `line` and `column`, as recorded, or `null` when there is none. Only findings whose `disposition` is `active` count; `suppressed` and `superseded` ones don't. `coverage` describes what the latest scan covered, including `filesSkipped` and `gaps`. `resultsFiles` gives each results file's `generatedAt` and `engine` (the CLI and ruleset versions), and `scopeDiffers` is `true` when the agent recorded its findings for another scope than the latest scan. Each check has a `currentVersion`, the version of the check that this CLI runs. A check whose `agentResultOutdated` is `true` has agent results for another version of the check: it is `unresolved` until you run it again and record it. Add `--check-id <ID>` (repeatable) to narrow the review to specific checks. `review` is the only combined view: it applies check precedence, suppressions and result ages. Report from its result; don't combine the results files yourself.
 
 A suppressed finding has `disposition: "suppressed"` and a `suppression`, whose `justification` is the reason. Its `origin` is `file`, with the `entryIndex` and `kind` of the entry in `shopify.app-security.json`, or `agent`. `suppressions` describes that file: `suppressedFindingCount`, `staleEntryCount`, `ambiguousEntryCount`, and each entry's `status`. A `stale` entry matches no finding. Its `likelyPath` can name where its code moved, and its `likelyFinding` can name the finding, with its `findingNumber`, that its code probably became after an edit such as a rename. It is `null` when the entry's code or that finding's line holds a redacted secret, or when the entry's code holds a secret that the CLI would redact. An `ambiguous` entry's `code` matches more than one finding. Neither suppresses anything. Every finding has a `number`, and `resultsDigest` identifies the results that the numbers name.
 
@@ -143,7 +143,7 @@ The results describe the source as it was when they were produced. Once source f
 {{SCAN_COMMAND}}
 ```
 
-It replaces the scan results and agent checks and never touches the recorded agent findings. Optionally repeat steps 2–5 to refresh the agent review. Until the agent records again, `review` shows both results for checks where the agent's result would otherwise take precedence, because the agent's result is now older than the deterministic one. `record` replaces {{AGENT_FINDINGS_PATH}} wholesale.
+It replaces the scan results and agent checks and never touches the recorded agent findings. Optionally repeat steps 2–5 to refresh the agent review. Until the agent records again, `review` shows both results for checks where the agent's result would otherwise take precedence, because the agent's result is now older than the deterministic one. After a Shopify CLI upgrade changes a check, `review` shows that check as unresolved until you run it again and record it. `record` replaces {{AGENT_FINDINGS_PATH}} wholesale.
 
 ## Suppressing findings
 

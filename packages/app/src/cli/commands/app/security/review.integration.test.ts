@@ -2,6 +2,7 @@ import SecurityReview from './review.js'
 import {writeAppSecuritySuppressionsFixture} from '../../../services/app-security-suppressions.test-data.js'
 import {appSecurityArtifactPaths, appSecuritySuppressionsPath} from '../../../services/app-security-artifacts.js'
 import {validAppConfiguration} from '../../../services/app-security-selection.test-data.js'
+import {currentCheckVersions} from '../../../services/app-security-engine/index.js'
 import {Config} from '@oclif/core'
 import {fileExists, fileRealPath, inTemporaryDirectory, mkdir, readFile, writeFile} from '@shopify/cli-kit/node/fs'
 import {unstyled} from '@shopify/cli-kit/node/output'
@@ -23,12 +24,17 @@ vi.mock('@shopify/cli-kit/node/analytics', async (importOriginal) => ({
   reportAnalyticsEvent: vi.fn(),
 }))
 
+/** The checks' current versions, so the results stay current when a check's version changes. */
+const CREDENTIAL_VERSION = currentCheckVersions().get('CREDENTIAL_LOG_LEAKAGE')!
+const TENANT_VERSION = currentCheckVersions().get('MISSING_TENANT_ISOLATION')!
+const EOL_VERSION = currentCheckVersions().get('EOL_API_VERSION')!
+
 const credentialLogLeakage = {
   title: 'Credential reaches a log sink',
   severity: 'high',
   description: 'Detects direct credential flows to console and logger sinks.',
   docs_url: 'https://shopify.dev/docs/apps/build/security/app-security-checks/credential-log-leakage',
-  current_version: 2,
+  current_version: CREDENTIAL_VERSION,
 } as const
 
 const tenantIsolation = {
@@ -36,7 +42,7 @@ const tenantIsolation = {
   severity: 'high',
   description: "Detects database queries that don't reference the shop.",
   docs_url: 'https://shopify.dev/docs/apps/build/security/app-security-checks/missing-tenant-isolation',
-  current_version: 4,
+  current_version: TENANT_VERSION,
 } as const
 
 const eolApiVersion = {
@@ -45,7 +51,7 @@ const eolApiVersion = {
   description: 'Detects API versions past their support window.',
   guide: 'https://shopify.dev/docs/api/usage/versioning',
   docs_url: 'https://shopify.dev/docs/apps/build/security/app-security-checks/eol-api-version',
-  current_version: 2,
+  current_version: EOL_VERSION,
 } as const
 
 const deterministicFindings: DeterministicFindingsDocument = {
@@ -68,7 +74,7 @@ const deterministicFindings: DeterministicFindingsDocument = {
   checks: [
     {
       id: 'CREDENTIAL_LOG_LEAKAGE',
-      version: 2,
+      version: CREDENTIAL_VERSION,
       status: 'executed',
       analysis_mode: 'ast',
       snapshot: credentialLogLeakage,
@@ -84,7 +90,7 @@ const deterministicFindings: DeterministicFindingsDocument = {
     },
     {
       id: 'EOL_API_VERSION',
-      version: 2,
+      version: EOL_VERSION,
       status: 'executed',
       analysis_mode: 'structured_config',
       snapshot: eolApiVersion,
@@ -113,7 +119,7 @@ const agentFindings: AgentFindingsDocument = {
   checks: [
     {
       id: 'CREDENTIAL_LOG_LEAKAGE',
-      version: 2,
+      version: CREDENTIAL_VERSION,
       status: 'executed',
       snapshot: {...credentialLogLeakage, precedence: 'prefer-agent'},
       findings: [
@@ -128,7 +134,7 @@ const agentFindings: AgentFindingsDocument = {
     },
     {
       id: 'MISSING_TENANT_ISOLATION',
-      version: 4,
+      version: TENANT_VERSION,
       status: 'executed',
       snapshot: {...tenantIsolation, precedence: 'union'},
       findings: [
@@ -247,12 +253,14 @@ function eolApiVersionJson(appDirectory: string, findingNumber: number) {
     description: 'Detects API versions past their support window.',
     guide: 'https://shopify.dev/docs/api/usage/versioning',
     docsUrl: 'https://shopify.dev/docs/apps/build/security/app-security-checks/eol-api-version',
+    currentVersion: EOL_VERSION,
     precedence: 'union',
     appliedPrecedence: 'union',
+    agentResultOutdated: false,
     status: 'executed',
     bySource: {
       deterministic: {
-        version: 2,
+        version: EOL_VERSION,
         status: 'executed',
         reason: null,
         analysisMode: 'structured-config',
@@ -358,12 +366,14 @@ describe('app security review command boundary', () => {
             description: 'Detects direct credential flows to console and logger sinks.',
             guide: null,
             docsUrl: 'https://shopify.dev/docs/apps/build/security/app-security-checks/credential-log-leakage',
+            currentVersion: CREDENTIAL_VERSION,
             precedence: 'union',
             appliedPrecedence: 'union',
+            agentResultOutdated: false,
             status: 'executed',
             bySource: {
               deterministic: {
-                version: 2,
+                version: CREDENTIAL_VERSION,
                 status: 'executed',
                 reason: null,
                 analysisMode: 'ast',
@@ -435,19 +445,21 @@ describe('app security review command boundary', () => {
             description: 'Detects direct credential flows to console and logger sinks.',
             guide: null,
             docsUrl: 'https://shopify.dev/docs/apps/build/security/app-security-checks/credential-log-leakage',
+            currentVersion: CREDENTIAL_VERSION,
             precedence: 'prefer-agent',
             appliedPrecedence: 'prefer-agent',
+            agentResultOutdated: false,
             status: 'executed',
             bySource: {
               deterministic: {
-                version: 2,
+                version: CREDENTIAL_VERSION,
                 status: 'executed',
                 reason: null,
                 analysisMode: 'ast',
                 generatedAt: '2026-09-01T10:00:00Z',
               },
               agent: {
-                version: 2,
+                version: CREDENTIAL_VERSION,
                 status: 'executed',
                 reason: null,
                 analysisMode: null,
@@ -497,13 +509,15 @@ describe('app security review command boundary', () => {
             description: "Detects database queries that don't reference the shop.",
             guide: null,
             docsUrl: 'https://shopify.dev/docs/apps/build/security/app-security-checks/missing-tenant-isolation',
+            currentVersion: TENANT_VERSION,
             precedence: 'union',
             appliedPrecedence: 'union',
+            agentResultOutdated: false,
             status: 'executed',
             bySource: {
               deterministic: null,
               agent: {
-                version: 4,
+                version: TENANT_VERSION,
                 status: 'executed',
                 reason: null,
                 analysisMode: null,
@@ -743,6 +757,159 @@ describe('app security review command boundary', () => {
       expect(result.exitCode).toBe(1)
       expect(JSON.parse(result.stdout)).toMatchObject({valid: false, checks: [], missingCheckIds: ['SQL_INJECTION']})
       expect(result.stderr).toBe('')
+    })
+  })
+
+  describe('an agent result recorded for another version of the check', () => {
+    const textSettingVersion = currentCheckVersions().get('TEXT_SETTING_HTML_SMUGGLING')!
+    const scriptTagVersion = currentCheckVersions().get('DEPRECATED_SCRIPT_TAG_SCOPE')!
+    const scriptTagSnapshot = {
+      title: 'Deprecated ScriptTag capability',
+      severity: 'medium',
+      description: 'Detects the deprecated write_script_tags OAuth scope in shopify.app.toml.',
+      current_version: scriptTagVersion,
+    } as const
+
+    function textSettingAgentFindings(version: number): AgentFindingsDocument {
+      return {
+        ...agentFindings,
+        checks: [
+          {
+            id: 'TEXT_SETTING_HTML_SMUGGLING',
+            version,
+            status: 'executed',
+            snapshot: {
+              title: 'Text setting rendered as HTML',
+              severity: 'high',
+              description: 'Detects merchant text settings rendered as HTML without sanitization.',
+              current_version: version,
+              precedence: 'union',
+            },
+            findings: [],
+          },
+        ],
+      }
+    }
+
+    test('--json with --fail-on-unresolved exits 1 for an agent-only check whose agent result is outdated', async () => {
+      await inTemporaryDirectory(async (directory) => {
+        await createApp(directory, {
+          deterministic: deterministicFindings,
+          agent: textSettingAgentFindings(textSettingVersion - 1),
+        })
+
+        const result = await runJsonCommand([
+          '--path',
+          directory,
+          '--check-id',
+          'TEXT_SETTING_HTML_SMUGGLING',
+          '--fail-on-unresolved',
+        ])
+
+        expect(result.exitCode).toBe(1)
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          valid: false,
+          missingCheckIds: [],
+          checks: [
+            {
+              id: 'TEXT_SETTING_HTML_SMUGGLING',
+              status: 'unresolved',
+              currentVersion: textSettingVersion,
+              agentResultOutdated: true,
+              bySource: {deterministic: null, agent: {version: textSettingVersion - 1, status: 'executed'}},
+            },
+          ],
+        })
+      })
+    })
+
+    test('--json with --fail-on-unresolved exits 0 for the same check recorded at its current version', async () => {
+      await inTemporaryDirectory(async (directory) => {
+        await createApp(directory, {
+          deterministic: deterministicFindings,
+          agent: textSettingAgentFindings(textSettingVersion),
+        })
+
+        const result = await runJsonCommand([
+          '--path',
+          directory,
+          '--check-id',
+          'TEXT_SETTING_HTML_SMUGGLING',
+          '--fail-on-unresolved',
+        ])
+
+        expect(result.exitCode).toBe(0)
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          valid: true,
+          checks: [{status: 'executed', currentVersion: textSettingVersion, agentResultOutdated: false}],
+        })
+      })
+    })
+
+    test('--json keeps a deterministic finding active when an outdated prefer-agent result has no findings', async () => {
+      await inTemporaryDirectory(async (directory) => {
+        await createApp(directory, {
+          deterministic: {
+            ...deterministicFindings,
+            checks: [
+              {
+                id: 'DEPRECATED_SCRIPT_TAG_SCOPE',
+                version: scriptTagVersion,
+                status: 'executed',
+                analysis_mode: 'structured_config',
+                snapshot: scriptTagSnapshot,
+                findings: [
+                  {
+                    location: {file: 'shopify.app.toml', line: 4},
+                    message: 'The app requests the deprecated write_script_tags scope.',
+                    evidence: [],
+                  },
+                ],
+              },
+            ],
+          },
+          // Newer than the deterministic results, so only its version keeps it from superseding the finding.
+          agent: {
+            ...agentFindings,
+            checks: [
+              {
+                id: 'DEPRECATED_SCRIPT_TAG_SCOPE',
+                version: scriptTagVersion - 1,
+                status: 'executed',
+                snapshot: {...scriptTagSnapshot, current_version: scriptTagVersion - 1, precedence: 'prefer-agent'},
+                findings: [],
+              },
+            ],
+          },
+        })
+
+        const result = await runJsonCommand([
+          '--path',
+          directory,
+          '--check-id',
+          'DEPRECATED_SCRIPT_TAG_SCOPE',
+          '--blocking',
+          'medium',
+        ])
+
+        expect(result.exitCode).toBe(1)
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          valid: false,
+          blocking: {level: 'medium', blockedCheckCount: 1},
+          checks: [
+            {
+              id: 'DEPRECATED_SCRIPT_TAG_SCOPE',
+              precedence: 'prefer-agent',
+              appliedPrecedence: 'union',
+              agentResultOutdated: true,
+              status: 'unresolved',
+              currentVersion: scriptTagVersion,
+              bySource: {agent: {version: scriptTagVersion - 1}},
+              findings: [{source: 'deterministic', disposition: 'active'}],
+            },
+          ],
+        })
+      })
     })
   })
 

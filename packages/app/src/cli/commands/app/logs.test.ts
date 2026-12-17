@@ -6,11 +6,26 @@ import {prepareLogInput} from '../../services/historical-logs/input.js'
 import {logsOutput, type LogsResult} from '../../services/historical-logs/types.js'
 import {Config} from '@oclif/core'
 import {afterEach, beforeEach, expect, test, vi} from 'vitest'
+import {appManagementRequestDoc} from '@shopify/cli-kit/node/api/app-management'
+import {Response, shopifyFetch} from '@shopify/cli-kit/node/http'
+import {ensureAuthenticatedAppManagementAndBusinessPlatform} from '@shopify/cli-kit/node/session'
 import {mockAndCaptureOutput, withCapturedStandardStreams} from '@shopify/cli-kit/node/testing/output'
 
 vi.mock('../../services/historical-logs/service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../services/historical-logs/service.js')>()),
   retrieveLogs: vi.fn(),
+}))
+vi.mock('@shopify/cli-kit/node/http', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shopify/cli-kit/node/http')>()),
+  shopifyFetch: vi.fn(),
+}))
+vi.mock('@shopify/cli-kit/node/session', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shopify/cli-kit/node/session')>()),
+  ensureAuthenticatedAppManagementAndBusinessPlatform: vi.fn(),
+}))
+vi.mock('@shopify/cli-kit/node/api/app-management', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shopify/cli-kit/node/api/app-management')>()),
+  appManagementRequestDoc: vi.fn(),
 }))
 
 const originalColumns = Object.getOwnPropertyDescriptor(process.stdout, 'columns')
@@ -63,6 +78,56 @@ test('help lists every log type with its filters, and every filter applies to a 
 
 test('help states the backend time-window limits', () => {
   expect(Logs.description).toContain('Maximum: 1-day window within the last 7 days, 1000 records.')
+})
+
+// The network, the session, the command's init hooks and process.exit are fake. The command, its service, the
+// fatal-error handler and the JSON renderer are real, and the assertions read the bytes written to stdout.
+test('a throttled --json search writes one JSON line that keeps line breaks in its messages', async () => {
+  const actualService = await vi.importActual<typeof import('../../services/historical-logs/service.js')>(
+    '../../services/historical-logs/service.js',
+  )
+  vi.mocked(retrieveLogs).mockImplementation(actualService.retrieveLogs)
+  vi.mocked(ensureAuthenticatedAppManagementAndBusinessPlatform).mockResolvedValue({
+    appManagementToken: 'test-identity-token',
+    userId: 'test-user',
+    businessPlatformToken: 'test-business-token',
+  })
+  vi.mocked(appManagementRequestDoc).mockResolvedValue({
+    app: {key: 'test-app', organizationId: 'gid://shopify/Organization/42'},
+  })
+  const errors = [
+    {
+      message: 'Usage throttled\n\nTry again',
+      path: ['app', 'logs'],
+      extensions: {code: 'THROTTLED', retryAfterSeconds: 42},
+    },
+  ]
+  vi.mocked(shopifyFetch).mockResolvedValue(
+    new Response(JSON.stringify({data: {app: {logs: null}}, errors}), {
+      status: 200,
+      headers: {'x-request-id': 'request-123'},
+    }),
+  )
+  vi.stubEnv('SHOPIFY_CLI_NO_ANALYTICS', '1')
+  vi.spyOn(Logs.prototype as unknown as {init(): Promise<unknown>}, 'init').mockResolvedValue(undefined)
+  vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+  const command = new Logs(['--client-id', 'test-app', '--json', '--no-input'], await Config.load())
+
+  await withCapturedStandardStreams(async ({stdout, stderr}) => {
+    await (command as unknown as {_run(): Promise<unknown>})._run()
+
+    expect(stdout().trimEnd().split('\n')).toHaveLength(1)
+    expect(JSON.parse(stdout())).toEqual({
+      error: {
+        type: 'abort',
+        message: 'App Logs throttled this query. Try again in about 42 seconds.\n\nRequest ID: request-123',
+        code: 'rate-limited',
+        details: {requestId: 'request-123', errors, retryAfterSeconds: 42},
+      },
+    })
+    expect(stderr()).toBe('')
+  })
+  expect(process.exit).toHaveBeenCalledWith(1)
 })
 
 test('parses space/equals forms and forwards effective defaults', async () => {

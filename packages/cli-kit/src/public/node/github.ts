@@ -5,6 +5,7 @@ import {writeFile, mkdir, inTemporaryDirectory, moveFile, chmod} from './fs.js'
 import {dirname, joinPath} from './path.js'
 import {runWithTimer} from './metadata.js'
 import {AbortError} from './error.js'
+import {createHash} from 'crypto'
 
 class GitHubClientError extends Error {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -138,11 +139,29 @@ export function parseGitHubRepositoryReference(reference: string): GithubReposit
   }
 }
 
+export interface DownloadGitHubReleaseOptions {
+  /**
+   * The expected SHA-256 digest of the asset, as a lowercase hex string.
+   * When it is set, the asset is saved only if the digest of the downloaded bytes matches it.
+   */
+  sha256?: string
+}
+
+/**
+ * Downloads an asset of a GitHub release and saves it as an executable file.
+ *
+ * @param repo - The repository, in the `owner/name` format.
+ * @param version - The tag of the release.
+ * @param assetName - The name of the release asset.
+ * @param targetPath - The path where the asset is saved.
+ * @param options - Options for the download.
+ */
 export async function downloadGitHubRelease(
   repo: string,
   version: string,
   assetName: string,
   targetPath: string,
+  options: DownloadGitHubReleaseOptions = {},
 ): Promise<void> {
   const url = `https://github.com/${repo}/releases/download/${version}/${assetName}`
 
@@ -162,8 +181,18 @@ export async function downloadGitHubRelease(
         )
       }
 
-      const buffer = await response.arrayBuffer()
-      await writeFile(tempPath, Buffer.from(buffer))
+      const buffer = Buffer.from(await response.arrayBuffer())
+      if (options.sha256 !== undefined) {
+        const digest = createHash('sha256').update(buffer).digest('hex')
+        if (digest !== options.sha256) {
+          throw new AbortError(
+            `Failed to download ${assetName}: its SHA-256 digest doesn't match the expected digest, so it wasn't saved.`,
+            `Expected ${options.sha256}, got ${digest}. Try again, and check that no proxy changes downloads from GitHub.`,
+          )
+        }
+      }
+
+      await writeFile(tempPath, buffer)
 
       await chmod(tempPath, 0o755)
       await mkdir(dirname(targetPath))

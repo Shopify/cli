@@ -16,7 +16,6 @@ import {createEvent} from 'h3'
 import {createServer} from 'node:http'
 import {type AddressInfo} from 'node:net'
 // Vitest omits the console constructor that Ink uses to patch console methods.
-// eslint-disable-next-line n/prefer-global/console
 import {Console} from 'node:console'
 import {setImmediate} from 'node:timers/promises'
 

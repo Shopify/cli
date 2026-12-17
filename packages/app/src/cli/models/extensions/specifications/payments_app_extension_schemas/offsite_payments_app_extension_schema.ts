@@ -5,6 +5,7 @@ import {
   ConfirmationSchema,
   DeferredPaymentsSchema,
   MultipleCaptureSchema,
+  EnforceAuthorizationExpirySchema,
   SupportedBuyerContextsSchema,
 } from './base_payments_app_extension_schema.js'
 import {zod} from '@shopify/cli-kit/node/schema'
@@ -17,6 +18,7 @@ export const OffsitePaymentsAppExtensionSchema = BasePaymentsAppExtensionSchema.
   .merge(DeferredPaymentsSchema)
   .merge(ConfirmationSchema)
   .merge(MultipleCaptureSchema)
+  .merge(EnforceAuthorizationExpirySchema)
   .merge(SupportedBuyerContextsSchema)
   .extend({
     targeting: zod.array(zod.object({target: zod.literal(OFFSITE_TARGET)})).length(1),
@@ -34,6 +36,9 @@ export const OffsitePaymentsAppExtensionSchema = BasePaymentsAppExtensionSchema.
 export interface OffsitePaymentsAppExtensionDeployConfigType extends BasePaymentsAppExtensionDeployConfigType {
   // MultipleCaptureSchema
   multiple_capture?: boolean
+
+  // EnforceAuthorizationExpirySchema
+  enforce_authorization_expiry?: boolean
 
   // BuyerLabelSchema
   default_buyer_label?: string
@@ -59,6 +64,7 @@ export function offsiteDeployConfigToCLIConfig(
     void_session_url: config.start_void_session_url,
     confirmation_callback_url: config.confirmation_callback_url,
     multiple_capture: config.multiple_capture,
+    enforce_authorization_expiry: config.enforce_authorization_expiry,
     merchant_label: config.merchant_label,
     supported_countries: config.supported_countries,
     supported_payment_methods: config.supported_payment_methods,
@@ -84,6 +90,7 @@ export async function offsitePaymentsAppExtensionDeployConfig(
     start_void_session_url: config.void_session_url,
     confirmation_callback_url: config.confirmation_callback_url,
     multiple_capture: config.multiple_capture,
+    enforce_authorization_expiry: config.enforce_authorization_expiry,
     merchant_label: config.merchant_label,
     supported_countries: config.supported_countries,
     supported_payment_methods: config.supported_payment_methods,

@@ -63,7 +63,6 @@ describe('theme pull JSON', () => {
         }
       })
     } finally {
-      // eslint-disable-next-line require-atomic-updates
       process.exitCode = previousExitCode
     }
   })

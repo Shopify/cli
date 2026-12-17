@@ -1,6 +1,6 @@
 import {isVisibleWithin} from '../setup/browser.js'
 import {BROWSER_TIMEOUT} from '../setup/constants.js'
-import {AuthSetupError, requireSuccessfulNavigation} from '../setup/auth-diagnostics.js'
+import {AuthSetupError, failureWithLandingPage, requireSuccessfulNavigation} from '../setup/auth-diagnostics.js'
 import type {Page} from '@playwright/test'
 
 /**
@@ -36,8 +36,9 @@ export async function completeLogin(page: Page, loginUrl: string, email: string,
   try {
     await requireSuccessfulNavigation(() => page.goto(loginUrl), 'browser-login', 'page-load')
   } catch (error) {
+    const failure = failureWithLandingPage(error, page.url(), 'browser-login', 'page-load')
     await clearLoginPage(page)
-    throw error
+    throw failure
   }
 
   try {
@@ -83,12 +84,13 @@ export async function completeLogin(page: Page, loginUrl: string, email: string,
       // No confirmation page — expected
     }
   } catch (error) {
+    const failure = failureWithLandingPage(error, page.url(), 'browser-login', 'login-form')
     await clearLoginPage(page)
-    if (error instanceof AuthSetupError) throw error
-    throw new AuthSetupError('browser-login', 'login-form')
+    throw failure
   }
 }
 
+/** Leaves the login page. Read `page.url()` before this: afterwards it's `about:blank`. */
 async function clearLoginPage(page: Page): Promise<void> {
   await page.goto('about:blank').catch(() => {})
 }

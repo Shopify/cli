@@ -12,7 +12,7 @@ App tests reuse existing stores. They never create or delete a store. Each test 
 
 Create dedicated development stores once in the E2E organization and give the E2E account access. Use the `no-delete-e2e-` name prefix: the store cleanup script refuses to delete these stores, including in `--force` mode.
 
-The store domains are defined in `E2E_STORES` in `setup/constants.ts`. Each of the seven dev cases selects a named store directly; store 8 is spare. Adding a test requires an explicit assignment, with no worker or shard allocation.
+The store domains are defined in `E2E_STORES` in `setup/constants.ts`. Each of the eight dev cases selects a named store directly; none is spare. Adding a test requires an explicit assignment, with no worker or shard allocation.
 
 Copy `.env.example` to `.env` and supply the account, organization, and load-test header. Set `E2E_STORE_FQDN` to override the fixed assignments for local development. The test account must have access to the selected store.
 
@@ -39,6 +39,8 @@ To select one shard locally:
 ```sh
 pnpm --filter e2e exec playwright test --project remote --shard 1/2
 ```
+
+Set `E2E_CLI_BIN` to the `bin/run.js` of an installed `@shopify/cli` to test it instead of the source CLI. Release E2E does this with the release tarball installed globally. Apps are still created from the source `create-app` with `--local`, and the login turns the installed CLI's auto-upgrade off first.
 
 ## Store lifecycle coverage
 
