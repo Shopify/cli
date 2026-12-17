@@ -11306,7 +11306,7 @@ DESCRIPTION
 
 ## `shopify config autoupgrade status`
 
-Check whether auto-upgrade is enabled, disabled, or not yet configured.
+Check whether auto-upgrade is enabled or disabled.
 
 ```
 USAGE
@@ -11334,11 +11334,12 @@ FLAGS
       [env: SHOPIFY_FLAG_VERBOSE]
 
 DESCRIPTION
-  Check whether auto-upgrade is enabled, disabled, or not yet configured.
+  Check whether auto-upgrade is enabled or disabled.
 
-  Check whether auto-upgrade is enabled, disabled, or not yet configured.
+  Check whether auto-upgrade is enabled or disabled.
 
-  When auto-upgrade is enabled, Shopify CLI automatically updates to the latest version after each command.
+  When auto-upgrade is enabled, Shopify CLI automatically updates to the latest version once per day. Major version
+  upgrades are skipped and must be done manually.
 
   Run `shopify config autoupgrade on` or `shopify config autoupgrade off` to configure it.
 

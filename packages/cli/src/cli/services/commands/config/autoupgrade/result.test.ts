@@ -38,7 +38,7 @@ test.each([true, false])('writes one JSON result for preference %s without a ter
 })
 
 test.each([
-  [true, 'Auto-upgrade on. Shopify CLI will update automatically after each command.'],
+  [true, 'Auto-upgrade on. Shopify CLI will update automatically once per day.'],
   [false, "Auto-upgrade off. You'll need to run `shopify upgrade` to update manually."],
 ] as const)('keeps text presentation on stderr for preference %s', async (enabled, message) => {
   await withCapturedStandardStreams(({stdout, stderr}) => {

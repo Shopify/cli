@@ -9,6 +9,7 @@ vi.mock('../notifications-system.js', () => ({fetchNotificationsInBackground: vi
 vi.mock('../../common/version.js', () => ({CLI_KIT_VERSION: '1.0.0'}))
 vi.mock('../version.js', () => ({isPreReleaseVersion: vi.fn(() => true)}))
 vi.mock('../system.js', () => ({isCI: vi.fn(() => false)}))
+vi.mock('../../../private/node/context/unattended.js', () => ({runsUnattended: vi.fn(() => false)}))
 vi.mock('../../../private/node/conf-store.js', () => ({getAutoUpgradeEnabled: vi.fn()}))
 
 const options = {

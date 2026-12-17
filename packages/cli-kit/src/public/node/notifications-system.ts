@@ -10,9 +10,11 @@ import {jsonOutputEnabled} from './environment.js'
 import {fetch} from './http.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {NotificationKey, NotificationsKey, cacheRetrieve, cacheStore} from '../../private/node/conf-store.js'
+import {runsUnattended} from '../../private/node/context/unattended.js'
 
 const URL = 'https://cdn.shopify.com/static/cli/notifications.json'
 const EMPTY_CACHE_MESSAGE = 'Cache is empty'
+const BACKGROUND_FETCH_INTERVAL_MS = 60 * 60 * 1000
 const COMMANDS_TO_SKIP = [
   'notifications:list',
   'notifications:generate',
@@ -124,7 +126,10 @@ export async function showNotificationsIfNeeded(
 
 function skipNotifications(currentCommand: string, environment: NodeJS.ProcessEnv = process.env): boolean {
   return (
-    isTruthy(environment.CI) || isTruthy(environment.SHOPIFY_UNIT_TEST) || COMMANDS_TO_SKIP.includes(currentCommand)
+    isTruthy(environment.CI) ||
+    isTruthy(environment.SHOPIFY_UNIT_TEST) ||
+    COMMANDS_TO_SKIP.includes(currentCommand) ||
+    runsUnattended(environment)
   )
 }
 
@@ -216,6 +221,13 @@ export function fetchNotificationsInBackground(
 ): void {
   if (skipNotifications(currentCommand, environment)) return
   if (!argv[1]) return
+
+  // The CDN caches the notifications for a day, so a fetch at most once an hour is enough. Record the attempt before
+  // the process starts, so that commands that run meanwhile, or while offline, don't start more.
+  const fetchAttemptKey: NotificationsKey = `notifications-fetch-attempt-${url()}`
+  const lastAttempt = cacheRetrieve(fetchAttemptKey)
+  if (lastAttempt && Date.now() - lastAttempt.timestamp < BACKGROUND_FETCH_INTERVAL_MS) return
+  cacheStore(fetchAttemptKey, '')
 
   // Run the Shopify command the same way as the current execution
   const nodeBinary = process.execPath

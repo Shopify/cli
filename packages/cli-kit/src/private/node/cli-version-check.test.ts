@@ -8,6 +8,7 @@ import {
   resolveCLIRegistry,
 } from './cli-version-cache.js'
 import * as confStore from './conf-store.js'
+import {runsUnattended} from './context/unattended.js'
 import {CLI_KIT_VERSION} from '../../public/common/version.js'
 import {inTemporaryDirectory} from '../../public/node/fs.js'
 import {LocalStorage} from '../../public/node/local-storage.js'
@@ -15,7 +16,6 @@ import {checkForNewVersionInBackground} from '../../public/node/hooks/prerun.js'
 import {versionToAutoUpgrade} from '../../public/node/upgrade.js'
 import {checkForCachedNewVersion, checkForNewVersion} from '../../public/node/node-package-manager.js'
 import * as httpClient from '../../public/node/http.js'
-import {isCI} from '../../public/node/system.js'
 import {isPreReleaseVersion} from '../../public/node/version.js'
 import {SemVer} from 'semver'
 import registryUrl from 'registry-url'
@@ -27,10 +27,7 @@ import {createServer} from 'node:http'
 
 vi.mock('registry-url')
 vi.mock('registry-auth-token')
-vi.mock('../../public/node/system.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../public/node/system.js')>()),
-  isCI: vi.fn(() => false),
-}))
+vi.mock('./context/unattended.js', () => ({runsUnattended: vi.fn(() => false)}))
 vi.mock('../../public/node/version.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../public/node/version.js')>()),
   isPreReleaseVersion: vi.fn(() => false),
@@ -93,8 +90,12 @@ async function withCache(run: (storage: LocalStorage<confStore.ConfSchema>) => P
   })
 }
 
+// A registry that doesn't serve the latest release's manifest, so lookups read the metadata of every release. Put it
+// before a catch-all handler that answers with that metadata.
+const latestManifestNotServed = http.get(/\/@shopify%2Fcli\/latest$/, () => new HttpResponse(null, {status: 404}))
+
 async function withRegistry(handler: HttpHandler, run: (storage: LocalStorage<confStore.ConfSchema>) => Promise<void>) {
-  const server = setupServer(handler)
+  const server = setupServer(latestManifestNotServed, handler)
   server.listen({onUnhandledRequest: 'error'})
   try {
     await withCache(run)
@@ -256,6 +257,105 @@ test('keeps a release that declares no engines eligible', async () => {
       expect(versionToAutoUpgrade()).toBe(newerVersion)
     },
   )
+})
+
+async function withLatestRelease(
+  latestRelease: object,
+  packageMetadata: object,
+  run: (requests: {latestRelease: number; packageMetadata: number}) => Promise<void>,
+) {
+  const requests = {latestRelease: 0, packageMetadata: 0}
+  const server = setupServer(
+    http.get(/\/@shopify%2Fcli\/latest$/, () => {
+      requests.latestRelease += 1
+      return HttpResponse.json(latestRelease)
+    }),
+    http.get('https://registry.npmjs.org/*', () => {
+      requests.packageMetadata += 1
+      return HttpResponse.json(packageMetadata)
+    }),
+  )
+  server.listen({onUnhandledRequest: 'error'})
+  try {
+    await withCache(() => run(requests))
+  } finally {
+    server.close()
+  }
+}
+
+test('reads only the latest release when it is the upgrade target', async () => {
+  const latestRelease = {version: currentMajorVersion, engines: {node: `>=${process.versions.node}`}}
+  await withLatestRelease(latestRelease, metadata, async (requests) => {
+    await expect(checkForCLIVersions()).resolves.toEqual({
+      latest: currentMajorVersion,
+      currentMajor: currentMajorVersion,
+      latestNodeRange: `>=${process.versions.node}`,
+    })
+    expect(requests).toEqual({latestRelease: 1, packageMetadata: 0})
+    expect(versionToAutoUpgrade()).toBe(currentMajorVersion)
+  })
+})
+
+test.each([
+  ['is deprecated', {version: new SemVer(CLI_KIT_VERSION).inc('minor').version, deprecated: 'Broken release'}],
+  ['is in a newer major', {version: nextMajorVersion}],
+  [
+    'needs a newer Node',
+    {version: new SemVer(CLI_KIT_VERSION).inc('minor').version, engines: {node: `>${process.versions.node}`}},
+  ],
+])('reads every release to find the upgrade target when the latest release %s', async (_reason, latestRelease) => {
+  const packageMetadata = {
+    'dist-tags': {latest: latestRelease.version},
+    versions: {[currentMajorVersion]: {version: currentMajorVersion}, [latestRelease.version]: latestRelease},
+  }
+  await withLatestRelease(latestRelease, packageMetadata, async (requests) => {
+    await expect(checkForCLIVersions()).resolves.toMatchObject({
+      latest: latestRelease.version,
+      currentMajor: currentMajorVersion,
+    })
+    expect(requests).toEqual({latestRelease: 1, packageMetadata: 1})
+  })
+})
+
+test('reads every release when the registry does not serve the latest release', async () => {
+  let packageMetadataRequests = 0
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () => {
+      packageMetadataRequests += 1
+      return HttpResponse.json(metadata)
+    }),
+    async () => {
+      await expect(checkForCLIVersions()).resolves.toEqual({
+        latest: nextMajorVersion,
+        currentMajor: currentMajorVersion,
+      })
+      expect(packageMetadataRequests).toBe(1)
+    },
+  )
+})
+
+test('sends the scoped registry authentication with the latest release request', async () => {
+  vi.mocked(registryUrl).mockReturnValue('https://npm.example.com/scoped/')
+  vi.mocked(registryAuthToken).mockReturnValue({type: 'Bearer', token: 'test-token'})
+  let authorization: string | null = null
+  const server = setupServer(
+    http.get('https://npm.example.com/scoped/@shopify%2Fcli/latest', ({request}) => {
+      authorization = request.headers.get('authorization')
+      return HttpResponse.json({version: currentMajorVersion})
+    }),
+  )
+  server.listen({onUnhandledRequest: 'error'})
+  try {
+    await withCache(async () => {
+      await expect(checkForCLIVersions()).resolves.toEqual({
+        latest: currentMajorVersion,
+        currentMajor: currentMajorVersion,
+      })
+      expect(authorization).toBe('Bearer test-token')
+    })
+  } finally {
+    server.close()
+  }
 })
 
 test('ignores the current-major target that a CLI without the Node check cached', async () => {
@@ -546,6 +646,7 @@ test('registry switches isolate fresh latest and current-major caches while the 
     releaseRequest = resolve
   })
   const server = setupServer(
+    latestManifestNotServed,
     http.get('https://registry.npmjs.org/*', () => HttpResponse.json(metadata)),
     http.get('https://mirror.example.com/*', async () => {
       secondRegistryRequests += 1
@@ -587,6 +688,7 @@ test.each([true, false])(
     const secondRegistry = 'https://mirror.example.com/'
     const requests = {first: 0, second: 0}
     const server = setupServer(
+      latestManifestNotServed,
       http.get('https://registry.npmjs.org/*', () => {
         requests.first += 1
         return HttpResponse.json(metadata)
@@ -654,6 +756,7 @@ test('in-flight lookups are shared only within the same registry and late result
     releaseRequest = resolve
   })
   const server = setupServer(
+    latestManifestNotServed,
     http.get('https://registry.npmjs.org/*', async () => {
       requests += 1
       await requestCanFinish
@@ -886,20 +989,21 @@ test.each(['invalid-version', nextMajorVersion, prereleaseVersion])(
   },
 )
 
-test.each(['CI', 'prerelease'])('skips background and automatic lookups for %s', async (gate) => {
-  vi.mocked(isCI).mockReturnValue(gate === 'CI')
+test.each(['unattended runs', 'prerelease'])('skips background and automatic lookups for %s', async (gate) => {
+  vi.mocked(runsUnattended).mockReturnValue(gate === 'unattended runs')
   vi.mocked(isPreReleaseVersion).mockReturnValue(gate === 'prerelease')
   const fetch = vi.spyOn(httpClient, 'fetch')
   await withCache(async () => {
     await checkForNewVersionInBackground()
     expect(versionToAutoUpgrade()).toBeUndefined()
-    expect(fetch).not.toHaveBeenCalled()
   })
+  // withCache waits for the lookups that started.
+  expect(fetch).not.toHaveBeenCalled()
 })
 
 test('a forced lookup runs in prerun even when normal update checks are disabled', async () => {
   vi.stubEnv('SHOPIFY_CLI_FORCE_AUTO_UPGRADE', '1')
-  vi.mocked(isCI).mockReturnValue(true)
+  vi.mocked(runsUnattended).mockReturnValue(true)
   vi.mocked(isPreReleaseVersion).mockReturnValue(true)
   vi.mocked(confStore.getAutoUpgradeEnabled).mockReturnValue(false)
   let requests = 0
@@ -939,7 +1043,7 @@ test('cancels a stalled response body after three seconds', async () => {
     await withCache(async () => {
       await expect(checkForCLIVersions()).resolves.toEqual({})
       await closed
-      expect(fetch).toHaveBeenCalledWith(`http://127.0.0.1:${address.port}/@shopify%2Fcli`, expect.anything(), {
+      expect(fetch).toHaveBeenCalledWith(`http://127.0.0.1:${address.port}/@shopify%2Fcli/latest`, expect.anything(), {
         useNetworkLevelRetry: false,
         useAbortSignal: true,
         timeoutMs: 3000,

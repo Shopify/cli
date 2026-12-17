@@ -5,11 +5,11 @@ import Command from '@shopify/cli-kit/node/base-command'
 import {globalFlags, jsonFlag} from '@shopify/cli-kit/node/cli'
 
 export default class AutoupgradeStatus extends Command {
-  static summary = 'Check whether auto-upgrade is enabled, disabled, or not yet configured.'
+  static summary = 'Check whether auto-upgrade is enabled or disabled.'
 
-  static descriptionWithMarkdown = `Check whether auto-upgrade is enabled, disabled, or not yet configured.
+  static descriptionWithMarkdown = `Check whether auto-upgrade is enabled or disabled.
 
-  When auto-upgrade is enabled, Shopify CLI automatically updates to the latest version after each command.
+  When auto-upgrade is enabled, Shopify CLI automatically updates to the latest version once per day. Major version upgrades are skipped and must be done manually.
 
   Run \`shopify config autoupgrade on\` or \`shopify config autoupgrade off\` to configure it.
 `

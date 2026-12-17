@@ -20,9 +20,9 @@ import {outputContent, outputDebug, outputInfo, outputToken, outputWarn} from '.
 import {presentUpgradeResult} from './upgrade/result.js'
 import {execUpgradeCommand, upgradeOutputStreams} from './upgrade/output.js'
 import {cwd, moduleDirectory, sniffForPath} from './path.js'
-import {isCI} from './system.js'
 import {globalCLIVersion, isPreReleaseVersion, isMajorVersionChange, availableHomebrewCLIVersion} from './version.js'
 import {AbortError} from './error.js'
+import {runsUnattended} from '../../private/node/context/unattended.js'
 import {getAutoUpgradeEnabled, setAutoUpgradeEnabled, runAtMinimumInterval} from '../../private/node/conf-store.js'
 import {
   checkForCLIVersions,
@@ -31,9 +31,11 @@ import {
   hasCachedLatestCLINodeRange,
 } from '../../private/node/cli-version-check.js'
 import {supportsRunningNode} from '../../private/node/cli-version-cache.js'
+import {dependencyProjectDirectory, nearestDirectoryDeclaring} from '../../private/node/cli-install.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {lt as semverLt, SemVer} from 'semver'
 import type {UpgradeResult} from './upgrade/types.js'
+import type {PackageManager} from './node-package-manager.js'
 
 export {getAutoUpgradeEnabled, setAutoUpgradeEnabled}
 
@@ -98,9 +100,8 @@ export async function runCLIUpgrade(options: RunCLIUpgradeOptions = {}): Promise
  * @returns The verified global version, local dependency update, or skip reason.
  */
 export async function upgradeCLI(options: RunCLIUpgradeOptions = {}): Promise<UpgradeResult> {
-  // Path where the current project is (app/hydrogen)
+  // Path where the current project is (app, theme, Hydrogen or any other project)
   const path = sniffForPath() ?? cwd()
-  const projectDir = getProjectDir(path)
 
   // Check if we are running in a global context if not, return
   const isGlobal = currentProcessIsGlobal()
@@ -141,25 +142,26 @@ export async function upgradeCLI(options: RunCLIUpgradeOptions = {}): Promise<Up
       (packageManager === 'homebrew'
         ? await availableHomebrewCLIVersion()
         : await checkForNewVersion('@shopify/cli', CLI_KIT_VERSION, {cacheExpiryInHours: 24}))
-    // A Homebrew formula can be at the running version, which is not an upgrade to announce.
-    const headline =
-      newerVersion && semverLt(CLI_KIT_VERSION, newerVersion)
-        ? `✨ New version of Shopify CLI available! (${CLI_KIT_VERSION} → ${newerVersion})`
-        : '✨ New version of Shopify CLI available!'
-    outputInfo(
-      outputContent`${headline}
+    // Announce a new version only when there is one: a Homebrew formula can be at the running
+    // version, and the registry lookup finds no newer version when the CLI is up to date.
+    if (newerVersion && semverLt(CLI_KIT_VERSION, newerVersion)) {
+      outputInfo(
+        outputContent`✨ New version of Shopify CLI available! (${CLI_KIT_VERSION} → ${newerVersion})
    Now upgrading by running: ${outputToken.genericShellCommand(installCommand)}...`,
-    )
+      )
+    } else {
+      outputInfo(outputContent`Upgrading Shopify CLI by running: ${outputToken.genericShellCommand(installCommand)}...`)
+    }
     // Use the same Homebrew formula metadata that the automatic upgrade hook checked.
     const execOptions =
       options.autoupgrade && packageManager === 'homebrew' ? {env: {HOMEBREW_NO_AUTO_UPDATE: '1'}} : {}
     await execUpgradeCommand(command, args, execOptions)
 
-    // A zero exit code doesn't guarantee the right version landed: the version check above
-    // queries the public npm registry, while the install goes through whatever registry the
-    // user has configured. A private registry with a stale `latest` tag (or one that serves
-    // stale metadata on auth errors) can "successfully" install an outdated version. Verify
-    // what's actually installed before claiming success.
+    // A zero exit code doesn't guarantee the right version landed: the package manager resolves
+    // the version with its own configuration. A registry with a stale `latest` tag (or one that
+    // serves stale metadata on auth errors), or a minimum release age that holds back new
+    // releases, can "successfully" install an older version. Verify what's actually installed
+    // before claiming success.
     // Versioned Homebrew formulas expose separate commands such as shopify4.
     const cliBinary =
       packageManager === 'homebrew' ? getHomebrewCLIFormula().replace(/^shopify-cli@?/, 'shopify') : 'shopify'
@@ -174,7 +176,7 @@ export async function upgradeCLI(options: RunCLIUpgradeOptions = {}): Promise<Up
     if (semverLt(installedVersion, expectedVersion)) {
       throw new AbortError(
         `Failed to upgrade Shopify CLI. Expected to be on version ${expectedVersion}, but version ${installedVersion} is now installed.`,
-        'Your package manager may be resolving @shopify/cli from a registry with outdated versions. Check your npm registry configuration and try again.',
+        heldBackVersionHint(packageManager, expectedVersion),
       )
     }
     return {
@@ -185,17 +187,32 @@ export async function upgradeCLI(options: RunCLIUpgradeOptions = {}): Promise<Up
       version: installedVersion,
       packageManager,
     }
-  } else if (projectDir) {
-    return upgradeLocalShopify(projectDir, CLI_KIT_VERSION)
-  } else {
-    throw new Error('Could not determine the local project directory')
   }
+  const projectDir = await localProjectDirectory(path)
+  if (!projectDir) throw new Error('Could not determine the local project directory')
+  return upgradeLocalShopify(projectDir, CLI_KIT_VERSION)
+}
+
+/**
+ * Returns the project whose dependencies include the running local CLI: the nearest folder whose package.json declares
+ * the CLI, from the current folder up to the folder that holds the `node_modules` the CLI runs from, as a workspace can
+ * install a member's dependency in its root. Otherwise, as with Yarn Plug'n'Play, the app or Hydrogen project.
+ *
+ * @param path - The current project folder.
+ * @returns The project folder, or undefined when the CLI doesn't run from a project's dependencies.
+ */
+async function localProjectDirectory(path: string): Promise<string | undefined> {
+  const dependencyProject = dependencyProjectDirectory(process.argv[1] ?? '')
+  const declaringProject = dependencyProject
+    ? await nearestDirectoryDeclaring(await cliDependency(), path, dependencyProject)
+    : undefined
+  return declaringProject ?? getProjectDir(path) ?? dependencyProject
 }
 
 /**
  * Reads a fresh cached stable release in the current major, or skips automatic upgrades.
  * Auto-upgrade is enabled by default and can be disabled via `setAutoUpgradeEnabled(false)`.
- * Also skips for CI, pre-release versions, or when no newer version is available.
+ * Also skips in CI, without an interactive terminal, for pre-release versions, or when no newer version is available.
  *
  * @returns The version string to upgrade to, or undefined if no upgrade should happen.
  */
@@ -206,8 +223,8 @@ export function versionToAutoUpgrade(): string | undefined {
     outputDebug('Auto-upgrade: Skipping because auto-upgrade is not enabled.')
     return undefined
   }
-  if (!forced && isCI()) {
-    outputDebug('Auto-upgrade: Skipping auto-upgrade in CI.')
+  if (!forced && runsUnattended()) {
+    outputDebug('Auto-upgrade: Skipping auto-upgrade in CI or without an interactive terminal.')
     return undefined
   }
   if (!forced && isPreReleaseVersion(currentVersion)) {
@@ -249,10 +266,10 @@ export async function hasBlockingAutoUpgradeNotification(): Promise<boolean> {
 /**
  * Shows a daily notice for a new major, independently of automatic same-major upgrades.
  * When auto-upgrade is disabled, also shows notices for minor and patch releases.
- * Skipped in CI and for pre-release versions.
+ * Skipped in CI, without an interactive terminal, and for pre-release versions.
  */
 export async function warnIfUpgradeAvailable(): Promise<void> {
-  if (isCI() || isPreReleaseVersion(CLI_KIT_VERSION)) return
+  if (runsUnattended() || isPreReleaseVersion(CLI_KIT_VERSION)) return
 
   const newerVersion = checkForCachedNewVersion('@shopify/cli', CLI_KIT_VERSION)
   if (!newerVersion) return
@@ -316,6 +333,21 @@ async function versionForRunningNode(): Promise<string | undefined> {
     needs,
     outputContent`Upgrade Node, then run ${outputToken.genericShellCommand('shopify upgrade')} again.`,
   )
+}
+
+/**
+ * Says why a package manager can install an older version than the one asked for.
+ *
+ * @param packageManager - The package manager that installed the CLI.
+ * @param expectedVersion - The version that it should have installed.
+ * @returns The hint for the user.
+ */
+function heldBackVersionHint(packageManager: PackageManager, expectedVersion: string): string {
+  const registryHint = 'resolving @shopify/cli from a registry with outdated versions'
+  if (packageManager === 'pnpm') {
+    return `pnpm doesn't install releases newer than its minimum-release-age setting, which is one day by default since pnpm 11, so it may be holding back ${expectedVersion} until it's old enough. It may also be ${registryHint}. Check your pnpm configuration and try again later.`
+  }
+  return `Your package manager may be holding back new releases with a minimum release age setting, or ${registryHint}. Check its configuration and try again.`
 }
 
 function latestNeedsNewerNode(latest: string, nodeRange: string): string {

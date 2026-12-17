@@ -19,7 +19,7 @@ describe('AutoupgradeStatus', () => {
     expect(outputMock.info()).toMatchInlineSnapshot(`
     "╭─ info ───────────────────────────────────────────────────────────────────────╮
     │                                                                              │
-    │  Auto-upgrade on. Shopify CLI will update automatically after each command.  │
+    │  Auto-upgrade on. Shopify CLI will update automatically once per day.        │
     │                                                                              │
     ╰──────────────────────────────────────────────────────────────────────────────╯
     "
@@ -59,7 +59,7 @@ describe('AutoupgradeStatus', () => {
     expect(outputMock.info()).toMatchInlineSnapshot(`
     "╭─ info ───────────────────────────────────────────────────────────────────────╮
     │                                                                              │
-    │  Auto-upgrade on. Shopify CLI will update automatically after each command.  │
+    │  Auto-upgrade on. Shopify CLI will update automatically once per day.        │
     │                                                                              │
     ╰──────────────────────────────────────────────────────────────────────────────╯
     "

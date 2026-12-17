@@ -10,7 +10,7 @@ export function presentAutoUpgradeResult(result: AutoUpgradeResult, format: 'jso
 
   renderInfo({
     body: result.enabled
-      ? 'Auto-upgrade on. Shopify CLI will update automatically after each command.'
+      ? 'Auto-upgrade on. Shopify CLI will update automatically once per day.'
       : "Auto-upgrade off. You'll need to run `shopify upgrade` to update manually.",
   })
 }
