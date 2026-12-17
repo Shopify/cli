@@ -574,7 +574,7 @@ describe('code excerpts never hold a secret', () => {
   })
 
   /**
-   * The fastest of five runs of each function, taking turns, so a busy spell slows both alike.
+   * The fastest of five runs of each function, taking turns, so a busy spell tends to slow both alike.
    *
    * @returns The two durations in milliseconds.
    */
@@ -622,7 +622,7 @@ describe('code excerpts never hold a secret', () => {
     let lines: string[] = []
 
     // redactText needs a few milliseconds here, too little to compare with. The text is compared with an eighth of it
-    // redacted eight times: the same work, which takes about as long, so a busy machine interrupts both alike.
+    // redacted eight times: the same work, which takes about as long, so a busy machine tends to interrupt both alike.
     const [allBlocks, eighthEightTimes] = fastestTakingTurns(
       () => {
         lines = redactLines(text)
@@ -634,8 +634,10 @@ describe('code excerpts never hold a secret', () => {
 
     expect(lines.slice(0, 10)).toEqual(Array(10).fill('x'))
     expect(lines.slice(10, -1).every((line) => line === '[REDACTED LINE]')).toBe(true)
-    // Comparing each header with each match takes about four times as long on the whole text.
-    expect(allBlocks).toBeLessThan(2 * eighthEightTimes)
+    // Comparing each header with each match makes the whole text take at least four times as long as the eighth
+    // redacted eight times, and a busy machine can still make the correct code take over twice as long, so the bound
+    // sits between the two.
+    expect(allBlocks).toBeLessThan(3 * eighthEightTimes)
   }, 60_000)
 
   test('keeps the lines after a private key block on one line', () => {

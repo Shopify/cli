@@ -51,7 +51,9 @@ test('fails every difference when the change edits something codegen reads for e
     'pnpm-lock.yaml',
     'patches/graphql.patch',
     'packages/app/project.json',
-    'eslint.config.js',
+    'oxlint.json',
+    'bin/oxlint-fix.js',
+    '.prettierignore',
     '.editorconfig',
     'schemas/app_logs_schema.graphql',
   ]) {

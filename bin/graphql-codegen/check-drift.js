@@ -20,16 +20,20 @@ import {readFileSync} from 'node:fs'
 import {parseArgs} from 'node:util'
 
 // What codegen reads for every API, besides the schemas: its configuration and plugins, the packages that provide
-// them, and the Nx targets and lint configuration that post-process and format the files it writes. Prettier also
-// reads .editorconfig, whose indentation settings the Prettier configuration in package.json doesn't override.
+// them, and the Nx targets that post-process and format the files it writes. Those run bin/oxlint-fix.js, which
+// fixes the files with oxlint.json and the rules it loads from packages/eslint-plugin-cli, then Prettier, which skips
+// the files .prettierignore names. Prettier also reads .editorconfig, whose indentation settings the Prettier
+// configuration in package.json doesn't override.
 const SHARED_INPUTS = [
   '.editorconfig',
   '.npmrc',
+  '.prettierignore',
   'bin/get-graphql-schemas.js',
   'bin/graphql-codegen/',
-  'eslint.config.js',
+  'bin/oxlint-fix.js',
   'graphql.config.ts',
   'nx.json',
+  'oxlint.json',
   'package.json',
   'packages/eslint-plugin-cli/',
   'patches/',
