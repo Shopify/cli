@@ -7,6 +7,7 @@ export type MetaobjectForImportFragment = {
   name: string
   description?: string | null
   displayNameKey?: string | null
+  displayThumbnailKey?: string | null
   access: {admin: Types.MetaobjectAdminAccess; storefront: Types.MetaobjectStorefrontAccess}
   capabilities: {
     publishable: {enabled: boolean}
@@ -38,6 +39,7 @@ export type MetaobjectDefinitionsQuery = {
       name: string
       description?: string | null
       displayNameKey?: string | null
+      displayThumbnailKey?: string | null
       access: {admin: Types.MetaobjectAdminAccess; storefront: Types.MetaobjectStorefrontAccess}
       capabilities: {
         publishable: {enabled: boolean}
@@ -84,6 +86,7 @@ export const MetaobjectForImportFragmentDoc = {
             },
           },
           {kind: 'Field', name: {kind: 'Name', value: 'displayNameKey'}},
+          {kind: 'Field', name: {kind: 'Name', value: 'displayThumbnailKey'}},
           {
             kind: 'Field',
             name: {kind: 'Name', value: 'capabilities'},
@@ -253,6 +256,7 @@ export const MetaobjectDefinitions = {
             },
           },
           {kind: 'Field', name: {kind: 'Name', value: 'displayNameKey'}},
+          {kind: 'Field', name: {kind: 'Name', value: 'displayThumbnailKey'}},
           {
             kind: 'Field',
             name: {kind: 'Name', value: 'capabilities'},

@@ -437,6 +437,7 @@ function nodeToMetaobject(node: MetaobjectForImportFragment, typeName: string): 
     name: node.name === typeName ? undefined : node.name,
     description: node.description ?? undefined,
     display_name_field: node.displayNameKey ?? undefined,
+    display_thumbnail_field: node.displayThumbnailKey ?? undefined,
     access: undefinedIfEmptyObject({
       admin: graphQLToAdminAccess(node.access.admin),
       storefront: graphQLToStorefrontAccess(node.access.storefront),
@@ -566,6 +567,7 @@ function metaobjectToPatches(metaobject: MetaObject, typeName: string): Patch[] 
     [['metaobjects', 'app', typeName, 'name'], metaobject.name === typeName ? undefined : metaobject.name],
     [['metaobjects', 'app', typeName, 'description'], metaobject.description],
     [['metaobjects', 'app', typeName, 'display_name_field'], metaobject.display_name_field],
+    [['metaobjects', 'app', typeName, 'display_thumbnail_field'], metaobject.display_thumbnail_field],
   ]
   const secondBatch: Patch = [
     [['metaobjects', 'app', typeName, 'access', 'admin'], metaobject.access?.admin],

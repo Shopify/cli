@@ -436,6 +436,79 @@ describe('processDeclarativeDefinitionNodes', () => {
     `)
   })
 
+  test('imports the display thumbnail key as display_thumbnail_field', () => {
+    const metaobjectNodes: MetaobjectForImportFragment[] = [
+      {
+        type: 'app--345678--test',
+        ...defaultMetaobjectFragment,
+        displayNameKey: 'title',
+        displayThumbnailKey: 'cover_image',
+        fieldDefinitions: [
+          {
+            key: 'title',
+            name: 'title',
+            required: false,
+            type: {category: 'string', name: 'single_line_text_field'},
+            validations: [],
+          },
+          {
+            key: 'cover_image',
+            name: 'cover_image',
+            required: false,
+            type: {category: 'file', name: 'file_reference'},
+            validations: [{name: 'file_type_options', value: '["Image"]'}],
+          },
+        ],
+      } as MetaobjectForImportFragment,
+    ]
+
+    const result = processDeclarativeDefinitionNodes([], metaobjectNodes)
+
+    expect(result.metaobjectCount).toBe(1)
+    expect(result.tomlContent).toMatchInlineSnapshot(`
+      "# type: $app:test
+      [metaobjects.app.test]
+      display_name_field = "title"
+      display_thumbnail_field = "cover_image"
+
+      [metaobjects.app.test.fields]
+      title = "single_line_text_field"
+
+      [metaobjects.app.test.fields.cover_image]
+      type = "file_reference"
+
+      [metaobjects.app.test.fields.cover_image.validations]
+      file_type_options = ["Image"]
+      "
+    `)
+  })
+
+  test.each([
+    {keyState: 'null', thumbnail: {displayThumbnailKey: null}},
+    {keyState: 'not returned', thumbnail: {}},
+  ])('writes no display_thumbnail_field when the display thumbnail key is $keyState', ({thumbnail}) => {
+    const metaobjectNodes: MetaobjectForImportFragment[] = [
+      {
+        type: 'app--345678--test',
+        ...defaultMetaobjectFragment,
+        displayNameKey: 'foo',
+        ...thumbnail,
+      } as MetaobjectForImportFragment,
+    ]
+
+    const result = processDeclarativeDefinitionNodes([], metaobjectNodes)
+
+    expect(result.tomlContent).toMatchInlineSnapshot(`
+      "# type: $app:test
+      [metaobjects.app.test]
+      display_name_field = "foo"
+
+      [metaobjects.app.test.fields]
+      foo = "single_line_text_field"
+      "
+    `)
+  })
+
   test('skips non-app-reserved metaobjects', () => {
     const metaobjectNodes: MetaobjectForImportFragment[] = [
       {
@@ -1263,6 +1336,7 @@ describe('importDeclarativeDefinitions', () => {
               {
                 type: 'app--345678--new',
                 name: 'new',
+                displayThumbnailKey: 'cover_image',
                 access: {
                   admin: 'MERCHANT_READ',
                   storefront: 'NONE',
@@ -1285,6 +1359,16 @@ describe('importDeclarativeDefinitions', () => {
                       name: 'single_line_text_field',
                     },
                     validations: [],
+                  },
+                  {
+                    key: 'cover_image',
+                    name: 'cover_image',
+                    required: false,
+                    type: {
+                      category: 'file',
+                      name: 'file_reference',
+                    },
+                    validations: [{name: 'file_type_options', value: '["Image"]'}],
                   },
                 ],
               },
@@ -1334,8 +1418,17 @@ describe('importDeclarativeDefinitions', () => {
 
     expect(outputMock.info()).toMatchInlineSnapshot(`
       "# type: $app:new
+      [metaobjects.app.new]
+      display_thumbnail_field = "cover_image"
+
       [metaobjects.app.new.fields]
       field = "single_line_text_field"
+
+      [metaobjects.app.new.fields.cover_image]
+      type = "file_reference"
+
+      [metaobjects.app.new.fields.cover_image.validations]
+      file_type_options = ["Image"]
 
       # namespace: $app key: new owner_type: PRODUCT
       [product.metafields.app.new]
@@ -1357,8 +1450,17 @@ describe('importDeclarativeDefinitions', () => {
       field = "single_line_text_field"
 
       # type: $app:new
+      [metaobjects.app.new]
+      display_thumbnail_field = "cover_image"
+
       [metaobjects.app.new.fields]
       field = "single_line_text_field"
+
+      [metaobjects.app.new.fields.cover_image]
+      type = "file_reference"
+
+      [metaobjects.app.new.fields.cover_image.validations]
+      file_type_options = ["Image"]
 
       # namespace: $app key: existing owner_type: PRODUCT
       [product.metafields.app.existing]
