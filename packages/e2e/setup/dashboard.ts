@@ -9,6 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises'
 
 const DASHBOARD_ORIGIN = 'https://dev.shopify.com'
 const APP_DELETION_TIMEOUT_MS = 15_000
+const MIN_REQUEST_TIMEOUT_MS = 5_000
 type HtmlNode = DefaultTreeAdapterTypes.Node
 type HtmlElement = DefaultTreeAdapterTypes.Element
 
@@ -39,7 +40,7 @@ export class DevDashboardClient {
 
     const appUrl = await this.findApp(name)
     if (!appUrl) {
-      if (url && (await this.http.get(`${url}/settings`)).status() !== 404) {
+      if (url && (await this.get(`${url}/settings`)).status() !== 404) {
         throw new Error(`App ${name} was absent from search but its deletion could not be verified.`)
       }
       return
@@ -49,11 +50,11 @@ export class DevDashboardClient {
     const deadline = Date.now() + APP_DELETION_TIMEOUT_MS
     let deletionAccepted = false
     do {
-      const settings = await this.http.get(`${appUrl}/settings`, {timeout: Math.max(1, deadline - Date.now())})
+      const settings = await this.get(`${appUrl}/settings`, {timeout: requestTimeout(deadline)})
       const document = await readDashboardPage(settings)
       const csrfToken = readCsrfToken(document)
-      const deleted = await this.http.delete(appUrl, {
-        timeout: Math.max(1, deadline - Date.now()),
+      const deleted = await this.delete(appUrl, {
+        timeout: requestTimeout(deadline),
         headers: {'X-CSRF-Token': csrfToken, Origin: DASHBOARD_ORIGIN, Referer: `${appUrl}/settings`},
       })
       const location = deleted.headers().location
@@ -75,7 +76,7 @@ export class DevDashboardClient {
     }
 
     do {
-      const response = await this.http.get(`${appUrl}/settings`, {timeout: Math.max(1, deadline - Date.now())})
+      const response = await this.get(`${appUrl}/settings`, {timeout: requestTimeout(deadline)})
       if (response.status() === 404) return
       await readDashboardPage(response)
       await delay(Math.min(1000, Math.max(0, deadline - Date.now())))
@@ -91,7 +92,7 @@ export class DevDashboardClient {
     while (nextUrl) {
       if (visited.has(nextUrl) || visited.size >= 50) throw new Error('App search pagination did not complete.')
       visited.add(nextUrl)
-      const document = await readDashboardPage(await this.http.get(nextUrl))
+      const document = await readDashboardPage(await this.get(nextUrl))
       const links = elements(document).filter((element) => element.tagName === 'a')
       const appLinks = links.filter((link) => {
         const href = attribute(link, 'href')
@@ -118,11 +119,38 @@ export class DevDashboardClient {
     return [...matches][0]
   }
 
+  private async get(url: string, options?: Parameters<APIRequestContext['get']>[1]): Promise<APIResponse> {
+    return withoutCallLog(() => this.http.get(url, options))
+  }
+
+  private async delete(url: string, options?: Parameters<APIRequestContext['delete']>[1]): Promise<APIResponse> {
+    return withoutCallLog(() => this.http.delete(url, options))
+  }
+
   private requireAppUrl(url: string): void {
     if (!url.startsWith(`${this.appsUrl}/`) || !/^\d+$/.test(url.slice(this.appsUrl.length + 1))) {
       throw new Error('App URL must belong to the configured E2E organization.')
     }
   }
+}
+
+/**
+ * Playwright adds a call log to the message of a failed request. The log lists the request headers,
+ * the session cookie included, so keep only the first line of the message.
+ */
+async function withoutCallLog(request: () => Promise<APIResponse>): Promise<APIResponse> {
+  try {
+    return await request()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    const [summary = ''] = message.split(/Call log:|\r?\n/, 1)
+    throw new Error(`Dashboard request failed: ${summary.trim()}`)
+  }
+}
+
+/** A request that starts close to the deadline still gets enough time to finish. */
+function requestTimeout(deadline: number): number {
+  return Math.max(MIN_REQUEST_TIMEOUT_MS, deadline - Date.now())
 }
 
 async function readDashboardPage(response: APIResponse): Promise<DefaultTreeAdapterTypes.Document> {

@@ -1,11 +1,13 @@
 import {DevDashboardClient} from '../setup/dashboard.js'
-import {expect, test, type APIRequestContext, type APIResponse} from '@playwright/test'
+import {expect, request, test, type APIRequestContext, type APIResponse} from '@playwright/test'
+import {createServer} from 'node:http'
 
 const appsUrl = 'https://dev.shopify.com/dashboard/123/apps'
 const appUrl = `${appsUrl}/456`
 const appName = 'E2E-test-app'
 const csrf = '<meta name="csrf-token" content="test&amp;token">'
 const appLink = `<a href="${appUrl}"><span>${appName}</span></a>`
+const sessionCookieValue = 'synthetic-session-value'
 
 test('deletes only the exact E2E app with CSRF protection and confirms its absence', async () => {
   const calls: string[] = []
@@ -223,6 +225,101 @@ test('follows pagination and rejects repeated cursors', async () => {
     'pagination did not complete',
   )
   expect(requests).toBe(2)
+})
+
+test('removes the call log and the session cookie from a failed Playwright request', async () => {
+  const server = createServer(() => {})
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('The test server has no port.')
+  const localOrigin = `http://127.0.0.1:${address.port}`
+  const context = await request.newContext({
+    storageState: {
+      cookies: [
+        {
+          name: '_session',
+          value: sessionCookieValue,
+          domain: '127.0.0.1',
+          path: '/',
+          expires: -1,
+          httpOnly: true,
+          secure: false,
+          sameSite: 'Lax',
+        },
+      ],
+      origins: [],
+    },
+    timeout: 500,
+  })
+  try {
+    const http = {
+      get: (url: string, options?: Parameters<APIRequestContext['get']>[1]) =>
+        context.get(url.replace('https://dev.shopify.com', localOrigin), options),
+      async delete() {
+        throw new Error('Must not delete after a failed search')
+      },
+    }
+    const deletion = new DevDashboardClient(http, '123').deleteApp({name: appName})
+    await expect(deletion).rejects.toThrow(
+      new Error('Dashboard request failed: apiRequestContext.get: Timeout 500ms exceeded.'),
+    )
+  } finally {
+    await context.dispose()
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
+test('removes the call log from a failed deletion request', async () => {
+  const http = {
+    async get() {
+      return response(200, csrf + appLink)
+    },
+    async delete() {
+      throw new Error(
+        [
+          'apiRequestContext.delete: Timeout 5000ms exceeded.',
+          'Call log:',
+          `  - → DELETE ${appUrl}`,
+          '    - accept: text/html',
+          `    - cookie: _session=${sessionCookieValue}`,
+        ].join('\n'),
+      )
+    },
+  }
+  await expect(new DevDashboardClient(http, '123').deleteApp({name: appName})).rejects.toThrow(
+    new Error('Dashboard request failed: apiRequestContext.delete: Timeout 5000ms exceeded.'),
+  )
+})
+
+test('gives each request at least 5 seconds when the deletion deadline is near', async () => {
+  const originalNow = Date.now
+  const start = originalNow()
+  let now = start
+  const timeouts: [string, number | undefined][] = []
+  try {
+    Date.now = () => now
+    const http = {
+      async get(url: string, options?: Parameters<APIRequestContext['get']>[1]) {
+        if (url.includes('search_term=')) return response(200, csrf + appLink)
+        timeouts.push(['GET', options?.timeout])
+        now = start + 14_999
+        return timeouts.length === 1 ? response(200, csrf) : response(404)
+      },
+      async delete(_url: string, options?: Parameters<APIRequestContext['delete']>[1]) {
+        timeouts.push(['DELETE', options?.timeout])
+        return response(303, '', {location: appsUrl})
+      },
+    }
+    await new DevDashboardClient(http, '123').deleteApp({name: appName, url: appUrl})
+    expect(timeouts).toEqual([
+      ['GET', 15_000],
+      ['DELETE', 5_000],
+      ['GET', 5_000],
+    ])
+  } finally {
+    Object.defineProperty(Date, 'now', {value: originalNow})
+  }
 })
 
 function response(status: number, body = '', headers: Record<string, string> = {}): APIResponse {
