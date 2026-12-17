@@ -163,6 +163,72 @@ describe('Link', async () => {
     expect(links['1']).toEqual({label: undefined, url: link.url})
   })
 
+  test('with showUrl, renders the URL after a clickable label when the terminal supports hyperlinks', async () => {
+    // Given
+    supportHyperLinks(true)
+
+    const link = {
+      url: 'https://example.com',
+      label: 'Example',
+      showUrl: true,
+    }
+
+    // When
+    const {lastFrame} = render(<Link {...link} />)
+
+    // Then
+    // Ink closes the hyperlink again at the end of the line.
+    expect(lastFrame()).toContain(
+      `${asLink('https://example.com', 'Example')} \u001b[2m( https://example.com )\u001b[22m`,
+    )
+  })
+
+  test('with showUrl, renders a clickable label with a footnote inside a LinksContext when the terminal supports hyperlinks', async () => {
+    supportHyperLinks(true)
+
+    const links: Record<string, {label: string | undefined; url: string}> = {}
+    const link = {
+      url: 'https://example.com/preview?token=abc',
+      label: 'Checkout',
+      showUrl: true,
+    }
+
+    const {lastFrame} = render(
+      <LinksContext.Provider
+        value={{
+          links: {current: links},
+          addLink: (label, url) => {
+            const id = (Object.keys(links).length + 1).toString()
+            links[id] = {label, url}
+            return id
+          },
+        }}
+      >
+        <Link {...link} />
+      </LinksContext.Provider>,
+    )
+
+    expect(lastFrame()).toContain(`${asLink(link.url, 'Checkout')} [1]`)
+    expect(links['1']).toEqual({label: 'Checkout', url: link.url})
+  })
+
+  test('with showUrl, renders as without it when the terminal does not support hyperlinks', async () => {
+    // Given
+    supportHyperLinks(false)
+
+    const link = {
+      url: 'https://example.com',
+      label: 'Example',
+      showUrl: true,
+    }
+
+    // When
+    const {lastFrame} = render(<Link {...link} />)
+
+    // Then
+    expect(lastFrame()).toBe('Example \u001b[2m( https://example.com )\u001b[22m')
+  })
+
   function supportHyperLinks(isSupported: boolean) {
     vi.mocked(supportsHyperlinks).stdout = isSupported
   }

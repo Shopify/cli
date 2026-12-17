@@ -11,6 +11,11 @@ export interface LinkToken {
   link: {
     label?: string
     url: string
+    /**
+     * Show the URL as text also in a terminal that supports hyperlinks, as a terminal without them shows it: inside a
+     * banner as a footnote, else after the label. The label stays clickable where the terminal supports hyperlinks.
+     */
+    showUrl?: boolean
   }
 }
 
