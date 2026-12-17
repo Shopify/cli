@@ -190,6 +190,8 @@ export function timeIntervalToMilliseconds({days = 0, hours = 0, minutes = 0, se
 
 /**
  * Execute a task only if the most recent occurrence of the task is older than the specified timeout.
+ * The occurrence is recorded before the task runs, so a CLI process that starts while the task runs
+ * skips it, and a task that fails isn't retried until the timeout passes.
  * @param key - The key to use for the cache.
  * @param timeout - The maximum valid age of the most recent occurrence, expressed as an object with
  * days, hours, minutes, and seconds properties.
@@ -203,17 +205,18 @@ export async function runAtMinimumInterval(
   task: () => Promise<void>,
   config = cliKitStore(),
 ): Promise<boolean> {
-  const cache: Cache = config.get('cache') ?? {}
   const cacheKey: MostRecentOccurrenceKey = `most-recent-occurrence-${key}`
-  const cached = cache[cacheKey]
+  const cached = (config.get('cache') ?? {})[cacheKey]
 
   if (cached?.value !== undefined && Date.now() - cached.timestamp < timeIntervalToMilliseconds(timeout)) {
     return false
   }
 
-  await task()
+  // Read the cache again right before writing it, so the write keeps entries that other CLI processes stored.
+  const cache: Cache = config.get('cache') ?? {}
   cache[cacheKey] = {value: true, timestamp: Date.now()}
   config.set('cache', cache)
+  await task()
   return true
 }
 

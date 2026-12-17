@@ -1,6 +1,7 @@
 import {cwd, dirname, isSubpath, joinPath, sniffForPath} from './path.js'
 import {isUnitTest} from './context/local.js'
 import {findPathUpSync, globSync} from './fs.js'
+import {dependencyProjectDirectory} from '../../private/node/cli-install.js'
 import {realpathSync} from 'fs'
 import type {PackageManager} from './node-package-manager.js'
 
@@ -17,27 +18,31 @@ export function currentProcessIsGlobal(argv = process.argv): boolean {
   try {
     if (_isGlobal !== undefined && !isUnitTest()) return _isGlobal
 
-    // Path where the current project is (app/hydrogen)
-    const path = sniffForPath() ?? cwd()
-
-    const projectDir = getProjectDir(path)
-    if (!projectDir) {
-      return true
-    }
-
     // From node docs: "The second element [of the array] will be the path to the JavaScript file being executed"
     const binDir = argv[1] ?? ''
     if (!binDir) {
       return true
     }
 
-    // If binDir lives inside projectDir, we are running a local CLI.
-    // Use isSubpath (pathe.relative under the hood) instead of a raw
-    // string startsWith: projectDir flows through normalizePath and is
-    // forward-slash on every platform, while argv[1] is OS-native, so on
-    // Windows it arrives backslash-separated and a naive startsWith would
-    // misclassify a local install as global.
-    const isLocal = isSubpath(projectDir.trim(), binDir)
+    // Path where the current project is (app, theme, Hydrogen or any other project)
+    const path = sniffForPath() ?? cwd()
+
+    // A local CLI is a dependency of the project, or of a workspace that contains it, so it runs
+    // from that project's `node_modules`, whatever kind of project it is.
+    const dependencyProject = dependencyProjectDirectory(binDir)
+    let isLocal = dependencyProject !== undefined && isSubpath(dependencyProject, path)
+
+    if (!isLocal) {
+      // Yarn Plug'n'Play can run a local CLI from the project's `.yarn` folder instead, which this
+      // finds in app and Hydrogen projects.
+      // Use isSubpath (pathe.relative under the hood) instead of a raw
+      // string startsWith: projectDir flows through normalizePath and is
+      // forward-slash on every platform, while argv[1] is OS-native, so on
+      // Windows it arrives backslash-separated and a naive startsWith would
+      // misclassify a local install as global.
+      const projectDir = getProjectDir(path)
+      isLocal = projectDir !== undefined && isSubpath(projectDir.trim(), binDir)
+    }
 
     _isGlobal = !isLocal
     return _isGlobal

@@ -99,15 +99,16 @@ function findAlias(aliases: string[]) {
  * The postrun hook reads fresh cached versions without waiting for an in-flight lookup.
  */
 export async function checkForNewVersionInBackground(): Promise<void> {
-  const [{CLI_KIT_VERSION}, {isPreReleaseVersion}, {isCI}, {getAutoUpgradeEnabled}] = await Promise.all([
+  const [{CLI_KIT_VERSION}, {isPreReleaseVersion}, {runsUnattended}, {getAutoUpgradeEnabled}] = await Promise.all([
     import('../../common/version.js'),
     import('../version.js'),
-    import('../system.js'),
+    import('../../../private/node/context/unattended.js'),
     import('../../../private/node/conf-store.js'),
   ])
   const currentVersion = CLI_KIT_VERSION
   const forced = process.env.SHOPIFY_CLI_FORCE_AUTO_UPGRADE === '1'
-  if (!forced && (isCI() || isPreReleaseVersion(currentVersion))) {
+  // Unattended runs neither upgrade nor show notices, so they need no lookup.
+  if (!forced && (runsUnattended() || isPreReleaseVersion(currentVersion))) {
     return
   }
   const {checkForCLIVersions} = await import('../../../private/node/cli-version-check.js')

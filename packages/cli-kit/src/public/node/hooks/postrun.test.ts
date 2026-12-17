@@ -8,11 +8,13 @@ import {
   warnIfUpgradeAvailable,
 } from '../upgrade.js'
 import {isMajorVersionChange, availableHomebrewCLIVersion} from '../version.js'
-import {inferPackageManagerForGlobalCLI, getHomebrewCLIFormula} from '../is-global.js'
+import {inferPackageManagerForGlobalCLI, getHomebrewCLIFormula, currentProcessIsGlobal} from '../is-global.js'
 import {addPublicMetadata} from '../metadata.js'
 import {reportAnalyticsEvent} from '../analytics.js'
+import {sendErrorToBugsnag} from '../error-handler.js'
 import {CLI_KIT_VERSION} from '../../common/version.js'
 import {runAtMinimumInterval} from '../../../private/node/conf-store.js'
+import {runsFromPackageRunner} from '../../../private/node/cli-install.js'
 import {SemVer} from 'semver'
 import {describe, expect, test, vi, beforeEach, afterEach} from 'vitest'
 
@@ -43,11 +45,20 @@ vi.mock('../is-global.js', async (importOriginal) => {
     ...actual,
     inferPackageManagerForGlobalCLI: vi.fn(),
     getHomebrewCLIFormula: vi.fn(),
+    currentProcessIsGlobal: vi.fn(() => true),
   }
 })
 
+vi.mock('../../../private/node/cli-install.js', () => ({
+  runsFromPackageRunner: vi.fn(() => false),
+}))
+
 vi.mock('../analytics.js', () => ({
   reportAnalyticsEvent: vi.fn().mockResolvedValue(undefined),
+}))
+
+vi.mock('../error-handler.js', () => ({
+  sendErrorToBugsnag: vi.fn().mockResolvedValue({reported: true}),
 }))
 
 vi.mock('./deprecations.js', () => ({
@@ -82,7 +93,7 @@ afterEach(() => {
 })
 
 describe('postrun hook', () => {
-  test('reports analytics after auto-upgrade so auto-upgrade metadata is available', async () => {
+  test('reports the command, with the auto-upgrade decision, before the upgrade replaces the CLI files', async () => {
     const config = {plugins: new Map(), runHook: vi.fn()} as any
     const Command = {id: 'app dev'} as any
     vi.mocked(versionToAutoUpgrade).mockReturnValue('3.100.0')
@@ -91,13 +102,17 @@ describe('postrun hook', () => {
 
     await hook.call({} as any, {config, Command} as any)
 
-    expect(runCLIUpgrade).toHaveBeenCalled()
+    expect(runCLIUpgrade).toHaveBeenCalledWith({autoupgrade: true, version: '3.100.0'})
     expect(reportAnalyticsEvent).toHaveBeenCalledWith({config, exitMode: 'ok'})
-    expect(vi.mocked(runCLIUpgrade).mock.invocationCallOrder[0]!).toBeLessThan(
+    expect(vi.mocked(reportAnalyticsEvent).mock.invocationCallOrder[0]!).toBeLessThan(
+      vi.mocked(runCLIUpgrade).mock.invocationCallOrder[0]!,
+    )
+    const metadataCalls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
+    const acceptedCall = metadataCalls.findIndex((metadata) => 'env_auto_upgrade_accepted' in metadata)
+    expect(metadataCalls[acceptedCall]).toEqual({env_auto_upgrade_accepted: true})
+    expect(vi.mocked(addPublicMetadata).mock.invocationCallOrder[acceptedCall]!).toBeLessThan(
       vi.mocked(reportAnalyticsEvent).mock.invocationCallOrder[0]!,
     )
-    const calls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
-    expect(calls).toContainEqual(expect.objectContaining({env_auto_upgrade_success: true}))
   })
 })
 
@@ -162,6 +177,45 @@ describe('autoUpgradeIfNeeded', () => {
     expect(outputMock.warn()).toMatch(installReminder)
   })
 
+  test('reports a failed upgrade', async () => {
+    vi.mocked(versionToAutoUpgrade).mockReturnValue('3.91.0')
+    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+    vi.mocked(runCLIUpgrade).mockRejectedValue(new Error('upgrade failed'))
+    vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('upgrade reminder')
+
+    await autoUpgradeIfNeeded()
+
+    expect(sendErrorToBugsnag).toHaveBeenCalledWith(
+      expect.objectContaining({message: 'Auto-upgrade failed: Error: upgrade failed', packageManager: 'npm'}),
+      'unexpected_error',
+    )
+  })
+
+  test("skips a project's local CLI without using up the daily upgrade attempt", async () => {
+    vi.mocked(versionToAutoUpgrade).mockReturnValue('3.91.0')
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+
+    await autoUpgradeIfNeeded()
+
+    expect(runCLIUpgrade).not.toHaveBeenCalled()
+    expect(runAtMinimumInterval).not.toHaveBeenCalled()
+    expect(hasBlockingAutoUpgradeNotification).not.toHaveBeenCalled()
+    const calls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
+    expect(calls).toEqual([{env_auto_upgrade_skipped_reason: 'local_dependency'}])
+  })
+
+  test("skips a package runner's temporary install, which has no global CLI to upgrade", async () => {
+    vi.mocked(versionToAutoUpgrade).mockReturnValue('3.91.0')
+    vi.mocked(runsFromPackageRunner).mockReturnValue(true)
+
+    await autoUpgradeIfNeeded()
+
+    expect(runCLIUpgrade).not.toHaveBeenCalled()
+    expect(runAtMinimumInterval).not.toHaveBeenCalled()
+    const calls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
+    expect(calls).toEqual([{env_auto_upgrade_skipped_reason: 'package_runner'}])
+  })
+
   describe('Homebrew', () => {
     beforeEach(async () => {
       const {isMajorVersionChange: actualIsMajorVersionChange} =
@@ -210,7 +264,7 @@ describe('autoUpgradeIfNeeded', () => {
 
       expect(runCLIUpgrade).toHaveBeenCalledWith({autoupgrade: true, version: availableVersion})
       const calls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
-      expect(calls).toContainEqual(expect.objectContaining({env_auto_upgrade_success: true}))
+      expect(calls).toContainEqual({env_auto_upgrade_accepted: true})
     })
 
     test('uses the checked formula version in the failure hint', async () => {
@@ -295,7 +349,7 @@ describe('autoUpgradeIfNeeded', () => {
     expect(hasBlockingAutoUpgradeNotification).not.toHaveBeenCalled()
   })
 
-  test('records success=true on successful upgrade', async () => {
+  test('records that the upgrade was accepted once every check passes', async () => {
     vi.mocked(versionToAutoUpgrade).mockReturnValue('3.100.0')
     vi.mocked(isMajorVersionChange).mockReturnValue(false)
     vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
@@ -304,7 +358,7 @@ describe('autoUpgradeIfNeeded', () => {
     await autoUpgradeIfNeeded()
 
     const calls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
-    expect(calls).toContainEqual(expect.objectContaining({env_auto_upgrade_success: true}))
+    expect(calls).toEqual([{env_auto_upgrade_accepted: true}])
   })
 
   test('silently skips the upgrade when a blocking autoupgrade notification is active', async () => {
@@ -328,18 +382,5 @@ describe('autoUpgradeIfNeeded', () => {
     await autoUpgradeIfNeeded()
 
     expect(hasBlockingAutoUpgradeNotification).not.toHaveBeenCalled()
-  })
-
-  test('records success=false on failed upgrade', async () => {
-    vi.mocked(versionToAutoUpgrade).mockReturnValue('3.100.0')
-    vi.mocked(isMajorVersionChange).mockReturnValue(false)
-    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
-    vi.mocked(runCLIUpgrade).mockRejectedValue(new Error('upgrade failed'))
-    vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('upgrade reminder')
-
-    await autoUpgradeIfNeeded()
-
-    const calls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
-    expect(calls).toContainEqual(expect.objectContaining({env_auto_upgrade_success: false}))
   })
 })

@@ -5,8 +5,8 @@ import {
   installGlobalShopifyCLI,
   getHomebrewCLIFormula,
 } from './is-global.js'
-import {findPathUpSync} from './fs.js'
-import {cwd} from './path.js'
+import {findPathUpSync, inTemporaryDirectory, mkdir, writeFile} from './fs.js'
+import {cwd, joinPath} from './path.js'
 import {exec, terminalSupportsPrompting} from './system.js'
 import {renderSelectPrompt} from './ui.js'
 import {globalCLIVersion} from './version.js'
@@ -117,6 +117,61 @@ describe('currentProcessIsGlobal', () => {
     // Then - regression test for the path-separator bug that misclassified
     // Windows local installs as global, triggering an unwanted `npm install -g`.
     expect(got).toBeFalsy()
+  })
+
+  describe('in a real project folder', () => {
+    beforeEach(() => {
+      vi.mocked(findPathUpSync).mockReset()
+    })
+
+    test('returns false for a theme project that has the CLI as a dependency', async () => {
+      await inTemporaryDirectory(async (tmpDir) => {
+        // Given
+        const projectDir = joinPath(tmpDir, 'my-theme')
+        await mkdir(joinPath(projectDir, 'node_modules', '.bin'))
+        await writeFile(joinPath(projectDir, 'package.json'), '{"devDependencies": {"@shopify/cli": "^5.0.0"}}')
+        vi.stubEnv('INIT_CWD', projectDir)
+
+        // When
+        const got = currentProcessIsGlobal(['node', joinPath(projectDir, 'node_modules', '.bin', 'shopify'), 'theme'])
+
+        // Then
+        expect(got).toBe(false)
+      })
+    })
+
+    test('returns false for an app in a workspace that has the CLI as a dependency of its root', async () => {
+      await inTemporaryDirectory(async (tmpDir) => {
+        // Given
+        const appDir = joinPath(tmpDir, 'apps', 'my-app')
+        await mkdir(appDir)
+        await writeFile(joinPath(appDir, 'shopify.app.toml'), 'client_id = "1"')
+        vi.stubEnv('INIT_CWD', appDir)
+        const scriptPath = joinPath(tmpDir, 'node_modules', '.pnpm', 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+
+        // When
+        const got = currentProcessIsGlobal(['node', scriptPath, 'app'])
+
+        // Then
+        expect(got).toBe(false)
+      })
+    })
+
+    test('returns true for a CLI that a package runner installed outside the project', async () => {
+      await inTemporaryDirectory(async (tmpDir) => {
+        // Given
+        const projectDir = joinPath(tmpDir, 'my-theme')
+        await mkdir(projectDir)
+        vi.stubEnv('INIT_CWD', projectDir)
+        const scriptPath = joinPath(tmpDir, 'npm-cache', '_npx', '9dfaefb6dc6ac94c', 'node_modules', '.bin', 'shopify')
+
+        // When
+        const got = currentProcessIsGlobal(['node', scriptPath, 'theme'])
+
+        // Then
+        expect(got).toBe(true)
+      })
+    })
   })
 })
 

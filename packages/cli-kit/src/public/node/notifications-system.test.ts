@@ -9,7 +9,8 @@ import {renderError, renderInfo, renderWarning} from './ui.js'
 import {fetch} from './http.js'
 import {sniffForJson} from './path.js'
 import {exec} from './system.js'
-import {cacheRetrieve} from '../../private/node/conf-store.js'
+import {cacheRetrieve, cacheStore} from '../../private/node/conf-store.js'
+import {runsUnattended} from '../../private/node/context/unattended.js'
 import {afterEach, describe, expect, test, vi} from 'vitest'
 
 vi.mock('./ui.js')
@@ -17,6 +18,7 @@ vi.mock('../../private/node/conf-store.js')
 vi.mock('./path.js')
 vi.mock('./system.js')
 vi.mock('./http.js')
+vi.mock('../../private/node/context/unattended.js', () => ({runsUnattended: vi.fn(() => false)}))
 
 const betweenVersins1and2: Notification = {
   id: 'betweenVersins1and2',
@@ -388,6 +390,19 @@ describe('showNotificationsIfNeeded', () => {
     expect(renderInfo).not.toHaveBeenCalled()
   })
 
+  test('notifications are skipped in unattended runs, such as without an interactive terminal', async () => {
+    // Given
+    const notifications = [infoNotification]
+    vi.mocked(cacheRetrieve).mockReturnValue({value: JSON.stringify({notifications}), timestamp: 0})
+    vi.mocked(runsUnattended).mockReturnValue(true)
+
+    // When
+    await showNotificationsIfNeeded(undefined, {SHOPIFY_UNIT_TEST: 'false'})
+
+    // Then
+    expect(renderInfo).not.toHaveBeenCalled()
+  })
+
   test('notifications are skipped on tests', async () => {
     // Given
     const notifications = [infoNotification]
@@ -457,6 +472,51 @@ describe('fetchNotificationsInBackground', () => {
       ['/path/to/shopify', 'notifications', 'list', '--ignore-errors'],
       expect.anything(),
     )
+  })
+})
+
+describe('fetchNotificationsInBackground rate limit', () => {
+  const attemptKey = 'notifications-fetch-attempt-https://cdn.shopify.com/static/cli/notifications.json'
+  const argv = ['/path/to/node', '/path/to/shopify', 'theme', 'list']
+
+  test('starts no fetch within an hour of the last one, also when it failed', async () => {
+    // Given
+    vi.mocked(cacheRetrieve).mockImplementation((key) =>
+      key === attemptKey ? {value: '', timestamp: Date.now() - 59 * 60 * 1000} : undefined,
+    )
+
+    // When
+    fetchNotificationsInBackground('theme:list', argv, {SHOPIFY_UNIT_TEST: 'false'})
+
+    // Then
+    expect(exec).not.toHaveBeenCalled()
+  })
+
+  test('records the attempt before it starts a fetch an hour after the last one', async () => {
+    // Given
+    vi.mocked(cacheRetrieve).mockImplementation((key) =>
+      key === attemptKey ? {value: '', timestamp: Date.now() - 61 * 60 * 1000} : undefined,
+    )
+
+    // When
+    fetchNotificationsInBackground('theme:list', argv, {SHOPIFY_UNIT_TEST: 'false'})
+
+    // Then
+    expect(cacheStore).toHaveBeenCalledWith(attemptKey, '')
+    expect(vi.mocked(cacheStore).mock.invocationCallOrder[0]!).toBeLessThan(
+      vi.mocked(exec).mock.invocationCallOrder[0]!,
+    )
+  })
+
+  test('starts no fetch in unattended runs', async () => {
+    // Given
+    vi.mocked(runsUnattended).mockReturnValue(true)
+
+    // When
+    fetchNotificationsInBackground('theme:list', argv, {SHOPIFY_UNIT_TEST: 'false'})
+
+    // Then
+    expect(exec).not.toHaveBeenCalled()
   })
 })
 

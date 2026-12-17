@@ -2,6 +2,7 @@ import {
   ConfSchema,
   cacheRetrieve,
   cacheRetrieveOrRepopulate,
+  cacheStore,
   getSessions,
   removeSessions,
   setSessions,
@@ -466,6 +467,83 @@ describe('runAtMinimumInterval', () => {
       // Then
       expect(got).toBe(true)
       expect(taskRan).toBe(true)
+    })
+  })
+
+  test('skips the task in another process that starts while the task is still running', async () => {
+    await inTemporaryDirectory(async (cwd) => {
+      // Given
+      const config = new LocalStorage<any>({cwd})
+      const otherProcessConfig = new LocalStorage<any>({cwd})
+      let otherProcessRan: boolean | undefined
+
+      // When
+      await runAtMinimumInterval(
+        key,
+        {days: 1},
+        async () => {
+          otherProcessRan = await runAtMinimumInterval(key, {days: 1}, async () => {}, otherProcessConfig)
+        },
+        config,
+      )
+
+      // Then
+      expect(otherProcessRan).toBe(false)
+    })
+  })
+
+  test('keeps the cache entries that another process stores while the task runs', async () => {
+    await inTemporaryDirectory(async (cwd) => {
+      // Given
+      const config = new LocalStorage<any>({cwd})
+      const otherProcessConfig = new LocalStorage<any>({cwd})
+
+      // When
+      await runAtMinimumInterval(
+        key,
+        timeout,
+        async () => {
+          cacheStore('notifications-https://example.com/notifications.json', '{"notifications":[]}', otherProcessConfig)
+        },
+        config,
+      )
+
+      // Then
+      expect(cacheRetrieve('notifications-https://example.com/notifications.json', config)?.value).toBe(
+        '{"notifications":[]}',
+      )
+    })
+  })
+
+  test("doesn't run the task again before the timeout when it fails", async () => {
+    await inTemporaryDirectory(async (cwd) => {
+      // Given
+      const config = new LocalStorage<any>({cwd})
+      await expect(
+        runAtMinimumInterval(
+          key,
+          {days: 1},
+          async () => {
+            throw new Error('The task failed')
+          },
+          config,
+        ),
+      ).rejects.toThrow('The task failed')
+
+      // When
+      let taskRan = false
+      const got = await runAtMinimumInterval(
+        key,
+        {days: 1},
+        async () => {
+          taskRan = true
+        },
+        config,
+      )
+
+      // Then
+      expect(got).toBe(false)
+      expect(taskRan).toBe(false)
     })
   })
 })
