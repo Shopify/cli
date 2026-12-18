@@ -57,6 +57,8 @@ export type MetafieldOwnerType =
   | 'DISCOUNT'
   /** The draft order metafield owner type. */
   | 'DRAFTORDER'
+  /** The exchange line item metafield owner type. */
+  | 'EXCHANGE_LINE_ITEM'
   /** The Fulfillment Constraint Rule metafield owner type. */
   | 'FULFILLMENT_CONSTRAINT_RULE'
   /** The GiftCardTransaction metafield owner type. */
@@ -69,6 +71,8 @@ export type MetafieldOwnerType =
   | 'MEDIA_IMAGE'
   /** The Order metafield owner type. */
   | 'ORDER'
+  /** The order line item metafield owner type. */
+  | 'ORDER_LINE_ITEM'
   /** The Order Routing Location Rule metafield owner type. */
   | 'ORDER_ROUTING_LOCATION_RULE'
   /** The Page metafield owner type. */
