@@ -1,8 +1,73 @@
 import {SessionsSchema} from './schema.js'
-import {getSessions, removeCurrentSessionId, removeSessions, setSessions} from '../conf-store.js'
+import {
+  getCurrentSessionId,
+  getSessionStoreLockPath,
+  getSessions,
+  removeCurrentSessionId,
+  removeSessions,
+  setCurrentSessionId,
+  setSessions,
+} from '../conf-store.js'
 import {identityFqdn} from '../../../public/node/context/fqdn.js'
 import {AbortError} from '../../../public/node/error.js'
+import lockfile from 'proper-lockfile'
 import type {Session, Sessions} from './schema.js'
+
+const SESSION_STORE_LOCK_RETRIES = {
+  retries: 360,
+  factor: 1.2,
+  minTimeout: 25,
+  maxTimeout: 500,
+}
+
+export interface LockedSessionStore {
+  fetch(): Promise<Sessions | undefined>
+  getCurrentSessionId(): string | undefined
+  setCurrentSessionId(sessionId: string): void
+  remove(): Promise<void>
+  removeSession(fqdn: string, rejectedSession: Session): Promise<boolean>
+  updateSession(
+    fqdn: string,
+    userId: string,
+    update: (existing: Session | undefined) => Session | undefined,
+  ): Promise<Session | undefined>
+}
+
+/**
+ * Runs a session-store operation while holding a lock shared by all CLI processes.
+ * @param operation - The operation to run while the store is locked.
+ * @param lockPath - The lock target. This parameter is exposed for isolated tests.
+ * @returns The operation result.
+ */
+export async function withSessionStoreLock<T>(
+  operation: (store: LockedSessionStore) => Promise<T>,
+  lockPath = getSessionStoreLockPath(),
+): Promise<T> {
+  const release = await lockfile.lock(lockPath, {retries: SESSION_STORE_LOCK_RETRIES})
+
+  let result: T
+  try {
+    result = await operation({
+      fetch: fetchUnlocked,
+      getCurrentSessionId,
+      setCurrentSessionId,
+      remove: removeUnlocked,
+      removeSession: removeSessionUnlocked,
+      updateSession: updateSessionUnlocked,
+    })
+  } catch (error) {
+    try {
+      await release()
+      // eslint-disable-next-line no-catch-all/no-catch-all
+    } catch {
+      // Preserve the operation error if releasing the lock also fails.
+    }
+    throw error
+  }
+
+  await release()
+  return result
+}
 
 function writeSessions(sessions: Sessions) {
   setSessions(JSON.stringify(sessions))
@@ -15,6 +80,10 @@ export class UnreadableSessionStoreError extends AbortError {
 }
 
 export async function fetch(): Promise<Sessions | undefined> {
+  return withSessionStoreLock((store) => store.fetch())
+}
+
+async function fetchUnlocked(): Promise<Sessions | undefined> {
   const content = getSessions()
 
   if (!content) {
@@ -38,14 +107,22 @@ export async function fetch(): Promise<Sessions | undefined> {
 }
 
 export async function remove() {
+  await withSessionStoreLock((store) => store.remove())
+}
+
+async function removeUnlocked() {
   removeSessions()
   removeCurrentSessionId()
 }
 
 export async function removeSession(fqdn: string, rejectedSession: Session): Promise<boolean> {
+  return withSessionStoreLock((store) => store.removeSession(fqdn, rejectedSession))
+}
+
+async function removeSessionUnlocked(fqdn: string, rejectedSession: Session): Promise<boolean> {
   let sessions: Sessions | undefined
   try {
-    sessions = await fetch()
+    sessions = await fetchUnlocked()
   } catch (error) {
     if (error instanceof UnreadableSessionStoreError) return false
     throw error
@@ -75,7 +152,15 @@ export async function updateSession(
   userId: string,
   update: (existing: Session | undefined) => Session | undefined,
 ): Promise<Session | undefined> {
-  const sessions = (await fetch()) ?? {}
+  return withSessionStoreLock((store) => store.updateSession(fqdn, userId, update))
+}
+
+async function updateSessionUnlocked(
+  fqdn: string,
+  userId: string,
+  update: (existing: Session | undefined) => Session | undefined,
+): Promise<Session | undefined> {
+  const sessions = (await fetchUnlocked()) ?? {}
   const next = update(sessions[fqdn]?.[userId])
   if (!next) return undefined
   writeSessions({...sessions, [fqdn]: {...sessions[fqdn], [userId]: next}})

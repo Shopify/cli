@@ -14,7 +14,7 @@ import * as sessionStore from './session/store.js'
 import {pollForDeviceAuthorization, requestDeviceAuthorization} from './session/device-authorization.js'
 import {automationTokenAuthMethod, automationTokenVariablesProblem} from './session/automation-token.js'
 import {isThemeAccessSession} from './api/rest.js'
-import {getCurrentSessionId, setCurrentSessionId} from './conf-store.js'
+import {getCurrentSessionId} from './conf-store.js'
 import {UserEmailQueryString, UserEmailQuery} from './api/graphql/business-platform-destinations/user-email.js'
 import {outputContent, outputToken, outputDebug, outputCompleted} from '../../public/node/output.js'
 import {themeToken} from '../../public/node/context/local.js'
@@ -366,8 +366,10 @@ async function executeCompleteFlowAndSave(
   existingAlias?: string,
 ): Promise<Session> {
   const loggedInSession = await executeCompleteFlow(applications, existingAlias)
-  await sessionStore.updateSession(fqdn, loggedInSession.identity.userId, () => loggedInSession)
-  if (!commandSessionId) setCurrentSessionId(loggedInSession.identity.userId)
+  await sessionStore.withSessionStoreLock(async (store) => {
+    await store.updateSession(fqdn, loggedInSession.identity.userId, () => loggedInSession)
+    if (!commandSessionId) store.setCurrentSessionId(loggedInSession.identity.userId)
+  })
   return loggedInSession
 }
 

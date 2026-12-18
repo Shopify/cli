@@ -4,18 +4,31 @@ import {
   remove,
   removeSession,
   updateSession,
+  withSessionStoreLock,
   UnreadableSessionStoreError,
   getSessionAlias,
   setSessionAlias,
   findSessionByAlias,
 } from './store.js'
-import {getSessions, removeSessions, setSessions, removeCurrentSessionId} from '../conf-store.js'
-import {identityFqdn} from '../../../public/node/context/fqdn.js'
 
-import {describe, expect, vi, test, beforeEach} from 'vitest'
+import {
+  getSessionStoreLockPath,
+  getSessions,
+  removeSessions,
+  setSessions,
+  removeCurrentSessionId,
+} from '../conf-store.js'
+import {identityFqdn} from '../../../public/node/context/fqdn.js'
+import {joinPath} from '../../../public/node/path.js'
+
+import {afterAll, beforeEach, describe, expect, vi, test} from 'vitest'
+import {mkdtempSync, rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
 
 vi.mock('../conf-store.js')
 vi.mock('../../../public/node/context/fqdn.js')
+
+const sessionStoreLockPath = mkdtempSync(joinPath(tmpdir(), 'shopify-cli-session-store-'))
 
 const mockSessions: Sessions = {
   'identity.fqdn.com': {
@@ -46,7 +59,10 @@ const mockSessions: Sessions = {
 describe('session store', () => {
   beforeEach(() => {
     vi.mocked(identityFqdn).mockResolvedValue('identity.fqdn.com')
+    vi.mocked(getSessionStoreLockPath).mockReturnValue(sessionStoreLockPath)
   })
+
+  afterAll(() => rmSync(sessionStoreLockPath, {recursive: true, force: true}))
 
   describe('fetch', () => {
     test('returns undefined when no sessions exist', async () => {
@@ -94,16 +110,22 @@ describe('session store', () => {
     test('rethrows non-SyntaxError parse failures without discarding sessions', async () => {
       // Given
       vi.mocked(getSessions).mockReturnValue(JSON.stringify(mockSessions))
-      const parseSpy = vi.spyOn(JSON, 'parse').mockImplementation(() => {
-        throw new Error('unexpected parse failure')
-      })
 
       // Then
-      await expect(fetch()).rejects.toThrow('unexpected parse failure')
+      await expect(
+        withSessionStoreLock(async (store) => {
+          const parseSpy = vi.spyOn(JSON, 'parse').mockImplementationOnce(() => {
+            throw new Error('unexpected parse failure')
+          })
+          try {
+            await store.fetch()
+          } finally {
+            parseSpy.mockRestore()
+          }
+        }),
+      ).rejects.toThrow('unexpected parse failure')
       expect(removeSessions).not.toHaveBeenCalled()
       expect(removeCurrentSessionId).not.toHaveBeenCalled()
-
-      parseSpy.mockRestore()
     })
   })
 
@@ -228,6 +250,30 @@ describe('session store', () => {
       // Then
       expect(saved).toBeUndefined()
       expect(setSessions).not.toHaveBeenCalled()
+    })
+
+    test('serializes concurrent updates so neither account overwrites the other', async () => {
+      // Given
+      let savedSessions = JSON.stringify(mockSessions)
+      vi.mocked(getSessions).mockImplementation(() => savedSessions)
+      vi.mocked(setSessions).mockImplementation((value) => {
+        savedSessions = value
+      })
+
+      // When
+      await Promise.all([
+        updateSession('identity.fqdn.com', 'user1', (existing) =>
+          existing ? {...existing, identity: {...existing.identity, alias: 'Updated work'}} : undefined,
+        ),
+        updateSession('identity.fqdn.com', 'user2', (existing) =>
+          existing ? {...existing, identity: {...existing.identity, alias: 'Updated personal'}} : undefined,
+        ),
+      ])
+
+      // Then
+      const storedSessions = JSON.parse(savedSessions)
+      expect(storedSessions['identity.fqdn.com'].user1.identity.alias).toBe('Updated work')
+      expect(storedSessions['identity.fqdn.com'].user2.identity.alias).toBe('Updated personal')
     })
   })
 
