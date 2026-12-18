@@ -292,8 +292,8 @@ importers:
         specifier: 5.2.0
         version: link:../app
       '@shopify/cli-hydrogen':
-        specifier: 13.1.0
-        version: 13.1.0(@graphql-codegen/cli@6.3.1(@parcel/watcher@2.6.0)(@types/node@22.20.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3))(graphql-config@5.1.6(@types/node@26.1.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3))(graphql@16.14.2)(react-dom@19.2.9(react@18.3.1))(react@18.3.1)(vite@6.4.6(@types/node@26.1.1)(jiti@2.6.1)(sass@1.100.0)(tsx@4.23.1)(yaml@2.9.0))
+        specifier: 13.2.2
+        version: 13.2.2(@graphql-codegen/cli@6.3.1(@parcel/watcher@2.6.0)(@types/node@22.20.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3))(graphql-config@5.1.6(@types/node@26.1.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3))(graphql@16.14.2)(vite@6.4.6(@types/node@26.1.1)(jiti@2.6.1)(sass@1.100.0)(tsx@4.23.1)(yaml@2.9.0))
       '@shopify/cli-kit':
         specifier: 5.2.0
         version: link:../cli-kit
@@ -2327,9 +2327,6 @@ packages:
   '@jsdevtools/ono@7.1.3':
     resolution: {integrity: sha512-4JQNk+3mVzK3xh2rqd6RB4J46qUR19azEHBneZyTZM+c456qOrbbM/5xcR8huNCCcbVt7+UmizG6GuUvPvKUYg==}
 
-  '@juggle/resize-observer@3.4.0':
-    resolution: {integrity: sha512-dfLbk+PwWvFzSxwk3n5ySL0hfBog779o8h68wK/7/APo/7cgyWp5jcXockbxdk5kFRkbeXWm4Fbi9FrdN381sA==}
-
   '@kwsites/file-exists@1.1.1':
     resolution: {integrity: sha512-m9/5YGR18lIwxSFDwfE3oA7bWuq9kdau6ugN4H2rJeyhFQZcG9AgSHkQtSD15a8WvTgfz9aikZMrKPHvbpqFiw==}
 
@@ -3232,13 +3229,13 @@ packages:
   '@shikijs/vscode-textmate@10.0.2':
     resolution: {integrity: sha512-83yeghZ2xxin3Nj8z1NMd/NCuca+gsYXswywDy5bHvwlWL8tpTQmzGeUuHd9FC3E/SBEMvzJRwWEOz5gGes9Qg==}
 
-  '@shopify/cli-hydrogen@13.1.0':
-    resolution: {integrity: sha512-b50fhNdsIuENIO6UX+HEqwv2kGNvu4LQqhqhOzYyWtY5mv4DHIa/pwsvAC3TYxAoReQ5f7ld2h5h4UMUg9LNYQ==}
+  '@shopify/cli-hydrogen@13.2.2':
+    resolution: {integrity: sha512-Zg2poC4pln8xNbzQg39T5GX0hXsqw388pYAH2vng7zgUNunWFwCEdVUCD2CjZc5TczY4B1QmWP3IUcDu9PEQsg==}
     engines: {node: ^22 || ^24}
     hasBin: true
     peerDependencies:
       '@graphql-codegen/cli': ^5.0.2
-      '@react-router/dev': ~7.16.0
+      '@react-router/dev': ~7.18.5
       '@shopify/hydrogen-codegen': 0.3.3
       '@shopify/mini-oxygen': ^3.1.0 || ^4.2.3
       graphql-config: ^5.0.3
@@ -3264,8 +3261,8 @@ packages:
   '@shopify/liquid-html-parser@2.12.3':
     resolution: {integrity: sha512-uW0L1X3HJPCWTI/9aexbXs14raMuBFyrXoCdree2ytybqs5vuqmQ8mNDzCLMuWkiJrbOLwQR6aXnPhBmQcBuOQ==}
 
-  '@shopify/oxygen-cli@4.6.18':
-    resolution: {integrity: sha512-LxJUkHL1Oudxy712XHTBd1se3Gq2w+/FYVyj5rAmyiNSFfbXD3zHWHjB5zbeeFjbRIPhbJW3OgRjJgn7VIo8EA==}
+  '@shopify/oxygen-cli@6.0.2':
+    resolution: {integrity: sha512-7eVksXCL+K37w4XyUZuOhLTmPaKqjY7p3X25tJFl7x8HV0jxdMcDsGtNMJJjQaxFDmOMAxrZAZdz2I/7376zvw==}
     engines: {node: '>=18.12.0'}
     os: [darwin, linux, win32]
     hasBin: true
@@ -6981,12 +6978,6 @@ packages:
   urlpattern-polyfill@10.1.0:
     resolution: {integrity: sha512-IGjKp/o0NL3Bso1PymYURCJxMPNAf/ILOpendP9f5B6e1rTJgdgiOvgfoT8VxCAdY+Wisb9uhGaJJf3yZ2V9nw==}
 
-  use-resize-observer@9.1.0:
-    resolution: {integrity: sha512-R25VqO9Wb3asSD4eqtcxk8sJalvIOYBqS8MNZlpDSQ4l4xMQxC/J7Id9HoTqPq8FwULIn0PVW+OAqF2dyYbjow==}
-    peerDependencies:
-      react: 16.8.0 - 18
-      react-dom: 16.8.0 - 18
-
   util-deprecate@1.0.2:
     resolution: {integrity: sha512-EPD5q1uXyFxJpCrLnCc1nHnq3gOa6DZBocAIiI2TaSCA7VCJ1UJDMagCzIkXNsUYfD1daK//LTEQ8xiIbrHtcw==}
 
@@ -9192,8 +9183,6 @@ snapshots:
 
   '@jsdevtools/ono@7.1.3': {}
 
-  '@juggle/resize-observer@3.4.0': {}
-
   '@kwsites/file-exists@1.1.1':
     dependencies:
       debug: 4.4.3(supports-color@7.2.0)
@@ -9994,12 +9983,12 @@ snapshots:
 
   '@shikijs/vscode-textmate@10.0.2': {}
 
-  '@shopify/cli-hydrogen@13.1.0(@graphql-codegen/cli@6.3.1(@parcel/watcher@2.6.0)(@types/node@22.20.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3))(graphql-config@5.1.6(@types/node@26.1.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3))(graphql@16.14.2)(react-dom@19.2.9(react@18.3.1))(react@18.3.1)(vite@6.4.6(@types/node@26.1.1)(jiti@2.6.1)(sass@1.100.0)(tsx@4.23.1)(yaml@2.9.0))':
+  '@shopify/cli-hydrogen@13.2.2(@graphql-codegen/cli@6.3.1(@parcel/watcher@2.6.0)(@types/node@22.20.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3))(graphql-config@5.1.6(@types/node@26.1.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3))(graphql@16.14.2)(vite@6.4.6(@types/node@26.1.1)(jiti@2.6.1)(sass@1.100.0)(tsx@4.23.1)(yaml@2.9.0))':
     dependencies:
       '@ast-grep/napi': 0.34.1
       '@oclif/core': 4.8.3
       '@shopify/cli-kit': link:packages/cli-kit
-      '@shopify/oxygen-cli': 4.6.18(@oclif/core@4.8.3)(@shopify/cli-kit@packages+cli-kit)(graphql@16.14.2)
+      '@shopify/oxygen-cli': 6.0.2(@oclif/core@4.8.3)(@shopify/cli-kit@packages+cli-kit)(graphql@16.14.2)
       ansi-escapes: 6.2.1
       chokidar: 3.5.3
       cli-truncate: 4.0.0
@@ -10015,15 +10004,12 @@ snapshots:
       tar-fs: 2.1.4
       tempy: 3.0.0
       ts-morph: 20.0.0
-      use-resize-observer: 9.1.0(react-dom@19.2.9(react@18.3.1))(react@18.3.1)
     optionalDependencies:
       '@graphql-codegen/cli': 6.3.1(@parcel/watcher@2.6.0)(@types/node@22.20.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3)
       graphql-config: 5.1.6(@types/node@26.1.1)(crossws@0.3.5)(graphql@16.14.2)(typescript@5.9.3)
       vite: 6.4.6(@types/node@26.1.1)(jiti@2.6.1)(sass@1.100.0)(tsx@4.23.1)(yaml@2.9.0)
     transitivePeerDependencies:
       - graphql
-      - react
-      - react-dom
 
   '@shopify/generate-docs@1.2.3':
     dependencies:
@@ -10035,7 +10021,7 @@ snapshots:
     dependencies:
       line-column: 1.0.2
 
-  '@shopify/oxygen-cli@4.6.18(@oclif/core@4.8.3)(@shopify/cli-kit@packages+cli-kit)(graphql@16.14.2)':
+  '@shopify/oxygen-cli@6.0.2(@oclif/core@4.8.3)(@shopify/cli-kit@packages+cli-kit)(graphql@16.14.2)':
     dependencies:
       '@bugsnag/core': 8.9.0
       '@bugsnag/js': 8.9.0
@@ -13396,11 +13382,6 @@ snapshots:
       react: 18.3.1
       scheduler: 0.23.2
 
-  react-dom@19.2.9(react@18.3.1):
-    dependencies:
-      react: 18.3.1
-      scheduler: 0.27.0
-
   react-dom@19.2.9(react@19.2.9):
     dependencies:
       react: 19.2.9
@@ -14180,12 +14161,6 @@ snapshots:
       tslib: 2.8.1
 
   urlpattern-polyfill@10.1.0: {}
-
-  use-resize-observer@9.1.0(react-dom@19.2.9(react@18.3.1))(react@18.3.1):
-    dependencies:
-      '@juggle/resize-observer': 3.4.0
-      react: 18.3.1
-      react-dom: 19.2.9(react@18.3.1)
 
   util-deprecate@1.0.2: {}
 

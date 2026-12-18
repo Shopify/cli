@@ -62,8 +62,6 @@
 * [`shopify hydrogen env list`](#shopify-hydrogen-env-list)
 * [`shopify hydrogen env pull`](#shopify-hydrogen-env-pull)
 * [`shopify hydrogen env push`](#shopify-hydrogen-env-push)
-* [`shopify hydrogen generate route ROUTENAME`](#shopify-hydrogen-generate-route-routename)
-* [`shopify hydrogen generate routes`](#shopify-hydrogen-generate-routes)
 * [`shopify hydrogen init`](#shopify-hydrogen-init)
 * [`shopify hydrogen link`](#shopify-hydrogen-link)
 * [`shopify hydrogen list`](#shopify-hydrogen-list)
@@ -12001,7 +11999,7 @@ DESCRIPTION
 
 ## `shopify hydrogen build`
 
-Builds a Hydrogen storefront for production. The client and app worker files are compiled to a `/dist` folder in your Hydrogen project directory.
+Builds a Hydrogen storefront for production. The client and app worker files are compiled to a `/dist` folder in your Hydrogen project directory. With `--json --watch`, emits JSONL lifecycle and build records to stdout and diagnostics to stderr until stopped.
 
 ```
 USAGE
@@ -12071,40 +12069,166 @@ FLAGS
 
 DESCRIPTION
   Builds a Hydrogen storefront for production. The client and app worker files are compiled to a `/dist` folder in your
-  Hydrogen project directory.
+  Hydrogen project directory. With `--json --watch`, emits JSONL lifecycle and build records to stdout and diagnostics
+  to stderr until stopped.
 
   Use `--json-schema` to print the result, error, and event schemas.
 
-  Output from `--json` conforms to the `HydrogenBuildResult` schema.
+  Output from `--json` conforms to the `HydrogenBuildOutput` schema.
 
   ```json
   {
-    "type": "object",
-    "properties": {
-      "directory": {
-        "$ref": "#/definitions/AbsolutePath"
+    "anyOf": [
+      {
+        "$ref": "#/definitions/HydrogenBuildResult"
       },
-      "clientDirectory": {
-        "$ref": "#/definitions/AbsolutePath"
-      },
-      "serverDirectory": {
-        "$ref": "#/definitions/AbsolutePath"
-      },
-      "serverPath": {
-        "$ref": "#/definitions/AbsolutePath"
+      {
+        "$ref": "#/definitions/HydrogenBuildWatchRecord"
       }
-    },
-    "required": [
-      "directory",
-      "clientDirectory",
-      "serverDirectory",
-      "serverPath"
     ],
-    "additionalProperties": false,
-    "title": "HydrogenBuildResult",
+    "title": "HydrogenBuildOutput",
     "definitions": {
-      "AbsolutePath": {
-        "type": "string"
+      "HydrogenBuildResult": {
+        "type": "object",
+        "properties": {
+          "directory": {
+            "type": "string"
+          },
+          "clientDirectory": {
+            "$ref": "#/definitions/HydrogenBuildResult/properties/directory"
+          },
+          "serverDirectory": {
+            "$ref": "#/definitions/HydrogenBuildResult/properties/directory"
+          },
+          "serverPath": {
+            "$ref": "#/definitions/HydrogenBuildResult/properties/directory"
+          }
+        },
+        "required": [
+          "directory",
+          "clientDirectory",
+          "serverDirectory",
+          "serverPath"
+        ],
+        "additionalProperties": false
+      },
+      "HydrogenBuildWatchRecord": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "watch-started"
+              },
+              "directory": {
+                "$ref": "#/definitions/HydrogenBuildResult/properties/directory"
+              }
+            },
+            "required": [
+              "type",
+              "directory"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "build-started"
+              },
+              "cycle": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "type",
+              "cycle"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "build-completed"
+              },
+              "cycle": {
+                "$ref": "#/definitions/HydrogenBuildWatchRecord/anyOf/1/properties/cycle"
+              },
+              "directory": {
+                "$ref": "#/definitions/HydrogenBuildResult/properties/directory"
+              },
+              "clientDirectory": {
+                "$ref": "#/definitions/HydrogenBuildResult/properties/directory"
+              },
+              "serverDirectory": {
+                "$ref": "#/definitions/HydrogenBuildResult/properties/directory"
+              },
+              "serverPath": {
+                "$ref": "#/definitions/HydrogenBuildResult/properties/directory"
+              }
+            },
+            "required": [
+              "type",
+              "cycle",
+              "directory",
+              "clientDirectory",
+              "serverDirectory",
+              "serverPath"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "build-failed"
+              },
+              "cycle": {
+                "$ref": "#/definitions/HydrogenBuildWatchRecord/anyOf/1/properties/cycle"
+              },
+              "error": {
+                "type": "object",
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  },
+                  "tryMessage": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "message"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "type",
+              "cycle",
+              "error"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "watch-stopped"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "$schema": "http://json-schema.org/draft-07/schema#"
@@ -12189,7 +12313,7 @@ DESCRIPTION
 
 ## `shopify hydrogen codegen`
 
-Automatically generates GraphQL types for your project’s Storefront API queries.
+Automatically generates GraphQL types for your project’s Storefront API queries. With `--json --watch`, emits JSONL lifecycle and generation records to stdout and diagnostics to stderr until stopped.
 
 ```
 USAGE
@@ -12228,45 +12352,164 @@ FLAGS
       Watch the project for changes to update types on file save.
 
 DESCRIPTION
-  Automatically generates GraphQL types for your project’s Storefront API queries.
+  Automatically generates GraphQL types for your project’s Storefront API queries. With `--json --watch`, emits JSONL
+  lifecycle and generation records to stdout and diagnostics to stderr until stopped.
 
   Use `--json-schema` to print the result, error, and event schemas.
 
-  Output from `--json` conforms to the `HydrogenCodegenResult` schema.
+  Output from `--json` conforms to the `HydrogenCodegenOutput` schema.
 
   ```json
   {
-    "type": "object",
-    "properties": {
-      "files": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "path": {
-              "type": "string"
-            },
-            "sources": {
-              "type": "array",
-              "items": {
-                "type": "string"
+    "anyOf": [
+      {
+        "$ref": "#/definitions/HydrogenCodegenResult"
+      },
+      {
+        "$ref": "#/definitions/HydrogenCodegenWatchRecord"
+      }
+    ],
+    "title": "HydrogenCodegenOutput",
+    "definitions": {
+      "HydrogenCodegenResult": {
+        "type": "object",
+        "properties": {
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Source patterns from the GraphQL codegen configuration."
+                }
               },
-              "description": "Source patterns from the GraphQL codegen configuration."
+              "required": [
+                "path",
+                "sources"
+              ],
+              "additionalProperties": false
             }
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "additionalProperties": false
+      },
+      "HydrogenCodegenWatchRecord": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "watch-started"
+              },
+              "directory": {
+                "$ref": "#/definitions/HydrogenCodegenResult/properties/files/items/properties/path"
+              }
+            },
+            "required": [
+              "type",
+              "directory"
+            ],
+            "additionalProperties": false
           },
-          "required": [
-            "path",
-            "sources"
-          ],
-          "additionalProperties": false
-        }
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "generation-started"
+              },
+              "cycle": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "type",
+              "cycle"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "generation-completed"
+              },
+              "cycle": {
+                "$ref": "#/definitions/HydrogenCodegenWatchRecord/anyOf/1/properties/cycle"
+              },
+              "files": {
+                "$ref": "#/definitions/HydrogenCodegenResult/properties/files"
+              }
+            },
+            "required": [
+              "type",
+              "cycle",
+              "files"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "generation-failed"
+              },
+              "cycle": {
+                "$ref": "#/definitions/HydrogenCodegenWatchRecord/anyOf/1/properties/cycle"
+              },
+              "error": {
+                "type": "object",
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  },
+                  "tryMessage": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "message"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "type",
+              "cycle",
+              "error"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "watch-stopped"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false
+          }
+        ]
       }
     },
-    "required": [
-      "files"
-    ],
-    "additionalProperties": false,
-    "title": "HydrogenCodegenResult",
     "$schema": "http://json-schema.org/draft-07/schema#"
   }
   ```
@@ -12369,14 +12612,18 @@ DESCRIPTION
 
 ## `shopify hydrogen debug cpu`
 
-Builds and profiles the server startup time the app.
+Builds the app and runs the resulting code to profile the server startup time, watching for changes. This command can be used to "debug slow app startup times" (https://shopify.dev/docs/custom-storefronts/hydrogen/debugging/cpu-startup) that cause failed deployments in Oxygen.
 
 ```
 USAGE
-  $ shopify hydrogen debug cpu [--entry <value>] [--json-schema] [--no-color] [--no-input] [--output <value>] [--path
-    <value>] [--verbose]
+  $ shopify hydrogen debug cpu [--entry <value>] [-j] [--json-schema] [--no-color] [--no-input] [--output <value>]
+    [--path <value>] [--verbose]
 
 FLAGS
+  -j, --json
+      Output the result as JSON. Automatically disables color output.
+      [env: SHOPIFY_FLAG_JSON]
+
   --entry=<value>
       Entry file for the worker. Defaults to `./server`.
       [env: SHOPIFY_HYDROGEN_FLAG_ENTRY]
@@ -12405,7 +12652,223 @@ FLAGS
       [env: SHOPIFY_FLAG_VERBOSE]
 
 DESCRIPTION
-  Builds and profiles the server startup time the app.
+  Builds the app and runs the resulting code to profile the server startup time, watching for changes. This command can
+  be used to "debug slow app startup times" (https://shopify.dev/docs/custom-storefronts/hydrogen/debugging/cpu-startup)
+  that cause failed deployments in Oxygen.
+
+  The profiling results are written to a `.cpuprofile` file that can be viewed with certain tools such as "Flame Chart
+  Visualizer for Visual Studio Code"
+  (https://marketplace.visualstudio.com/items?itemName=ms-vscode.vscode-js-profile-flame).
+
+  With `--json`, emits JSONL lifecycle, build, and profile records to stdout and diagnostics to stderr until stopped.
+  Failed records include `error.message` and may include `error.tryMessage` with recovery guidance; JSON consumers
+  should read both fields. The native profile file format is unchanged.
+
+  Use `--json-schema` to print the result, error, and event schemas.
+
+  Output from `--json` conforms to the `HydrogenCpuWatchRecord` schema.
+
+  ```json
+  {
+    "$ref": "#/definitions/HydrogenCpuWatchRecord",
+    "title": "HydrogenCpuWatchRecord",
+    "definitions": {
+      "HydrogenCpuWatchRecord": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "watch-started"
+              },
+              "directory": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "directory"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "build-started"
+              },
+              "cycle": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "type",
+              "cycle"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "build-completed"
+              },
+              "cycle": {
+                "$ref": "#/definitions/HydrogenCpuWatchRecord/anyOf/1/properties/cycle"
+              },
+              "directory": {
+                "$ref": "#/definitions/HydrogenCpuWatchRecord/anyOf/0/properties/directory"
+              },
+              "clientDirectory": {
+                "$ref": "#/definitions/HydrogenCpuWatchRecord/anyOf/0/properties/directory"
+              },
+              "serverDirectory": {
+                "$ref": "#/definitions/HydrogenCpuWatchRecord/anyOf/0/properties/directory"
+              },
+              "serverPath": {
+                "$ref": "#/definitions/HydrogenCpuWatchRecord/anyOf/0/properties/directory"
+              }
+            },
+            "required": [
+              "type",
+              "cycle",
+              "directory",
+              "clientDirectory",
+              "serverDirectory",
+              "serverPath"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "build-failed"
+              },
+              "cycle": {
+                "$ref": "#/definitions/HydrogenCpuWatchRecord/anyOf/1/properties/cycle"
+              },
+              "error": {
+                "type": "object",
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  },
+                  "tryMessage": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "message"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "type",
+              "cycle",
+              "error"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "watch-stopped"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "profile-started"
+              },
+              "cycle": {
+                "$ref": "#/definitions/HydrogenCpuWatchRecord/anyOf/1/properties/cycle"
+              }
+            },
+            "required": [
+              "type",
+              "cycle"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "profile-completed"
+              },
+              "cycle": {
+                "$ref": "#/definitions/HydrogenCpuWatchRecord/anyOf/1/properties/cycle"
+              },
+              "path": {
+                "$ref": "#/definitions/HydrogenCpuWatchRecord/anyOf/0/properties/directory"
+              },
+              "format": {
+                "type": "string",
+                "const": "cpuprofile"
+              },
+              "totalTimeMs": {
+                "type": "number",
+                "minimum": 0
+              },
+              "totalScriptTimeMs": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "type",
+              "cycle",
+              "path",
+              "format",
+              "totalTimeMs",
+              "totalScriptTimeMs"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "profile-failed"
+              },
+              "cycle": {
+                "$ref": "#/definitions/HydrogenCpuWatchRecord/anyOf/1/properties/cycle"
+              },
+              "error": {
+                "$ref": "#/definitions/HydrogenCpuWatchRecord/anyOf/3/properties/error"
+              }
+            },
+            "required": [
+              "type",
+              "cycle",
+              "error"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    },
+    "$schema": "http://json-schema.org/draft-07/schema#"
+  }
+  ```
 ```
 
 ## `shopify hydrogen deploy`
@@ -12417,8 +12880,8 @@ USAGE
   $ shopify hydrogen deploy [--assets-dir <value>] [--auth-bypass-token-duration <value> --auth-bypass-token]
     [--build-command <value>] [--entry <value>] [--env <value> | --env-branch <value>] [--env-file <value>] [-f]
     [--force-client-sourcemap] [-j] [--json-output] [--json-schema] [--lockfile-check] [--metadata-description <value>]
-    [--metadata-user <value>] [--no-color] [--no-input] [--no-verify] [--path <value>] [--preview] [-s <value>] [-t
-    <value>] [--verbose] [--worker-dir <value>]
+    [--metadata-user <value>] [--no-color] [--no-input] [--path <value>] [--preview] [-s <value>] [-t <value>]
+    [--verbose] [--worker-dir <value>]
 
 FLAGS
   -f, --force
@@ -12505,9 +12968,6 @@ FLAGS
       Disable interactive prompts and browser authentication.
       [env: SHOPIFY_FLAG_NO_INPUT]
 
-  --no-verify
-      Skip the routability verification step after deployment.
-
   --path=<value>
       The path to the directory of the Hydrogen storefront. Defaults to the current directory where the command is run.
       [env: SHOPIFY_HYDROGEN_FLAG_PATH]
@@ -12592,16 +13052,20 @@ DESCRIPTION
 
 ## `shopify hydrogen dev`
 
-Runs Hydrogen storefront in an Oxygen worker for development.
+Runs a Hydrogen storefront in a local runtime that emulates an Oxygen worker for development.
 
 ```
 USAGE
   $ shopify hydrogen dev [--codegen-config-path <value> --codegen] [--customer-account-push] [--debug]
     [--disable-deps-optimizer] [--disable-version-check] [--disable-virtual-routes] [--entry <value>] [--env <value> |
-    --env-branch <value>] [--env-file <value>] [--host] [--inspector-port <value>] [--json-schema] [--no-color]
+    --env-branch <value>] [--env-file <value>] [--host] [--inspector-port <value>] [-j] [--json-schema] [--no-color]
     [--no-input] [--path <value>] [--port <value>] [--verbose]
 
 FLAGS
+  -j, --json
+      Output the result as JSON. Automatically disables color output.
+      [env: SHOPIFY_FLAG_JSON]
+
   --codegen
       Automatically generates GraphQL types for your project’s Storefront API queries.
 
@@ -12675,7 +13139,102 @@ FLAGS
       [env: SHOPIFY_HYDROGEN_FLAG_VERBOSE]
 
 DESCRIPTION
-  Runs Hydrogen storefront in an Oxygen worker for development.
+  Runs a Hydrogen storefront in a local runtime that emulates an Oxygen worker for development.
+
+  If your project is "linked" (https://shopify.dev/docs/api/shopify-cli/hydrogen/hydrogen-link) to a Hydrogen
+  storefront, then its environment variables will be loaded with the runtime.
+
+  Session status and JSONL logs are stored in your project's `.shopify/dev/` directory. The instance JSON includes the
+  PID, session ID, `logFile`, and `details.urls`. Status becomes `running` when the server is ready.
+
+  Only one dev session can run for the same project, environment, environment branch, and environment file, even with a
+  different port. Shutdown removes the instance and lock files and retains the log. The log resets on each run.
+
+  Use `--json` to stream the same JSONL records to stdout. Readiness URLs appear in the `Ready: ...` message and
+  `details.urls`. Diagnostics use stderr. Fatal errors write the standard JSON error envelope to stdout and exit
+  nonzero; they are excluded from the session log. There is no final success result. JSON output does not disable
+  prompts; use `--no-input` to disable interactivity.
+
+  Use `--json-schema` to print the result, error, and event schemas.
+
+  Output from `--json` conforms to the `HydrogenDevLogEntry` schema.
+
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "timestamp": {
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+        "description": "A UTC ISO 8601 instant with whole seconds and the Z timezone marker."
+      },
+      "source": {
+        "type": "string",
+        "description": "What produced the line, for example a process prefix like web or extensions, when needed."
+      },
+      "level": {
+        "type": "string",
+        "enum": [
+          "debug",
+          "info",
+          "warning",
+          "error"
+        ]
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "timestamp",
+      "message"
+    ],
+    "additionalProperties": false,
+    "title": "HydrogenDevLogEntry",
+    "definitions": {
+      "HydrogenRuntimeDetails": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environmentBranch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "envFile": {
+            "type": "string"
+          },
+          "urls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "watch": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "environment",
+          "environmentBranch",
+          "envFile",
+          "urls",
+          "watch"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "$schema": "http://json-schema.org/draft-07/schema#"
+  }
+  ```
 ```
 
 ## `shopify hydrogen env list`
@@ -13235,286 +13794,6 @@ DESCRIPTION
         ],
         "additionalProperties": false,
         "description": "Metadata only: variable spelling is preserved and values are never included. Unknown metadata is omitted."
-      }
-    },
-    "$schema": "http://json-schema.org/draft-07/schema#"
-  }
-  ```
-```
-
-## `shopify hydrogen generate route ROUTENAME`
-
-Generates a set of default routes from the starter template.
-
-```
-USAGE
-  $ shopify hydrogen generate route ROUTENAME [--adapter <value>] [-f] [-j] [--json-schema] [--locale-param <value>]
-    [--no-color] [--no-input] [--path <value>] [--typescript] [--verbose]
-
-ARGUMENTS
-  ROUTENAME  (home|page|cart|products|collections|policies|blogs|account|search|robots|sitemap|all) The route to
-             generate. One of home,page,cart,products,collections,policies,blogs,account,search,robots,sitemap,all.
-
-FLAGS
-  -f, --force
-      Overwrites the destination directory and files if they already exist.
-      [env: SHOPIFY_HYDROGEN_FLAG_FORCE]
-
-  -j, --json
-      Output the result as JSON. Automatically disables color output.
-      [env: SHOPIFY_FLAG_JSON]
-
-  --adapter=<value>
-      React Router adapter used in the route. The default is `react-router`.
-      [env: SHOPIFY_HYDROGEN_FLAG_ADAPTER]
-
-  --json-schema
-      Print the command's JSON schemas.
-      [env: SHOPIFY_FLAG_JSON_SCHEMA]
-
-  --locale-param=<value>
-      The param name in Remix routes for the i18n locale, if any. Example: `locale` becomes ($locale).
-      [env: SHOPIFY_HYDROGEN_FLAG_ADAPTER]
-
-  --no-color
-      Disable color output.
-      [env: SHOPIFY_FLAG_NO_COLOR]
-
-  --no-input
-      Disable interactive prompts and browser authentication.
-      [env: SHOPIFY_FLAG_NO_INPUT]
-
-  --path=<value>
-      The path to the directory of the Hydrogen storefront. Defaults to the current directory where the command is run.
-      [env: SHOPIFY_HYDROGEN_FLAG_PATH]
-
-  --typescript
-      Generate TypeScript files
-      [env: SHOPIFY_HYDROGEN_FLAG_TYPESCRIPT]
-
-  --verbose
-      Increase the verbosity of the output. May include sensitive data.
-      [env: SHOPIFY_FLAG_VERBOSE]
-
-DESCRIPTION
-  Generates a set of default routes from the starter template.
-
-  Use `--json-schema` to print the result, error, and event schemas.
-
-  Output from `--json` conforms to the `HydrogenGenerateRoutesResult` schema.
-
-  ```json
-  {
-    "type": "object",
-    "properties": {
-      "status": {
-        "type": "string",
-        "enum": [
-          "success",
-          "skipped"
-        ]
-      },
-      "changed": {
-        "type": "boolean"
-      },
-      "routes": {
-        "type": "array",
-        "items": {
-          "$ref": "#/definitions/Route"
-        }
-      },
-      "routeGroups": {
-        "type": "object",
-        "additionalProperties": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "isTypescript": {
-        "type": "boolean"
-      }
-    },
-    "required": [
-      "status",
-      "changed",
-      "routes",
-      "routeGroups",
-      "isTypescript"
-    ],
-    "additionalProperties": false,
-    "title": "HydrogenGenerateRoutesResult",
-    "definitions": {
-      "Route": {
-        "type": "object",
-        "properties": {
-          "sourceRoute": {
-            "type": "string"
-          },
-          "destinationRoute": {
-            "type": "string"
-          },
-          "operation": {
-            "type": "string",
-            "enum": [
-              "created",
-              "skipped",
-              "replaced"
-            ]
-          },
-          "skipReason": {
-            "type": "string",
-            "enum": [
-              "declined",
-              "exists"
-            ]
-          }
-        },
-        "required": [
-          "sourceRoute",
-          "destinationRoute",
-          "operation"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "$schema": "http://json-schema.org/draft-07/schema#"
-  }
-  ```
-```
-
-## `shopify hydrogen generate routes`
-
-Generates all supported standard shopify routes.
-
-```
-USAGE
-  $ shopify hydrogen generate routes [--adapter <value>] [-f] [-j] [--json-schema] [--locale-param <value>] [--no-color]
-    [--no-input] [--path <value>] [--typescript] [--verbose]
-
-FLAGS
-  -f, --force
-      Overwrites the destination directory and files if they already exist.
-      [env: SHOPIFY_HYDROGEN_FLAG_FORCE]
-
-  -j, --json
-      Output the result as JSON. Automatically disables color output.
-      [env: SHOPIFY_FLAG_JSON]
-
-  --adapter=<value>
-      React Router adapter used in the route. The default is `react-router`.
-      [env: SHOPIFY_HYDROGEN_FLAG_ADAPTER]
-
-  --json-schema
-      Print the command's JSON schemas.
-      [env: SHOPIFY_FLAG_JSON_SCHEMA]
-
-  --locale-param=<value>
-      The param name in Remix routes for the i18n locale, if any. Example: `locale` becomes ($locale).
-      [env: SHOPIFY_HYDROGEN_FLAG_ADAPTER]
-
-  --no-color
-      Disable color output.
-      [env: SHOPIFY_FLAG_NO_COLOR]
-
-  --no-input
-      Disable interactive prompts and browser authentication.
-      [env: SHOPIFY_FLAG_NO_INPUT]
-
-  --path=<value>
-      The path to the directory of the Hydrogen storefront. Defaults to the current directory where the command is run.
-      [env: SHOPIFY_HYDROGEN_FLAG_PATH]
-
-  --typescript
-      Generate TypeScript files
-      [env: SHOPIFY_HYDROGEN_FLAG_TYPESCRIPT]
-
-  --verbose
-      Increase the verbosity of the output. May include sensitive data.
-      [env: SHOPIFY_FLAG_VERBOSE]
-
-DESCRIPTION
-  Generates all supported standard shopify routes.
-
-  Use `--json-schema` to print the result, error, and event schemas.
-
-  Output from `--json` conforms to the `HydrogenGenerateRoutesResult` schema.
-
-  ```json
-  {
-    "type": "object",
-    "properties": {
-      "status": {
-        "type": "string",
-        "enum": [
-          "success",
-          "skipped"
-        ]
-      },
-      "changed": {
-        "type": "boolean"
-      },
-      "routes": {
-        "type": "array",
-        "items": {
-          "$ref": "#/definitions/Route"
-        }
-      },
-      "routeGroups": {
-        "type": "object",
-        "additionalProperties": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "isTypescript": {
-        "type": "boolean"
-      }
-    },
-    "required": [
-      "status",
-      "changed",
-      "routes",
-      "routeGroups",
-      "isTypescript"
-    ],
-    "additionalProperties": false,
-    "title": "HydrogenGenerateRoutesResult",
-    "definitions": {
-      "Route": {
-        "type": "object",
-        "properties": {
-          "sourceRoute": {
-            "type": "string"
-          },
-          "destinationRoute": {
-            "type": "string"
-          },
-          "operation": {
-            "type": "string",
-            "enum": [
-              "created",
-              "skipped",
-              "replaced"
-            ]
-          },
-          "skipReason": {
-            "type": "string",
-            "enum": [
-              "declined",
-              "exists"
-            ]
-          }
-        },
-        "required": [
-          "sourceRoute",
-          "destinationRoute",
-          "operation"
-        ],
-        "additionalProperties": false
       }
     },
     "$schema": "http://json-schema.org/draft-07/schema#"
@@ -14226,15 +14505,19 @@ DESCRIPTION
 
 ## `shopify hydrogen preview`
 
-Runs a Hydrogen storefront in an Oxygen worker for production.
+Runs a server in your local development environment that serves your Hydrogen app's production build.
 
 ```
 USAGE
   $ shopify hydrogen preview [--codegen-config-path <value> [--codegen --build]] [--debug] [--entry <value> ] [--env
-    <value> | --env-branch <value>] [--env-file <value>] [--inspector-port <value>] [--json-schema] [--no-color]
+    <value> | --env-branch <value>] [--env-file <value>] [--inspector-port <value>] [-j] [--json-schema] [--no-color]
     [--no-input] [--path <value>] [--port <value>] [--verbose] [--watch ]
 
 FLAGS
+  -j, --json
+      Output the result as JSON. Automatically disables color output.
+      [env: SHOPIFY_FLAG_JSON]
+
   --build
       Builds the app before starting the preview server.
 
@@ -14295,7 +14578,104 @@ FLAGS
       Watches for changes and rebuilds the project.
 
 DESCRIPTION
-  Runs a Hydrogen storefront in an Oxygen worker for production.
+  Runs a server in your local development environment that serves your Hydrogen app's production build.
+
+  Run the "build" (https://shopify.dev/docs/api/shopify-cli/hydrogen/hydrogen-build) command first, or use `--build` to
+  build before starting the server.
+
+  Session status and JSONL logs are stored in your project's `.shopify/dev/` directory. The instance JSON includes the
+  PID, session ID, `logFile`, and `details.urls`. Status becomes `running` when the server is ready.
+
+  Only one preview session can run for the same project, environment, environment branch, and environment file, even
+  with a different port. Shutdown removes the instance and lock files and retains the log. The log resets on each run.
+  Dev and preview use separate sessions. With `--build --watch`, each completed rebuild reloads the worker and adds log
+  messages.
+
+  Use `--json` to stream the same JSONL records to stdout. Readiness URLs appear in the `Ready: ...` message and
+  `details.urls`. Diagnostics use stderr. Fatal errors write the standard JSON error envelope to stdout and exit
+  nonzero; they are excluded from the session log. There is no final success result. JSON output does not disable
+  prompts; use `--no-input` to disable interactivity.
+
+  Use `--json-schema` to print the result, error, and event schemas.
+
+  Output from `--json` conforms to the `HydrogenDevLogEntry` schema.
+
+  ```json
+  {
+    "type": "object",
+    "properties": {
+      "timestamp": {
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$",
+        "description": "A UTC ISO 8601 instant with whole seconds and the Z timezone marker."
+      },
+      "source": {
+        "type": "string",
+        "description": "What produced the line, for example a process prefix like web or extensions, when needed."
+      },
+      "level": {
+        "type": "string",
+        "enum": [
+          "debug",
+          "info",
+          "warning",
+          "error"
+        ]
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "timestamp",
+      "message"
+    ],
+    "additionalProperties": false,
+    "title": "HydrogenDevLogEntry",
+    "definitions": {
+      "HydrogenRuntimeDetails": {
+        "type": "object",
+        "properties": {
+          "environment": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environmentBranch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "envFile": {
+            "type": "string"
+          },
+          "urls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          "watch": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "environment",
+          "environmentBranch",
+          "envFile",
+          "urls",
+          "watch"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "$schema": "http://json-schema.org/draft-07/schema#"
+  }
+  ```
 ```
 
 ## `shopify hydrogen setup`
