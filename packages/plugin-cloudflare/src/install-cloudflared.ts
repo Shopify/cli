@@ -1,17 +1,11 @@
 // Install script for cloudflared, derived from https://github.com/JacobLinCool/node-cloudflared
-import {basename, dirname, joinPath} from '@shopify/cli-kit/node/path'
+import {basename, joinPath} from '@shopify/cli-kit/node/path'
 import {outputDebug} from '@shopify/cli-kit/node/output'
 import {fetch} from '@shopify/cli-kit/node/http'
 import {exec} from '@shopify/cli-kit/node/system'
-import {
-  chmod,
-  fileExistsSync,
-  mkdirSync,
-  renameFile,
-  unlinkFileSync,
-  createFileWriteStream,
-} from '@shopify/cli-kit/node/fs'
-import {fileURLToPath} from 'url'
+import {cacheVendorBinariesDirectory} from '@shopify/cli-kit/node/context/local'
+import {randomUUID} from '@shopify/cli-kit/node/crypto'
+import {chmod, fileExistsSync, mkdir, renameFile, rmdir, createFileWriteStream} from '@shopify/cli-kit/node/fs'
 import util from 'util'
 import {pipeline} from 'stream'
 // eslint-disable-next-line no-restricted-imports
@@ -56,19 +50,23 @@ function getURL(platform = process.platform, arch = process.arch) {
 }
 
 /**
- * Get the path where the binary should be installed.
+ * Get the path where the binary is installed.
  * If the environment variable SHOPIFY_CLI_CLOUDFLARED_PATH is set, use that.
+ * Otherwise it's in the CLI's binary cache, which every installed CLI version and every Node architecture on the
+ * machine shares, so the file name carries the version and the target: a CLI never runs or replaces a cloudflared
+ * that another CLI version or architecture downloaded.
+ *
+ * @param env - The environment variables of the current process.
+ * @param platform - The platform of the current process.
+ * @param arch - The architecture of the current process.
+ * @returns The path of the cloudflared binary.
  */
-function getBinPathTarget(env = process.env, platform = process.platform) {
+export function cloudflaredBinaryPath(env = process.env, platform = process.platform, arch = process.arch) {
   if (env.SHOPIFY_CLI_CLOUDFLARED_PATH) {
     return env.SHOPIFY_CLI_CLOUDFLARED_PATH
   }
-  return joinPath(
-    dirname(fileURLToPath(import.meta.url)),
-    '..',
-    'bin',
-    platform === 'win32' ? 'cloudflared.exe' : 'cloudflared',
-  )
+  const fileName = `cloudflared-${CURRENT_CLOUDFLARE_VERSION}-${platform}-${arch}`
+  return joinPath(cacheVendorBinariesDirectory(), platform === 'win32' ? `${fileName}.exe` : fileName)
 }
 
 export default async function install(env = process.env, platform = process.platform, arch = process.arch) {
@@ -78,32 +76,33 @@ export default async function install(env = process.env, platform = process.plat
   }
 
   const fileUrlPath = getURL(platform, arch)
-  const binTarget = getBinPathTarget(env, platform)
+  const binTarget = cloudflaredBinaryPath(env, platform, arch)
 
-  if (fileExistsSync(binTarget)) {
-    // --version returns an string like "cloudflared version 2023.3.1 (built 2023-03-13-1444 UTC)"
-    try {
-      const versionArray = execFileSync(binTarget, ['--version'], {encoding: 'utf8'}).split(' ')
-      const versionNumber = versionArray.length > 2 ? versionArray[2] : '0.0.0'
-      const needsUpdate = versionIsGreaterThan(CURRENT_CLOUDFLARE_VERSION, versionNumber!)
-      if (!needsUpdate) {
-        outputDebug('cloudflared already installed, skipping')
-        return
-      }
-      // eslint-disable-next-line no-catch-all/no-catch-all
-    } catch {
-      outputDebug('version check failed, reinstalling')
-    }
+  if (installedBinaryIsCurrent(binTarget)) {
+    outputDebug('cloudflared already installed, skipping')
+    return
   }
 
-  if (platform === 'linux') {
-    await installLinux(fileUrlPath, binTarget)
-  } else if (platform === 'darwin') {
-    await installMacos(fileUrlPath, binTarget)
-  } else if (platform === 'win32') {
-    await installWindows(fileUrlPath, binTarget)
-  } else {
-    throw new Error(`Unsupported platform: ${platform}`)
+  await installBinary(fileUrlPath, binTarget, platform)
+}
+
+/**
+ * Whether the cloudflared at `binTarget` runs and is at least the version that this CLI needs.
+ *
+ * @param binTarget - The path of the cloudflared binary.
+ * @returns True when the binary is current.
+ */
+function installedBinaryIsCurrent(binTarget: string): boolean {
+  if (!fileExistsSync(binTarget)) return false
+  // --version returns an string like "cloudflared version 2023.3.1 (built 2023-03-13-1444 UTC)"
+  try {
+    const versionArray = execFileSync(binTarget, ['--version'], {encoding: 'utf8'}).split(' ')
+    const versionNumber = versionArray.length > 2 ? versionArray[2] : '0.0.0'
+    return !versionIsGreaterThan(CURRENT_CLOUDFLARE_VERSION, versionNumber!)
+    // eslint-disable-next-line no-catch-all/no-catch-all
+  } catch {
+    outputDebug('cloudflared version check failed')
+    return false
   }
 }
 
@@ -121,27 +120,42 @@ export function versionIsGreaterThan(versionA: string, versionB: string) {
   return (patchA ?? 0) > (patchB ?? 0)
 }
 
-async function installLinux(file: string, binTarget: string) {
-  await downloadFile(file, binTarget)
-  await chmod(binTarget, '755')
+// Downloads into a directory next to the binary and renames the binary into place only once it's complete. The rename
+// is atomic because both paths are on the same file system, so concurrent CLI processes never see a partial binary.
+async function installBinary(file: string, binTarget: string, platform: string) {
+  const downloadDirectory = `${binTarget}.${randomUUID()}.download`
+  await mkdir(downloadDirectory)
+  try {
+    const downloadedFile = await downloadFile(file, joinPath(downloadDirectory, basename(file)))
+    let binary = downloadedFile
+    if (platform === 'darwin') {
+      await exec('tar', ['-xzf', basename(downloadedFile)], {cwd: downloadDirectory})
+      binary = joinPath(downloadDirectory, 'cloudflared')
+    }
+    if (platform !== 'win32') {
+      await chmod(binary, '755')
+    }
+    await moveIntoPlace(binary, binTarget)
+  } finally {
+    await rmdir(downloadDirectory)
+  }
 }
 
-async function installWindows(file: string, binTarget: string) {
-  await downloadFile(file, binTarget)
-}
-
-async function installMacos(file: string, binTarget: string) {
-  await downloadFile(file, `${binTarget}.tgz`)
-  const filename = basename(`${binTarget}.tgz`)
-  await exec('tar', ['-xzf', filename], {cwd: dirname(binTarget)})
-  unlinkFileSync(`${binTarget}.tgz`)
-  await renameFile(`${dirname(binTarget)}/cloudflared`, binTarget)
+async function moveIntoPlace(binary: string, binTarget: string) {
+  try {
+    await renameFile(binary, binTarget)
+  } catch (error) {
+    // Windows refuses to replace a binary that another CLI process is running. When that process installed a
+    // current binary there, use it; an older one still needs the upgrade, so report the failure.
+    if (installedBinaryIsCurrent(binTarget)) {
+      outputDebug(`Using the cloudflared binary that another process installed at ${binTarget}`)
+      return
+    }
+    throw error
+  }
 }
 
 async function downloadFile(url: string, to: string) {
-  if (!fileExistsSync(dirname(to))) {
-    mkdirSync(dirname(to))
-  }
   const streamPipeline = util.promisify(pipeline)
   const response = await fetch(url, {redirect: 'follow'}, 'slow-request')
   if (!response.ok || !response.body)

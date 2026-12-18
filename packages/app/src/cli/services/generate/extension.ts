@@ -369,13 +369,13 @@ export function getFunctionRuntimeDependencies(templateLanguage: string): Depend
 
 async function changeIndexFileExtension(extensionDirectory: string, fileExtension: SrcFileExtension, renameGlob = '*') {
   const srcFilePaths = await glob(joinPath(extensionDirectory, 'src', renameGlob))
-  const srcFileExensionsToChange = []
+  const srcFileExtensionsToChange = []
 
   for (const srcFilePath of srcFilePaths) {
-    srcFileExensionsToChange.push(moveFile(srcFilePath, `${srcFilePath}.${fileExtension}`))
+    srcFileExtensionsToChange.push(moveFile(srcFilePath, `${srcFilePath}.${fileExtension}`))
   }
 
-  await Promise.all(srcFileExensionsToChange)
+  await Promise.all(srcFileExtensionsToChange)
 }
 
 async function addResolutionOrOverrideIfNeeded(directory: string, extensionFlavor: ExtensionFlavorValue | undefined) {

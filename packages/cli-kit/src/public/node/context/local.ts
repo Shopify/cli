@@ -36,6 +36,17 @@ export function homeDirectory(): string {
 }
 
 /**
+ * Returns the directory where the CLI caches the binaries that it downloads, such as the tools that build and run
+ * functions. It's in the user's cache directory, or in `XDG_CACHE_HOME` when that's an absolute path, so it's shared by every
+ * installed CLI version and kept across upgrades. Name each binary with its version.
+ *
+ * @returns The absolute path to the directory for downloaded binaries. It might not exist yet.
+ */
+export function cacheVendorBinariesDirectory(): string {
+  return pathConstants.directories.cache.vendor.binaries()
+}
+
+/**
  * Memoized value for the verbose check.
  */
 let memoizedIsVerbose: boolean | undefined

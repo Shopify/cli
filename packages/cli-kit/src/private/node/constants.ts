@@ -1,11 +1,17 @@
-import {joinPath} from '../../public/node/path.js'
+import {basename, isAbsolutePath, joinPath} from '../../public/node/path.js'
 import envPaths from 'env-paths'
+import {homedir} from 'os'
 
 const identifier = 'shopify-cli'
 
+// XDG base directories must be absolute, and the CLI ignores a relative one: it would point into the folder that the
+// CLI runs in, where a checkout could supply the binaries that the CLI caches and runs.
 const cacheFolder = () => {
-  if (process.env.XDG_CACHE_HOME) return process.env.XDG_CACHE_HOME
-  return envPaths(identifier).cache
+  const xdgCacheHome = process.env.XDG_CACHE_HOME
+  if (xdgCacheHome && isAbsolutePath(xdgCacheHome)) return xdgCacheHome
+  const cache = envPaths(identifier).cache
+  // On Linux, env-paths builds the folder from XDG_CACHE_HOME too, so it's relative when that is.
+  return isAbsolutePath(cache) ? cache : joinPath(homedir(), '.cache', basename(cache))
 }
 
 export const logsFolder = () => {

@@ -482,6 +482,140 @@ describe('execCommand', () => {
     await expect(got).rejects.toThrowError('Skipped run of unsecure binary command found in the current directory.')
   })
 
+  test('disables execa buffering when both stdout and stderr are Writable streams', async () => {
+    // Given
+    const stream = new Writable({
+      write(_chunk, _encoding, callback) {
+        callback()
+      },
+    })
+    const pipe = vi.fn()
+    const childProcess = Object.assign(Promise.resolve({}), {stdout: {pipe}, stderr: {pipe}})
+    vi.mocked(execa).mockReturnValueOnce(childProcess as any)
+
+    // When
+    await system.exec('cloudflared', ['tunnel'], {stdout: stream, stderr: stream})
+
+    // Then
+    expect(execa).toHaveBeenCalledWith('cloudflared', ['tunnel'], expect.objectContaining({buffer: false}))
+  })
+
+  test('keeps execa buffering enabled when stderr is inherit', async () => {
+    // Given
+    const stream = new Writable({
+      write(_chunk, _encoding, callback) {
+        callback()
+      },
+    })
+    const pipe = vi.fn()
+    const childProcess = Object.assign(Promise.resolve({}), {stdout: {pipe}})
+    vi.mocked(execa).mockReturnValueOnce(childProcess as any)
+
+    // When
+    await system.exec('function-runner', [], {stdout: stream, stderr: 'inherit'})
+
+    // Then
+    expect(execa).toHaveBeenCalledWith('function-runner', [], expect.not.objectContaining({buffer: false}))
+  })
+
+  test.each([0, 1])(
+    'waits for streamed output to finish draining before settling when unbuffered (exit code %s)',
+    async (exitCode) => {
+      // Given
+      const {execa: actualExeca} = await vi.importActual<typeof import('execa')>('execa')
+      vi.mocked(execa).mockImplementationOnce(actualExeca)
+      const chunks: Buffer[] = []
+      const slowSink = () =>
+        new Writable({
+          write(chunk: Buffer, _encoding, callback) {
+            chunks.push(chunk)
+            setImmediate(callback)
+          },
+        })
+      const expected = JSON.stringify({ok: exitCode === 0, padding: 'x'.repeat(150 * 1024)})
+      const targetStream = exitCode === 0 ? 'stdout' : 'stderr'
+      const script = `process.${targetStream}.write(JSON.stringify({ok: ${exitCode === 0}, padding: 'x'.repeat(150 * 1024)})); process.exitCode = ${exitCode}`
+
+      // When
+      const run = system.exec(process.execPath, ['-e', script], {
+        stdout:
+          exitCode === 0
+            ? slowSink()
+            : new Writable({
+                write(_c, _e, cb) {
+                  cb()
+                },
+              }),
+        stderr:
+          exitCode === 1
+            ? slowSink()
+            : new Writable({
+                write(_c, _e, cb) {
+                  cb()
+                },
+              }),
+      })
+
+      if (exitCode === 0) {
+        await run
+      } else {
+        await expect(run).rejects.toThrow()
+      }
+
+      // Then
+      expect(Buffer.concat(chunks).toString()).toBe(expected)
+    },
+  )
+
+  test.each(['end', 'destroy'] as const)(
+    'keeps draining child output and settles when a caller stdout stream calls %s early',
+    async (closeMethod) => {
+      // Given
+      const {execa: actualExeca} = await vi.importActual<typeof import('execa')>('execa')
+      vi.mocked(execa).mockImplementationOnce(actualExeca)
+      let chunksReceived = 0
+      const earlyClosingStdout = new Writable({
+        write(_chunk, _encoding, callback) {
+          chunksReceived += 1
+          callback()
+          if (chunksReceived === 1) {
+            if (closeMethod === 'end') {
+              this.end()
+            } else {
+              this.destroy()
+            }
+          }
+        },
+      })
+      const sinkStderr = new Writable({
+        write(_chunk, _encoding, callback) {
+          callback()
+        },
+      })
+      const script = `process.stdout.write('x'.repeat(1024 * 1024))`
+
+      // When / Then
+      await expect(
+        system.exec(process.execPath, ['-e', script], {
+          stdout: earlyClosingStdout,
+          stderr: sinkStderr,
+        }),
+      ).resolves.toBeUndefined()
+      expect(chunksReceived).toBeGreaterThanOrEqual(1)
+    },
+  )
+
+  test('keeps execa buffering enabled when output streams are not provided', async () => {
+    // Given
+    vi.mocked(execa).mockResolvedValueOnce({} as any)
+
+    // When
+    await system.exec('echo', ['hello'])
+
+    // Then
+    expect(execa).toHaveBeenCalledWith('echo', ['hello'], expect.not.objectContaining({buffer: false}))
+  })
+
   test('safety check and execution agree on the binary (no parser mismatch bypass)', async () => {
     // Given
     // Whatever token the safety check approves must be exactly what execa launches.

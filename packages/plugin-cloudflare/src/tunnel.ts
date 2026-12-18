@@ -1,5 +1,5 @@
 import {TUNNEL_PROVIDER} from './provider.js'
-import install from './install-cloudflared.js'
+import install, {cloudflaredBinaryPath} from './install-cloudflared.js'
 import {
   startTunnel,
   TunnelError,
@@ -10,14 +10,12 @@ import {
 import {err, ok} from '@shopify/cli-kit/node/result'
 import {exec, sleep} from '@shopify/cli-kit/node/system'
 import {AbortController} from '@shopify/cli-kit/node/abort'
-import {joinPath, dirname} from '@shopify/cli-kit/node/path'
 import {outputDebug} from '@shopify/cli-kit/node/output'
 import {isUnitTest} from '@shopify/cli-kit/node/context/local'
 import {BugError} from '@shopify/cli-kit/node/error'
 import {uniq} from '@shopify/cli-kit/common/array'
 
 import {Writable} from 'stream'
-import {fileURLToPath} from 'url'
 
 export default startTunnel({provider: TUNNEL_PROVIDER, action: hookStart})
 
@@ -70,7 +68,8 @@ class TunnelClientInstance implements TunnelClient {
   }
 
   tunnel(retries = 0) {
-    this.abortController = new AbortController()
+    const abortController = new AbortController()
+    this.abortController = abortController
     let resolved = false
 
     if (retries >= MAX_RETRIES) {
@@ -90,7 +89,7 @@ class TunnelClientInstance implements TunnelClient {
     let url: string | undefined
     this.currentStatus = {status: 'starting'}
 
-    setTimeout(() => {
+    const timeout = setTimeout(() => {
       if (!resolved) {
         resolved = true
         const lastErrors = uniq(errors).slice(-5).join('\n')
@@ -103,7 +102,7 @@ class TunnelClientInstance implements TunnelClient {
         } else {
           this.currentStatus = {status: 'error', message: lastErrors, tryMessage: whatToTry()}
         }
-        this.abortController?.abort()
+        abortController.abort()
       }
     }, TUNNEL_TIMEOUT * 1000)
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -111,29 +110,36 @@ class TunnelClientInstance implements TunnelClient {
 
     const customStdout = new Writable({
       write(chunk, _, callback) {
-        outputDebug(chunk.toString())
-        if (resolved) return
-        url ??= findUrl(chunk)
-        if (findConnection(chunk)) connected = true
-        if (connected) {
-          if (url) {
-            resolved = true
-            self.currentStatus = {status: 'connected', url}
-          } else {
-            self.currentStatus = {status: 'error', message: 'Could not start Cloudflare tunnel: URL not found.'}
+        // Keep draining cloudflared's output after connecting without forwarding post-connect logs
+        // (which can include request headers) to CLI verbose output.
+        if (resolved) return callback()
+        for (const line of chunk.toString().split(/(?<=\n)/)) {
+          if (resolved) break
+          outputDebug(line)
+          const lineBuffer = Buffer.from(line)
+          url ??= findUrl(lineBuffer)
+          if (findConnection(lineBuffer)) connected = true
+          if (connected) {
+            if (url) {
+              resolved = true
+              clearTimeout(timeout)
+              self.currentStatus = {status: 'connected', url}
+            } else {
+              self.currentStatus = {status: 'error', message: 'Could not start Cloudflare tunnel: URL not found.'}
+            }
           }
+          const errorMessage = findError(lineBuffer)
+          if (errorMessage) errors.push(errorMessage)
         }
-        const errorMessage = findError(chunk)
-        if (errorMessage) errors.push(errorMessage)
         callback()
       },
     })
 
     // eslint-disable-next-line @typescript-eslint/no-floating-promises
-    exec(getBinPathTarget(), args, {
+    exec(cloudflaredBinaryPath(), args, {
       stdout: customStdout,
       stderr: customStdout,
-      signal: this.abortController.signal,
+      signal: abortController.signal,
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       externalErrorHandler: async (error: any) => {
         // If already resolved, means that the CLI already received the tunnel URL.
@@ -146,6 +152,10 @@ class TunnelClientInstance implements TunnelClient {
         }
 
         outputDebug(`Cloudflare tunnel crashed: ${error.message}, restarting...`)
+
+        // This attempt is over: its timeout must not abort the retry's tunnel or overwrite its status.
+        resolved = true
+        clearTimeout(timeout)
 
         // wait 1 second before restarting the tunnel, to avoid rate limiting
         if (!isUnitTest()) await sleep(1)
@@ -220,22 +230,6 @@ function cleanCloudflareLog(input: string): string {
 function findConnection(data: Buffer): string | undefined {
   const match = data.toString().match(/(INF Registered tunnel connection|INF Connection)/) ?? undefined
   return match && match[0]
-}
-
-/**
- * Get the path where the binary was installed.
- * If the environment variable SHOPIFY_CLI_CLOUDFLARED_PATH is set, use that.
- */
-function getBinPathTarget() {
-  if (process.env.SHOPIFY_CLI_CLOUDFLARED_PATH) {
-    return process.env.SHOPIFY_CLI_CLOUDFLARED_PATH
-  }
-  return joinPath(
-    dirname(fileURLToPath(import.meta.url)),
-    '..',
-    'bin',
-    process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared',
-  )
 }
 
 function getTunnelDomain() {

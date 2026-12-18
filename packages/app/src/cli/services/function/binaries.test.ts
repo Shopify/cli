@@ -11,6 +11,7 @@ import {
   V2_TRAMPOLINE_VERSION,
 } from './binaries.js'
 import {fetch, Response} from '@shopify/cli-kit/node/http'
+import {cacheVendorBinariesDirectory} from '@shopify/cli-kit/node/context/local'
 import {
   fileExists,
   inTemporaryDirectory,
@@ -40,6 +41,16 @@ vi.mock('@shopify/cli-kit/node/http', async () => {
   }
 })
 
+// The tests download fake binaries, so they must never write to the user's real cache.
+vi.mock('@shopify/cli-kit/node/context/local', async (importActual) => {
+  const actual: any = await importActual()
+  const {mkdtempSync} = await import('node:fs')
+  const {tmpdir} = await import('node:os')
+  const {joinPath, normalizePath} = await import('@shopify/cli-kit/node/path')
+  const binariesDirectory = normalizePath(mkdtempSync(joinPath(tmpdir(), 'cli-binaries-')))
+  return {...actual, cacheVendorBinariesDirectory: () => binariesDirectory}
+})
+
 vi.mock('@shopify/cli-kit/node/fs', async (importActual) => {
   const actual: any = await importActual()
   return {...actual, renameFile: vi.fn(actual.renameFile)}
@@ -50,14 +61,33 @@ async function temporaryDownloads(bin: {path: string}) {
   return files.filter((file) => file.startsWith(`${basename(bin.path)}.`))
 }
 
+function nativeBinaryFileName(name: string, version: string) {
+  const fileName = `${name}-${version}-${process.platform}-${process.arch}`
+  return process.platform === 'win32' ? `${fileName}.exe` : fileName
+}
+
 describe('javy', () => {
   test('properties are set correctly', () => {
     expect(javy.name).toBe('javy')
     expect(javy.version).match(/^\d\.\d\.\d$/)
-    if (process.platform === 'win32') {
-      expect(javy.path).toContain(`javy-${PREFERRED_JAVY_VERSION}.exe`)
-    } else {
-      expect(javy.path).toContain(`javy-${PREFERRED_JAVY_VERSION}`)
+    expect(basename(javy.path)).toBe(nativeBinaryFileName('javy', PREFERRED_JAVY_VERSION))
+  })
+
+  test('is kept in the binary cache, so it survives CLI upgrades', () => {
+    expect(dirname(javy.path)).toBe(cacheVendorBinariesDirectory())
+  })
+
+  test('keeps a separate binary for each architecture that shares the binary cache', () => {
+    const arch = Object.getOwnPropertyDescriptor(process, 'arch')!
+    try {
+      Object.defineProperty(process, 'arch', {...arch, value: 'x64'})
+      const x64Path = javyBinary().path
+      Object.defineProperty(process, 'arch', {...arch, value: 'arm64'})
+      const arm64Path = javyBinary().path
+
+      expect(x64Path).not.toBe(arm64Path)
+    } finally {
+      Object.defineProperty(process, 'arch', arch)
     }
   })
 
@@ -255,6 +285,10 @@ describe('javy-plugin', () => {
     expect(javyPlugin.path).toMatch(/(\/|\\)shopify_functions_javy_v4.wasm$/)
   })
 
+  test('is kept in the binary cache, so it survives CLI upgrades', () => {
+    expect(dirname(javyPlugin.path)).toBe(cacheVendorBinariesDirectory())
+  })
+
   test('downloadUrl returns the correct URL', () => {
     // When
     const url = javyPlugin.downloadUrl('', '')
@@ -284,11 +318,13 @@ describe('functionRunner', () => {
   test('properties are set correctly', () => {
     expect(functionRunner.name).toBe('function-runner')
     expect(functionRunner.version).match(/^\d\.\d\.\d$/)
-    if (process.platform === 'win32') {
-      expect(functionRunner.path).toContain(`function-runner-${PREFERRED_FUNCTION_RUNNER_VERSION}.exe`)
-    } else {
-      expect(functionRunner.path).toContain(`function-runner-${PREFERRED_FUNCTION_RUNNER_VERSION}`)
-    }
+    expect(basename(functionRunner.path)).toBe(
+      nativeBinaryFileName('function-runner', PREFERRED_FUNCTION_RUNNER_VERSION),
+    )
+  })
+
+  test('is kept in the binary cache, so it survives CLI upgrades', () => {
+    expect(dirname(functionRunner.path)).toBe(cacheVendorBinariesDirectory())
   })
 
   describe('downloadUrl returns the correct URL', () => {
@@ -462,9 +498,13 @@ describe('wasm-opt', () => {
   afterEach(() => vi.unstubAllEnvs())
 
   test('properties are set correctly', () => {
-    expect(wasmOpt.name).toBe('wasm-opt.cjs')
     expect(wasmOpt.version).match(/\d.\d.\d$/)
-    expect(wasmOpt.path).toMatch(/(\/|\\)wasm-opt.cjs$/)
+    expect(wasmOpt.name).toBe(`wasm-opt-${wasmOpt.version}.cjs`)
+    expect(basename(wasmOpt.path)).toBe(wasmOpt.name)
+  })
+
+  test('is kept in the binary cache, so it survives CLI upgrades', () => {
+    expect(dirname(wasmOpt.path)).toBe(cacheVendorBinariesDirectory())
   })
 
   test('downloadUrl returns the binaryen tarball from the configured npm registry, without credentials', () => {
@@ -608,21 +648,13 @@ describe('trampoline', () => {
   test('v1 properties are set correctly', () => {
     expect(v1Trampoline.name).toBe('shopify-function-trampoline')
     expect(v1Trampoline.version).match(/1.\d.\d$/)
-    if (process.platform === 'win32') {
-      expect(v1Trampoline.path).toContain(`shopify-function-trampoline-${V1_TRAMPOLINE_VERSION}.exe`)
-    } else {
-      expect(v1Trampoline.path).toContain(`shopify-function-trampoline-${V1_TRAMPOLINE_VERSION}`)
-    }
+    expect(basename(v1Trampoline.path)).toBe(nativeBinaryFileName('shopify-function-trampoline', V1_TRAMPOLINE_VERSION))
   })
 
   test('v2 properties are set correctly', () => {
     expect(v2Trampoline.name).toBe('shopify-function-trampoline')
     expect(v2Trampoline.version).match(/2.\d.\d$/)
-    if (process.platform === 'win32') {
-      expect(v2Trampoline.path).toContain(`shopify-function-trampoline-${V2_TRAMPOLINE_VERSION}.exe`)
-    } else {
-      expect(v2Trampoline.path).toContain(`shopify-function-trampoline-${V2_TRAMPOLINE_VERSION}`)
-    }
+    expect(basename(v2Trampoline.path)).toBe(nativeBinaryFileName('shopify-function-trampoline', V2_TRAMPOLINE_VERSION))
   })
 
   test('downloadUrl returns the correct URL', () => {

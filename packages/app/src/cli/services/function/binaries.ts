@@ -3,6 +3,7 @@ import {joinPath, dirname} from '@shopify/cli-kit/node/path'
 import {chmod, createFileWriteStream, fileExists, mkdir, removeFile, renameFile} from '@shopify/cli-kit/node/fs'
 import {randomUUID} from '@shopify/cli-kit/node/crypto'
 import {outputDebug} from '@shopify/cli-kit/node/output'
+import {cacheVendorBinariesDirectory} from '@shopify/cli-kit/node/context/local'
 import {performActionWithRetryAfterRecovery} from '@shopify/cli-kit/common/retry'
 import {fetch} from '@shopify/cli-kit/node/http'
 import {versionSatisfies} from '@shopify/cli-kit/node/node-package-manager'
@@ -12,7 +13,6 @@ import {pipeline} from 'stream/promises'
 import stream from 'node:stream/promises'
 import fs from 'node:fs'
 import * as gzip from 'node:zlib'
-import {fileURLToPath} from 'node:url'
 
 export const PREFERRED_FUNCTION_RUNNER_VERSION = '9.2.4'
 
@@ -97,13 +97,11 @@ class Executable implements DownloadableBinary {
     this.release = release
     this.supportsWindowsOnArm = supportsWindowsOnArm
 
-    let filename: string
-    // add version to the filename
-    filename = `${name}-${version}`
-    // add .exe if it's windows
-    filename = process.platform === 'win32' ? `${filename}.exe` : filename
+    // Every installed CLI version, and every Node architecture on the machine, shares the cache directory, so the
+    // file name carries the version and the target that the download is for.
+    const filename = `${name}-${version}-${process.platform}-${process.arch}`
 
-    this.path = joinPath(dirname(fileURLToPath(import.meta.url)), '..', 'bin', filename)
+    this.path = joinPath(cacheVendorBinariesDirectory(), process.platform === 'win32' ? `${filename}.exe` : filename)
     this.gitHubRepo = gitHubRepo
   }
 
@@ -163,12 +161,7 @@ class JavyPlugin implements DownloadableBinary {
   constructor(version: string) {
     this.name = `shopify_functions_javy_v${version}`
     this.version = version
-    this.path = joinPath(
-      dirname(fileURLToPath(import.meta.url)),
-      '..',
-      'bin',
-      `shopify_functions_javy_v${version}.wasm`,
-    )
+    this.path = joinPath(cacheVendorBinariesDirectory(), `shopify_functions_javy_v${version}.wasm`)
   }
 
   downloadUrl(_processPlatform: string, _processArch: string) {
@@ -191,7 +184,7 @@ class WasmOptExecutable implements DownloadableBinary {
     this.name = name
     this.version = version
     this.tarballIntegrity = tarballIntegrity
-    this.path = joinPath(dirname(fileURLToPath(import.meta.url)), '..', 'bin', name)
+    this.path = joinPath(cacheVendorBinariesDirectory(), name)
   }
 
   downloadUrl(_processPlatform: string, _processArch: string) {
@@ -260,7 +253,8 @@ export function functionRunnerBinary(version: string = PREFERRED_FUNCTION_RUNNER
 
 export function wasmOptBinary() {
   if (!_wasmOpt) {
-    _wasmOpt = new WasmOptExecutable('wasm-opt.cjs', BINARYEN_VERSION, BINARYEN_TARBALL_INTEGRITY)
+    // The file name carries the version because every installed CLI version shares the cache directory.
+    _wasmOpt = new WasmOptExecutable(`wasm-opt-${BINARYEN_VERSION}.cjs`, BINARYEN_VERSION, BINARYEN_TARBALL_INTEGRITY)
   }
 
   return _wasmOpt
