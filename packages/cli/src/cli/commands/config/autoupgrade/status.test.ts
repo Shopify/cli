@@ -1,5 +1,6 @@
 import AutoupgradeStatus from './status.js'
 import {getAutoUpgradeEnabled} from '@shopify/cli-kit/node/upgrade'
+import {CLI_KIT_VERSION} from '@shopify/cli-kit/common/version'
 import {describe, expect, vi, test} from 'vitest'
 import {mockAndCaptureOutput} from '@shopify/cli-kit/node/testing/output'
 
@@ -36,14 +37,7 @@ describe('AutoupgradeStatus', () => {
     await AutoupgradeStatus.run([], import.meta.url)
 
     // Then
-    expect(outputMock.info()).toMatchInlineSnapshot(`
-    "╭─ info ───────────────────────────────────────────────────────────────────────╮
-    │                                                                              │
-    │  Auto-upgrade off. You'll need to run \`shopify upgrade\` to update manually.  │
-    │                                                                              │
-    ╰──────────────────────────────────────────────────────────────────────────────╯
-    "
-    `)
+    expect(outputMock.info()).toContain(`Auto-upgrade off. Shopify CLI runs ${CLI_KIT_VERSION}, the version that`)
   })
 
   test('displays auto-upgrade on message when never explicitly set (default enabled)', async () => {

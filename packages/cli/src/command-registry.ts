@@ -11,6 +11,7 @@
  * Commands from external plugins (cli-hydrogen, oclif plugins) fall back to
  * importing the full package.
  */
+import {loadPartOfCLI} from './launcher/running-copy.js'
 import {dirname, joinPath, moduleDirectory} from '@shopify/cli-kit/node/path'
 import {existsSync, readFileSync} from 'fs'
 import {fileURLToPath, pathToFileURL} from 'url'
@@ -22,12 +23,33 @@ interface ManifestCommand {
 
 let cachedCommands: Record<string, ManifestCommand> | undefined
 
-function getManifestCommands(): Record<string, ManifestCommand> {
+/**
+ * Reads the commands of the CLI's oclif manifest, once per process.
+ *
+ * @returns The manifest's commands by ID.
+ * @throws When the manifest is missing or damaged.
+ */
+export function getManifestCommands(): Record<string, ManifestCommand> {
   if (!cachedCommands) {
     const manifestPath = joinPath(moduleDirectory(import.meta.url), '..', 'oclif.manifest.json')
-    cachedCommands = JSON.parse(readFileSync(manifestPath, 'utf8')).commands
+    cachedCommands = parseManifestCommands(readFileSync(manifestPath, 'utf8'))
   }
-  return cachedCommands!
+  return cachedCommands
+}
+
+/**
+ * Parses the commands of an oclif manifest.
+ *
+ * @param manifest - The contents of the manifest.
+ * @returns The manifest's commands by ID.
+ * @throws When the manifest isn't JSON or lists no commands.
+ */
+export function parseManifestCommands(manifest: string): Record<string, ManifestCommand> {
+  const commands: unknown = (JSON.parse(manifest) as {commands?: unknown} | null)?.commands
+  if (typeof commands !== 'object' || commands === null || Array.isArray(commands)) {
+    throw new Error('The oclif manifest lists no commands.')
+  }
+  return commands as Record<string, ManifestCommand>
 }
 
 const packageDirCache = new Map<string, string>()
@@ -82,18 +104,19 @@ const packagesWithPerFileLoading = new Set(['@shopify/cli', '@shopify/app', '@sh
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function loadCommand(id: string): Promise<any | undefined> {
-  const commands = getManifestCommands()
-  const entry = commands[id]
-  if (!entry) return undefined
+  return loadPartOfCLI(async () => {
+    const entry = getManifestCommands()[id]
+    if (!entry) return undefined
 
-  const packageName = entry.customPluginName ?? entry.pluginName
-  if (!packageName) return undefined
+    const packageName = entry.customPluginName ?? entry.pluginName
+    if (!packageName) return undefined
 
-  if (packagesWithPerFileLoading.has(packageName)) {
-    return loadCommandPerFile(id, packageName)
-  }
+    if (packagesWithPerFileLoading.has(packageName)) {
+      return loadCommandPerFile(id, packageName)
+    }
 
-  return loadCommandFromPackage(id, packageName)
+    return loadCommandFromPackage(id, packageName)
+  })
 }
 
 const cliRoot = joinPath(moduleDirectory(import.meta.url), '..')

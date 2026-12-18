@@ -75,6 +75,8 @@ esBuild({
   bundle: true,
   entryPoints: [
     {in: './src/index.ts', out: 'index'},
+    // bin/run.js loads the launcher, which loads the bootstrap of the version that runs.
+    {in: './src/launcher.ts', out: 'launcher'},
     {in: './src/bootstrap.ts', out: 'bootstrap'},
     {in: './src/command-registry.ts', out: 'command-registry'},
     // Custom oclif help class, loaded at runtime via `oclif.helpClass` in

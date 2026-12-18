@@ -15,6 +15,7 @@ import {
   usesWorkspaces,
   addNPMDependencies,
   getPackageManager,
+  packageManagerFromUserAgent,
 } from './node-package-manager.js'
 import {outputContent, outputDebug, outputInfo, outputToken, outputWarn} from './output.js'
 import {presentUpgradeResult} from './upgrade/result.js'
@@ -22,6 +23,7 @@ import {execUpgradeCommand, upgradeOutputStreams} from './upgrade/output.js'
 import {cwd, moduleDirectory, sniffForPath} from './path.js'
 import {globalCLIVersion, isPreReleaseVersion, isMajorVersionChange, availableHomebrewCLIVersion} from './version.js'
 import {AbortError} from './error.js'
+import {jsonOutputEnabled} from './environment.js'
 import {runsUnattended} from '../../private/node/context/unattended.js'
 import {getAutoUpgradeEnabled, setAutoUpgradeEnabled, runAtMinimumInterval} from '../../private/node/conf-store.js'
 import {
@@ -31,7 +33,9 @@ import {
   hasCachedLatestCLINodeRange,
 } from '../../private/node/cli-version-check.js'
 import {supportsRunningNode} from '../../private/node/cli-version-cache.js'
+import {getCachedInstalledVersionDeprecated} from '../../private/node/installed-version-status.js'
 import {dependencyProjectDirectory, nearestDirectoryDeclaring} from '../../private/node/cli-install.js'
+import {packageManagerCLIVersion} from '../../private/node/launch-context.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {lt as semverLt, SemVer} from 'semver'
 import type {UpgradeResult} from './upgrade/types.js'
@@ -179,11 +183,13 @@ export async function upgradeCLI(options: RunCLIUpgradeOptions = {}): Promise<Up
         heldBackVersionHint(packageManager, expectedVersion),
       )
     }
+    // This upgraded the package manager's installation, which can be older than a copy that the launcher runs.
+    const previousVersion = packageManagerCLIVersion() ?? CLI_KIT_VERSION
     return {
       status: 'success',
-      changed: installedVersion !== CLI_KIT_VERSION,
+      changed: installedVersion !== previousVersion,
       scope: 'global',
-      previousVersion: CLI_KIT_VERSION,
+      previousVersion,
       version: installedVersion,
       packageManager,
     }
@@ -264,17 +270,27 @@ export async function hasBlockingAutoUpgradeNotification(): Promise<boolean> {
 }
 
 /**
- * Shows a daily notice for a new major, independently of automatic same-major upgrades.
- * When auto-upgrade is disabled, also shows notices for minor and patch releases.
- * Skipped in CI, without an interactive terminal, and for pre-release versions.
+ * Shows notices about newer releases, each kind at its own interval so one never silences another: a weekly notice
+ * for a new major or for a latest release that needs a newer Node, and, when auto-upgrade is disabled, a monthly
+ * reminder about a newer release in the current major, or a weekly one when the running version is deprecated. A
+ * project's local CLI gets only a monthly reminder. Skipped in CI, without an interactive terminal, with JSON output,
+ * and for pre-release versions.
  */
 export async function warnIfUpgradeAvailable(): Promise<void> {
-  if (runsUnattended() || isPreReleaseVersion(CLI_KIT_VERSION)) return
+  if (runsUnattended() || jsonOutputEnabled() || isPreReleaseVersion(CLI_KIT_VERSION)) return
 
   const newerVersion = checkForCachedNewVersion('@shopify/cli', CLI_KIT_VERSION)
   if (!newerVersion) return
+  if (!currentProcessIsGlobal()) {
+    await remindToUpgradeLocalCLI(newerVersion)
+    return
+  }
   // Homebrew upgrades install the formula, which brings the Node it runs on.
   const homebrew = inferPackageManagerForGlobalCLI() === 'homebrew'
+  // A versioned formula, such as shopify-cli@4, installs the CLI as `shopify4`, which `shopify upgrade` doesn't reach.
+  const upgradeCommand = outputToken.genericShellCommand(
+    homebrew ? `brew upgrade ${getHomebrewCLIFormula()}` : 'shopify upgrade',
+  )
   // A latest version that another lookup cached waits until prerun's lookup caches its Node range.
   if (!homebrew && !hasCachedLatestCLINodeRange()) return
   const nodeRange = homebrew ? undefined : getCachedLatestCLINodeRange()
@@ -282,33 +298,105 @@ export async function warnIfUpgradeAvailable(): Promise<void> {
     await warnThatLatestNeedsNewerNode(newerVersion, nodeRange)
     return
   }
-  const isMajor = isMajorVersionChange(CLI_KIT_VERSION, newerVersion)
-  if (getAutoUpgradeEnabled() && !isMajor) return
+  if (isMajorVersionChange(CLI_KIT_VERSION, newerVersion)) {
+    await runAtMinimumInterval('major-upgrade-reminder', {days: 7}, async () => {
+      outputWarn(getOutputUpdateCLIReminder(newerVersion, true))
+    })
+    return
+  }
+  if (getAutoUpgradeEnabled()) return
 
-  await runAtMinimumInterval('warn-on-available-upgrade', {days: 1}, async () => {
-    outputWarn(getOutputUpdateCLIReminder(newerVersion, isMajor))
+  if (getCachedInstalledVersionDeprecated()) {
+    await runAtMinimumInterval('upgrade-reminder-deprecated', {days: 7}, async () => {
+      outputWarn(
+        outputContent`Shopify CLI ${CLI_KIT_VERSION} is deprecated, and ${newerVersion} is available. Run ${upgradeCommand} to upgrade.`
+          .value,
+      )
+    })
+    return
+  }
+  await runAtMinimumInterval('upgrade-reminder', {days: 30}, async () => {
+    outputWarn(
+      outputContent`You're on Shopify CLI ${CLI_KIT_VERSION}, and ${newerVersion} is available. Run ${upgradeCommand} to upgrade.`
+        .value,
+    )
   })
 }
 
 /**
- * Offers the newest release that supports the running Node, unless auto-upgrade installs it anyway, and says which
- * Node the latest release needs.
+ * Reminds monthly that a project's local CLI is behind. The command runs the project's CLI through the package manager
+ * that ran this one, because a plain `shopify` runs a global CLI when there is one. When the latest release needs a
+ * newer Node, which a local upgrade doesn't check, the reminder asks to upgrade Node first.
+ *
+ * @param latest - The latest release, newer than the running version.
+ */
+async function remindToUpgradeLocalCLI(latest: string): Promise<void> {
+  // A latest version that another lookup cached waits until prerun's lookup caches its Node range.
+  if (!hasCachedLatestCLINodeRange()) return
+  const nodeRange = getCachedLatestCLINodeRange()
+  const upgradeCommand = outputToken.genericShellCommand(localUpgradeCommand(packageManagerFromUserAgent()))
+  await runAtMinimumInterval('local-upgrade-reminder', {days: 30}, async () => {
+    if (nodeRange && !supportsRunningNode(nodeRange)) {
+      outputWarn(
+        outputContent`Your project uses Shopify CLI ${CLI_KIT_VERSION}. Shopify CLI ${latest} needs Node ${nodeRange}, and this is Node ${process.versions.node}. Upgrade Node, then run ${upgradeCommand} to upgrade it.`
+          .value,
+      )
+      return
+    }
+    outputWarn(
+      outputContent`Your project uses Shopify CLI ${CLI_KIT_VERSION}, and ${latest} is available. Run ${upgradeCommand} to upgrade it.`
+        .value,
+    )
+  })
+}
+
+/**
+ * The command that runs `shopify upgrade` from the project's dependencies with the package manager that ran the CLI.
+ *
+ * @param packageManager - The package manager that ran the CLI, from its user agent.
+ * @returns The command.
+ */
+function localUpgradeCommand(packageManager: PackageManager): string {
+  switch (packageManager) {
+    case 'pnpm':
+    case 'yarn':
+      return `${packageManager} shopify upgrade`
+    case 'bun':
+      return 'bunx shopify upgrade'
+    case 'npm':
+    case 'homebrew':
+    case 'unknown':
+      return 'npx shopify upgrade'
+  }
+}
+
+/**
+ * Says which Node the latest release needs. With auto-upgrade disabled, also offers the newest release that supports
+ * the running Node.
  *
  * @param latest - The latest release, newer than the running version.
  * @param nodeRange - The Node range in the latest release's `engines`, which excludes the running Node.
  */
 async function warnThatLatestNeedsNewerNode(latest: string, nodeRange: string): Promise<void> {
+  const needs = `Shopify CLI ${latest} needs Node ${nodeRange}, and this is Node ${process.versions.node}.`
+  // Auto-upgrade stops at the newest release in the current major that supports the running Node.
+  if (getAutoUpgradeEnabled() && !isMajorVersionChange(CLI_KIT_VERSION, latest)) {
+    await runAtMinimumInterval('node-upgrade-reminder', {days: 7}, async () => {
+      outputWarn(`${needs} Upgrade Node to keep getting automatic upgrades.`)
+    })
+    return
+  }
   const supported = getCachedCurrentMajorCLIVersion()
   const offer = !getAutoUpgradeEnabled() && supported && semverLt(CLI_KIT_VERSION, supported) ? supported : undefined
-  await runAtMinimumInterval('warn-on-available-upgrade', {days: 1}, async () => {
-    const needs = `${latestNeedsNewerNode(latest, nodeRange)} Upgrade Node to use it.`
-    outputWarn(offer ? `${getOutputUpdateCLIReminder(offer)}\n${needs}` : needs)
+  await runAtMinimumInterval('node-upgrade-reminder', {days: 7}, async () => {
+    const upgradeNode = `${needs} Upgrade Node to use it.`
+    outputWarn(offer ? `${getOutputUpdateCLIReminder(offer)}\n${upgradeNode}` : upgradeNode)
   })
 }
 
 /**
  * Picks the release a manual upgrade installs when the latest release's `engines` exclude the running Node: the
- * newest release in the current major that supports it.
+ * newest release in the current major that supports it, when it's newer than the package manager's version.
  *
  * @returns The version to install, or undefined to install `latest` because it supports the running Node or the
  * lookup can't tell.
@@ -321,11 +409,13 @@ async function versionForRunningNode(): Promise<string | undefined> {
   const refreshed = (await checkForCLIVersions({refresh: true})) ?? {}
   const cached = refreshed.latest ? undefined : await checkForCLIVersions({includeCurrentMajor: false})
   const {latest, currentMajor, latestNodeRange} = cached ?? refreshed
-  if (!latest || !latestNodeRange || !semverLt(CLI_KIT_VERSION, latest) || supportsRunningNode(latestNodeRange)) {
+  // The package manager upgrades its own installation, which can be older than a copy that the launcher runs.
+  const installedVersion = packageManagerCLIVersion() ?? CLI_KIT_VERSION
+  if (!latest || !latestNodeRange || !semverLt(installedVersion, latest) || supportsRunningNode(latestNodeRange)) {
     return undefined
   }
   const needs = latestNeedsNewerNode(latest, latestNodeRange)
-  if (currentMajor && semverLt(CLI_KIT_VERSION, currentMajor)) {
+  if (currentMajor && semverLt(installedVersion, currentMajor)) {
     outputInfo(`${needs} Upgrading to ${currentMajor}, the newest version that supports it.`)
     return currentMajor
   }
