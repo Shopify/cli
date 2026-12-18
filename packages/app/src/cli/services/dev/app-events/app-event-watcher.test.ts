@@ -419,6 +419,77 @@ describe('app-event-watcher', () => {
     )
   })
 
+  test('processes overlapping file watcher batches in order', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      const app = testAppLinked({
+        allExtensions: [extension1],
+        configPath: 'shopify.app.custom.toml',
+        configuration: testAppConfiguration,
+      })
+      const buildOutputPath = joinPath(tmpDir, '.shopify', 'bundle')
+      const mockFileWatcher = new MockFileWatcher(app, outputOptions, [])
+      const watcher = new AppEventWatcher(app, 'url', buildOutputPath, mockFileWatcher)
+      const emitSpy = vi.spyOn(watcher, 'emit')
+      const processedPaths: string[] = []
+      watcher.onEvent((appEvent) => {
+        processedPaths.push(appEvent.path)
+      })
+
+      let releaseFirstBuild: (() => void) | undefined
+      let activeBuilds = 0
+      let maximumActiveBuilds = 0
+      let changeBuilds = 0
+      vi.spyOn(extension1, 'buildForBundle')
+        .mockResolvedValueOnce()
+        .mockImplementationOnce(async () => {
+          changeBuilds++
+          activeBuilds++
+          maximumActiveBuilds = Math.max(maximumActiveBuilds, activeBuilds)
+          await new Promise<void>((resolve) => {
+            releaseFirstBuild = resolve
+          })
+          activeBuilds--
+        })
+        .mockImplementationOnce(async () => {
+          changeBuilds++
+          activeBuilds++
+          maximumActiveBuilds = Math.max(maximumActiveBuilds, activeBuilds)
+          activeBuilds--
+        })
+
+      await watcher.start({stdout, stderr, signal: abortController.signal})
+
+      const firstEvent: WatcherEvent = {
+        type: 'file_updated',
+        path: '/extensions/ui_extension_1/first.js',
+        extensionPath: '/extensions/ui_extension_1',
+        startTime: [0, 0],
+      }
+      const secondEvent: WatcherEvent = {
+        type: 'file_updated',
+        path: '/extensions/ui_extension_1/second.js',
+        extensionPath: '/extensions/ui_extension_1',
+        startTime: [0, 1],
+      }
+
+      mockFileWatcher.trigger([firstEvent])
+      await vi.waitFor(() => expect(changeBuilds).toBe(1))
+      mockFileWatcher.trigger([secondEvent])
+      await flushPromises()
+
+      expect(changeBuilds).toBe(1)
+      releaseFirstBuild?.()
+
+      await vi.waitFor(() => {
+        const completedEvents = emitSpy.mock.calls.filter(([eventName]) => eventName === 'all')
+        expect(completedEvents).toHaveLength(2)
+      })
+
+      expect(maximumActiveBuilds).toBe(1)
+      expect(processedPaths).toEqual([firstEvent.path, secondEvent.path])
+    })
+  })
+
   describe('generateExtensionTypes', () => {
     test('is called after extensions are rebuilt on file changes', async () => {
       await inTemporaryDirectory(async (tmpDir) => {
@@ -707,6 +778,10 @@ class MockFileWatcher extends FileWatcher {
 
   onChange(listener: (events: WatcherEvent[]) => void) {
     this.listener = listener
+  }
+
+  trigger(events: WatcherEvent[]) {
+    this.listener?.(events)
   }
 
   updateApp(_app: AppLinkedInterface): void {
