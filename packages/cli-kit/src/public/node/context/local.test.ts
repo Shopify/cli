@@ -1,4 +1,5 @@
 import {
+  cacheVendorBinariesDirectory,
   ciPlatform,
   hasGit,
   isDevelopment,
@@ -12,6 +13,7 @@ import {
   opentelemetryDomain,
 } from './local.js'
 import {fileExists} from '../fs.js'
+import {isAbsolutePath, isSubpath, joinPath, relativePath, resolvePath} from '../path.js'
 import {exec} from '../system.js'
 import {afterEach, expect, describe, vi, test} from 'vitest'
 import * as os from 'os'
@@ -85,6 +87,36 @@ describe('isTerminalInteractive', () => {
     vi.stubEnv('SHOPIFY_FLAG_NO_INPUT', 'true')
 
     expect(isTerminalInteractive()).toBe(false)
+  })
+})
+
+describe('cacheVendorBinariesDirectory', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  test('returns a directory inside XDG_CACHE_HOME when it is set', () => {
+    // Given
+    const cacheHome = joinPath(os.tmpdir(), 'xdg-cache-home')
+    vi.stubEnv('XDG_CACHE_HOME', cacheHome)
+
+    // When
+    const got = cacheVendorBinariesDirectory()
+
+    // Then
+    const pathFromCacheHome = relativePath(cacheHome, got)
+    expect(pathFromCacheHome).not.toBe('')
+    expect(pathFromCacheHome.startsWith('..')).toBe(false)
+  })
+
+  test('ignores a relative XDG_CACHE_HOME, so the folder the CLI runs in never supplies the binaries', () => {
+    // Given
+    vi.stubEnv('XDG_CACHE_HOME', 'relative-cache-home')
+
+    // When
+    const got = cacheVendorBinariesDirectory()
+
+    // Then
+    expect(isAbsolutePath(got)).toBe(true)
+    expect(isSubpath(resolvePath('relative-cache-home'), got)).toBe(false)
   })
 })
 

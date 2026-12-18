@@ -47,6 +47,8 @@ export interface ExecOptions {
 interface BuildExecOptions {
   /** Whether to throw on non-zero exit codes (default: true). */
   reject?: boolean
+  /** Whether to buffer stdout/stderr in memory (default: true). */
+  buffer?: boolean
 }
 
 /**
@@ -260,7 +262,16 @@ export async function exec(command: string, args: string[], options?: ExecOption
     options.background = runningOnWindows ? false : options.background
   }
 
-  const commandProcess = buildExec(command, args, options)
+  const streamsBothOutputs = Boolean(
+    options?.stdout && options.stdout !== 'inherit' && options?.stderr && options.stderr !== 'inherit',
+  )
+  const commandProcess = buildExec(command, args, options, streamsBothOutputs ? {buffer: false} : undefined)
+  const streamDrain = streamsBothOutputs
+    ? Promise.all([
+        waitForStreamEnd(commandProcess.stdout, options?.stdout),
+        waitForStreamEnd(commandProcess.stderr, options?.stderr),
+      ])
+    : undefined
 
   if (options?.background) {
     commandProcess.unref()
@@ -277,11 +288,13 @@ export async function exec(command: string, args: string[], options?: ExecOption
   })
   try {
     await commandProcess
+    if (!aborted) await streamDrain
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
   } catch (processError: any) {
     // Windows will throw an error whenever the process is killed, no matter the reason.
     // The aborted flag tell use that we killed it, so we can ignore the error.
     if (aborted) return
+    await streamDrain
     if (options?.externalErrorHandler) {
       await options.externalErrorHandler(processError)
     } else {
@@ -290,6 +303,58 @@ export async function exec(command: string, args: string[], options?: ExecOption
       throw abortError
     }
   }
+}
+
+function waitForStreamEnd(stream: Readable | null | undefined, destination?: Writable | 'inherit'): Promise<void> {
+  if (!stream || typeof stream.once !== 'function' || stream.readableEnded || stream.destroyed) {
+    return Promise.resolve()
+  }
+
+  const resumeIfDetached = () => {
+    if (typeof stream.resume === 'function' && !stream.readableEnded && !stream.destroyed) {
+      stream.resume()
+    }
+  }
+
+  const writable = destination && destination !== 'inherit' ? destination : undefined
+  const onUnpipe = (src: Readable) => {
+    if (src === stream) resumeIfDetached()
+  }
+  const onDestinationClosed = () => {
+    if (writable && typeof stream.unpipe === 'function') {
+      stream.unpipe(writable)
+    }
+    resumeIfDetached()
+  }
+
+  if (writable && typeof writable.on === 'function') {
+    if (writable.destroyed || writable.writableEnded || writable.writableFinished) {
+      onDestinationClosed()
+    } else {
+      writable.on('unpipe', onUnpipe)
+      writable.once('close', onDestinationClosed)
+      writable.once('finish', onDestinationClosed)
+    }
+  }
+
+  return new Promise((resolve) => {
+    const cleanupAndResolve = () => {
+      if (typeof stream.off === 'function') {
+        stream.off('end', cleanupAndResolve)
+        stream.off('close', cleanupAndResolve)
+        stream.off('error', cleanupAndResolve)
+      }
+      if (writable && typeof writable.off === 'function') {
+        writable.off('unpipe', onUnpipe)
+        writable.off('close', onDestinationClosed)
+        writable.off('finish', onDestinationClosed)
+      }
+      resolve()
+    }
+    stream.once('end', cleanupAndResolve)
+    stream.once('close', cleanupAndResolve)
+    stream.once('error', cleanupAndResolve)
+  })
 }
 
 /**

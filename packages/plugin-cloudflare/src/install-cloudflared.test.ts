@@ -1,9 +1,14 @@
-import install, {CURRENT_CLOUDFLARE_VERSION, versionIsGreaterThan} from './install-cloudflared.js'
+import install, {
+  CURRENT_CLOUDFLARE_VERSION,
+  cloudflaredBinaryPath,
+  versionIsGreaterThan,
+} from './install-cloudflared.js'
 import * as http from '@shopify/cli-kit/node/http'
 import * as system from '@shopify/cli-kit/node/system'
-import {inTemporaryDirectory, readFile, writeFile, fileExists} from '@shopify/cli-kit/node/fs'
-import {joinPath} from '@shopify/cli-kit/node/path'
-import {describe, expect, test, vi} from 'vitest'
+import {cacheVendorBinariesDirectory} from '@shopify/cli-kit/node/context/local'
+import {inTemporaryDirectory, readFile, readdir, renameFile, writeFile, fileExists} from '@shopify/cli-kit/node/fs'
+import {basename, dirname, joinPath} from '@shopify/cli-kit/node/path'
+import {afterEach, describe, expect, test, vi} from 'vitest'
 import {Response} from 'node-fetch'
 import {writeFileSync} from 'fs'
 // eslint-disable-next-line no-restricted-imports
@@ -13,12 +18,19 @@ vi.mock('@shopify/cli-kit/node/http')
 
 vi.mock('child_process')
 
+vi.mock('@shopify/cli-kit/node/fs', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@shopify/cli-kit/node/fs')>()
+  return {...original, renameFile: vi.fn(original.renameFile)}
+})
+
 vi.mock('@shopify/cli-kit/node/system', async (importOriginal) => {
   const original = await importOriginal<typeof import('@shopify/cli-kit/node/system')>()
   return {...original, exec: vi.fn()}
 })
 
 describe('install-cloudflare', () => {
+  afterEach(() => vi.unstubAllEnvs())
+
   const mockFetch = (ok = true) => {
     vi.mocked(http.fetch).mockResolvedValue(
       new Response('cloudflared content', {status: ok ? 200 : 404, statusText: ok ? 'OK' : 'Not Found'}),
@@ -65,13 +77,15 @@ describe('install-cloudflare', () => {
       )
       await expect(fileExists(binPath)).resolves.toBe(true)
       await expect(readFile(binPath)).resolves.toBe('extracted binary')
-      expect(system.exec).toHaveBeenCalledWith('tar', ['-xzf', 'cloudflared.tgz'], {cwd: tmpDir})
+      expect(system.exec).toHaveBeenCalledWith('tar', ['-xzf', 'cloudflared-darwin-amd64.tgz'], {
+        cwd: expect.stringContaining(tmpDir),
+      })
       expect(childProcess.execSync).not.toHaveBeenCalled()
-      await expect(fileExists(`${binPath}.tgz`)).resolves.toBe(false)
+      await expect(readdir(tmpDir)).resolves.toEqual(['cloudflared'])
     })
   })
 
-  test('passes a custom macOS install path to tar as a single argument', async () => {
+  test('installs at a custom macOS install path with a space', async () => {
     await inTemporaryDirectory(async (tmpDir) => {
       // Given
       const binPath = joinPath(tmpDir, 'my cloudflared')
@@ -83,7 +97,7 @@ describe('install-cloudflare', () => {
       await install(env, 'darwin', 'arm64')
 
       // Then
-      expect(system.exec).toHaveBeenCalledWith('tar', ['-xzf', 'my cloudflared.tgz'], {cwd: tmpDir})
+      expect(system.exec).toHaveBeenCalledWith('tar', ['-xzf', 'cloudflared-darwin-arm64.tgz'], expect.anything())
       expect(childProcess.execSync).not.toHaveBeenCalled()
       await expect(readFile(binPath)).resolves.toBe('extracted binary')
     })
@@ -148,6 +162,93 @@ describe('install-cloudflare', () => {
         'slow-request',
       )
       await expect(fileExists(binPath)).resolves.toBe(true)
+    })
+  })
+
+  test('installs in the binary cache, under a name with its version and target, so it survives CLI upgrades', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      vi.stubEnv('XDG_CACHE_HOME', tmpDir)
+      mockFetch()
+
+      // When
+      await install({}, 'linux', 'x64')
+
+      // Then
+      const binPath = cloudflaredBinaryPath({}, 'linux', 'x64')
+      expect(dirname(binPath)).toBe(cacheVendorBinariesDirectory())
+      expect(basename(binPath)).toBe(`cloudflared-${CURRENT_CLOUDFLARE_VERSION}-linux-x64`)
+      await expect(readFile(binPath)).resolves.toBe('cloudflared content')
+      await expect(readdir(dirname(binPath))).resolves.toEqual([basename(binPath)])
+    })
+  })
+
+  test('keeps the .exe extension of the binary in the binary cache on Windows', () => {
+    expect(basename(cloudflaredBinaryPath({}, 'win32', 'x64'))).toBe(
+      `cloudflared-${CURRENT_CLOUDFLARE_VERSION}-win32-x64.exe`,
+    )
+  })
+
+  test('keeps a separate binary for each architecture that shares the binary cache', () => {
+    expect(cloudflaredBinaryPath({}, 'linux', 'x64')).not.toBe(cloudflaredBinaryPath({}, 'linux', 'arm64'))
+  })
+
+  test('uses the binary that another process installed when the rename fails', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      const binPath = joinPath(tmpDir, 'cloudflared.exe')
+      const env = {SHOPIFY_CLI_CLOUDFLARED_PATH: binPath}
+      mockFetch()
+      vi.mocked(renameFile).mockImplementationOnce(async () => {
+        await writeFile(binPath, 'cloudflared from another process')
+        throw new Error('EPERM: operation not permitted, rename')
+      })
+      vi.mocked(childProcess.execFileSync).mockReturnValue(
+        `cloudflared version ${CURRENT_CLOUDFLARE_VERSION} (built 2026-10-01-0000 UTC)`,
+      )
+
+      // When
+      await install(env, 'win32', 'x64')
+
+      // Then
+      await expect(readFile(binPath)).resolves.toBe('cloudflared from another process')
+      await expect(readdir(tmpDir)).resolves.toEqual(['cloudflared.exe'])
+    })
+  })
+
+  test('fails when the rename fails and the binary that is still there is older than the one it needs', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      const binPath = joinPath(tmpDir, 'cloudflared.exe')
+      await writeFile(binPath, 'old cloudflared that another process is running')
+      const env = {SHOPIFY_CLI_CLOUDFLARED_PATH: binPath}
+      mockFetch()
+      vi.mocked(childProcess.execFileSync).mockReturnValue(`cloudflared version 2000.0.0 (built 2023-03-13-1444 UTC)`)
+      vi.mocked(renameFile).mockRejectedValueOnce(new Error('EPERM: operation not permitted, rename'))
+
+      // When
+      const result = install(env, 'win32', 'x64')
+
+      // Then
+      await expect(result).rejects.toThrow('EPERM: operation not permitted, rename')
+      await expect(readFile(binPath)).resolves.toBe('old cloudflared that another process is running')
+    })
+  })
+
+  test('fails when the rename fails and no binary is installed', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      const binPath = joinPath(tmpDir, 'cloudflared')
+      const env = {SHOPIFY_CLI_CLOUDFLARED_PATH: binPath}
+      mockFetch()
+      vi.mocked(renameFile).mockRejectedValueOnce(new Error('EACCES: permission denied, rename'))
+
+      // When
+      const result = install(env, 'linux', 'x64')
+
+      // Then
+      await expect(result).rejects.toThrow('EACCES: permission denied, rename')
+      await expect(readdir(tmpDir)).resolves.toEqual([])
     })
   })
 

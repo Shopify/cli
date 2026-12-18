@@ -195,15 +195,15 @@ ${outputToken.json(appManagementScopes)}
 
   const envToken = getAppAutomationToken()
   if (envToken) {
-    const appManagmentToken = await exchangeAppAutomationTokenForAppManagementAccessToken(envToken)
+    const appManagementToken = await exchangeAppAutomationTokenForAppManagementAccessToken(envToken)
     // Request no explicit scopes, as ensureAuthenticatedBusinessPlatform does. App commands also call the
     // organizations API to find and list stores, which admits the token only with an organization scope such as
     // organization.store-management. Only some tokens hold it, so naming it would fail the exchange for the others.
     const businessPlatformToken = await exchangeAppAutomationTokenForBusinessPlatformAccessToken(envToken, [])
 
     return {
-      appManagementToken: appManagmentToken.accessToken,
-      userId: appManagmentToken.userId,
+      appManagementToken: appManagementToken.accessToken,
+      userId: appManagementToken.userId,
       businessPlatformToken: businessPlatformToken.accessToken,
     }
   }

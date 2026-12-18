@@ -2,12 +2,20 @@ import {hookStart} from './tunnel.js'
 import install from './install-cloudflared.js'
 import {describe, vi, expect, test, beforeAll} from 'vitest'
 import {exec} from '@shopify/cli-kit/node/system'
+import {cacheVendorBinariesDirectory} from '@shopify/cli-kit/node/context/local'
+import {inTemporaryDirectory} from '@shopify/cli-kit/node/fs'
+import {dirname} from '@shopify/cli-kit/node/path'
+import {outputDebug} from '@shopify/cli-kit/node/output'
 
 import {Writable} from 'stream'
 
 const port = 1234
 vi.mock('@shopify/cli-kit/node/system')
-vi.mock('./install-cloudflared.js')
+vi.mock('@shopify/cli-kit/node/output')
+vi.mock('./install-cloudflared.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./install-cloudflared.js')>()
+  return {...original, default: vi.fn()}
+})
 
 describe('hookStart', () => {
   beforeAll(() => {
@@ -216,6 +224,49 @@ describe('hookStart', () => {
     }
   })
 
+  test('runs the cloudflared binary from the binary cache, so it survives CLI upgrades', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      vi.stubEnv('XDG_CACHE_HOME', tmpDir)
+      vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+        const writable = options?.stdout as Writable
+        writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+        writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Connection registered`))
+      })
+
+      try {
+        // When
+        await hookStart(port)
+
+        // Then
+        const command = vi.mocked(exec).mock.lastCall?.[0] ?? ''
+        expect(dirname(command)).toBe(cacheVendorBinariesDirectory())
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    })
+  })
+
+  test('runs the cloudflared binary at SHOPIFY_CLI_CLOUDFLARED_PATH when it is set', async () => {
+    // Given
+    vi.stubEnv('SHOPIFY_CLI_CLOUDFLARED_PATH', '/custom/cloudflared')
+    vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+      const writable = options?.stdout as Writable
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Connection registered`))
+    })
+
+    try {
+      // When
+      await hookStart(port)
+
+      // Then
+      expect(exec).toHaveBeenLastCalledWith('/custom/cloudflared', expect.any(Array), expect.anything())
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   test('returns error if it fails to install cloudflared', async () => {
     // Given
     vi.mocked(install).mockReturnValueOnce(Promise.reject(new Error('Failed to install cloudflared')))
@@ -225,5 +276,60 @@ describe('hookStart', () => {
 
     // Then
     expect(result).toEqual({status: 'error', message: 'Failed to install cloudflared', tryMessage: expect.anything()})
+  })
+
+  test('keeps reading the cloudflared output after the connection is established without logging post-connect chunks', async () => {
+    // Given
+    const writtenAfterConnecting = vi.fn()
+    vi.mocked(outputDebug).mockClear()
+    vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+      const writable = options?.stdout as Writable
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com\n`))
+      writable.write(
+        Buffer.from(
+          `2023-01-30T15:37:11Z INF Registered tunnel connection\n2023-01-30T15:37:12Z DBG Cookie: inline=secret\n`,
+        ),
+      )
+      writable.write(Buffer.from(`2023-01-30T15:38:00Z DBG Cookie: secret=value\n`), writtenAfterConnecting)
+      writable.write(Buffer.from(`2023-01-30T15:39:00Z ERR Request failed\n`), writtenAfterConnecting)
+    })
+
+    // When
+    await hookStart(port)
+    await new Promise((resolve) => setImmediate(resolve))
+
+    // Then
+    expect(writtenAfterConnecting).toHaveBeenCalledTimes(2)
+    expect(outputDebug).toHaveBeenCalledTimes(2)
+    expect(outputDebug).not.toHaveBeenCalledWith(expect.stringContaining('Cookie: inline=secret'))
+    expect(outputDebug).not.toHaveBeenCalledWith(expect.stringContaining('Cookie: secret=value'))
+  })
+
+  test('keeps the tunnel of a retry that connected once the timeout of the crashed attempt is over', async () => {
+    // Given
+    vi.useFakeTimers()
+    try {
+      vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+        await options?.externalErrorHandler?.(new Error('Process crashed'))
+      })
+      let retrySignal: AbortSignal | undefined
+      vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+        retrySignal = options?.signal
+        const writable = options?.stdout as Writable
+        writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+        writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Registered tunnel connection`))
+      })
+
+      // When
+      const tunnelClient = (await hookStart(port)).valueOrAbort()
+      await vi.advanceTimersByTimeAsync(250)
+
+      // Then
+      expect(exec).toBeCalledTimes(2)
+      expect(retrySignal?.aborted).toBe(false)
+      expect(tunnelClient.getTunnelStatus()).toEqual({url: 'https://example.trycloudflare.com', status: 'connected'})
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

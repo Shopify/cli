@@ -2,14 +2,17 @@
 import {uniq} from '@shopify/cli-kit/common/array'
 import {describe, test, expect} from 'vitest'
 import glob from 'fast-glob'
+import {existsSync} from 'fs'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 
 const repoRoot = path.join(__dirname, '../../../..')
 
 describe('GitHub Actions pinning', () => {
-  test('all non-official actions are pinned to SHA', async () => {
-    const workflowDir = path.join(repoRoot, '.github/workflows')
+  const workflowDir = path.join(repoRoot, '.github/workflows')
+
+  // Only a checkout of the GitHub repository has the workflows to check.
+  test.skipIf(!existsSync(workflowDir))('all non-official actions are pinned to SHA', async () => {
     const workflowFiles = await glob('*.yml', {cwd: workflowDir, absolute: true})
     expect(workflowFiles.length).toBeGreaterThan(0)
 
