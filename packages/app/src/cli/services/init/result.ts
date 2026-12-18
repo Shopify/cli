@@ -34,18 +34,14 @@ export function renderInitResult(result: InitResult, json = false): void {
       ['Run', {command: `cd ${projectName}`}],
       ['For extensions, run', {command: formatPackageManagerCommand(packageManager, 'shopify app generate extension')}],
       ['To see your app, run', {command: formatPackageManagerCommand(packageManager, 'shopify app dev')}],
+      [
+        'If an agent is building this app, install the',
+        {link: {label: 'Shopify AI Toolkit', url: 'https://shopify.dev/docs/api/ai-toolkit'}},
+        'first',
+      ],
     ],
     reference: [
       {link: {label: 'Shopify docs', url: 'https://shopify.dev'}},
-      [
-        {
-          link: {
-            label: 'Shopify Dev MCP,',
-            url: 'https://shopify.dev/docs/apps/build/devmcp',
-          },
-        },
-        'connect your AI assistant to development resources',
-      ],
       [
         'For an overview of commands, run',
         {command: formatPackageManagerCommand(packageManager, 'shopify app', '--help')},

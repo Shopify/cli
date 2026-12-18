@@ -78,6 +78,17 @@ test('keeps the project name and package manager commands in text output', async
     expect(text).toContain('cd my-app')
     expect(text).toContain('shopify app generate extension')
     expect(text).toContain('shopify app dev')
-    expect(text).toContain('Shopify Dev MCP')
+  })
+})
+
+test('tells AI agents to install the Shopify AI Toolkit', async () => {
+  await withCapturedStandardStreams(async ({stderr}) => {
+    renderInitResult(initResult())
+    const text = unstyled(stderr())
+
+    expect(text).toContain('If an agent is building this app, install the')
+    expect(text).toContain('Shopify AI Toolkit')
+    expect(text).toContain('https://shopify.dev/docs/api/ai-toolkit')
+    expect(text).not.toContain('Shopify Dev MCP')
   })
 })
