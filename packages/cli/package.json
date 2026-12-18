@@ -67,7 +67,7 @@
     "@shopify/plugin-cloudflare": "5.2.0",
     "@shopify/plugin-did-you-mean": "5.2.0",
     "@shopify/theme": "5.2.0",
-    "@shopify/cli-hydrogen": "13.1.0",
+    "@shopify/cli-hydrogen": "13.2.2",
     "@types/global-agent": "3.0.0",
     "@vitest/coverage-istanbul": "^3.2.7",
     "esbuild-plugin-copy": "^2.1.1"
