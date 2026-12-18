@@ -1,8 +1,9 @@
 name: Patch QA
 
-# Tests every pull request into a stable line with the @shopify/cli tarball that a release of its
-# head would publish: installs it on each supported platform, runs the checks that need no Shopify
-# account, and compares its files with the line's last release. Nothing is published.
+# Tests every pull request into a stable line or a release candidate with the @shopify/cli tarball
+# that a release of its head would publish: installs it on each supported platform, runs the checks
+# that need no Shopify account, and compares its files with the line's last release, or with the
+# previous line's newest release for a new minor. Nothing is published.
 #
 # `edited` covers a pull request retargeted to a stable line. It runs on every edit: skipping a job
 # on the others would record a skipped "Patch QA", which counts as passing and replaces the last run.
@@ -11,6 +12,7 @@ on:
     types: [opened, synchronize, reopened, edited]
     branches:
       - 'stable/**'
+      - 'release-candidate/**'
 
 permissions:
   contents: read
@@ -56,6 +58,12 @@ jobs:
   # A patch release should ship the same files as the release before it. Bundle chunk names carry a
   # content hash, which changes with any code change, so they're compared by count, and a different
   # count alone only warns: a real patch can split the bundle differently.
+  #
+  # A line's first release, its minor, compares with the previous line's newest release. A minor can
+  # add and remove files, so a difference only warns, unless it adds more than MAX_MINOR_ADDED_PERCENT
+  # or removes more than MAX_MINOR_REMOVED_PERCENT of that release's files, chunks aside: a build that
+  # lost a folder or bundled one it shouldn't fails. The minors from 4.9 to 5.2 added at most 11% and
+  # removed at most 3%.
   compare:
     name: Compare the files with the line's last release
     needs: package
@@ -78,28 +86,38 @@ jobs:
         env:
           TARBALL: ${{ needs.package.outputs.tarball }}
           VERSION: ${{ needs.package.outputs.version }}
+          MAX_MINOR_ADDED_PERCENT: 20
+          MAX_MINOR_REMOVED_PERCENT: 5
         run: |
           set -euo pipefail
           # The highest release of this major.minor that isn't newer than this version. A pull
-          # request that doesn't change the version compares with the release of that version.
-          PREVIOUS=$(npm view @shopify/cli versions --json --registry=https://registry.npmjs.org/ | node -e '
+          # request that doesn't change the version compares with the release of that version. With
+          # none, this is a new line's minor: the newest release of an earlier line.
+          # Assigned first, so a failed npm read fails the step instead of reading as no release.
+          FOUND=$(npm view @shopify/cli versions --json --registry=https://registry.npmjs.org/ | node -e '
             const [major, minor, patch] = process.argv[1].split(".").map(Number)
             const versions = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
-            const previous = versions
               .filter((version) => /^\d+\.\d+\.\d+$/.test(version))
               .map((version) => version.split(".").map(Number))
-              .filter((parts) => parts[0] === major && parts[1] === minor && parts[2] <= patch)
-              .sort((a, b) => b[2] - a[2])[0]
-            console.log(previous ? previous.join(".") : "")
+            const newestFirst = (a, b) => b[0] - a[0] || b[1] - a[1] || b[2] - a[2]
+            const sameLine = versions.filter((parts) => parts[0] === major && parts[1] === minor && parts[2] <= patch).sort(newestFirst)[0]
+            const earlierLine = versions.filter((parts) => parts[0] < major || (parts[0] === major && parts[1] < minor)).sort(newestFirst)[0]
+            if (sameLine) console.log(`${sameLine.join(".")} patch`)
+            else if (earlierLine) console.log(`${earlierLine.join(".")} minor`)
+            else console.log("")
           ' "$VERSION")
+          read -r PREVIOUS KIND <<< "$FOUND"
           if [ -z "$PREVIOUS" ]; then
-            echo "::notice::No earlier ${VERSION%.*} release on npm, so there's nothing to compare $VERSION's files with."
+            echo "::notice::No earlier release on npm, so there's nothing to compare $VERSION's files with."
             {
               echo "### @shopify/cli $VERSION files"
               echo
-              echo "No earlier ${VERSION%.*} release to compare with."
+              echo "No earlier release to compare with."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
+          fi
+          if [ "$KIND" = minor ]; then
+            echo "No earlier ${VERSION%.*} release on npm, so $VERSION is a new line's minor: comparing its files with $PREVIOUS, the newest earlier release."
           fi
 
           PREVIOUS_URL=$(npm view "@shopify/cli@$PREVIOUS" dist.tarball --registry=https://registry.npmjs.org/)
@@ -128,7 +146,11 @@ jobs:
             echo "| | |"
             echo "| --- | --- |"
             echo "| Version | \`$VERSION\` |"
-            echo "| Compared with | \`$PREVIOUS\` |"
+            if [ "$KIND" = minor ]; then
+              echo "| Compared with | \`$PREVIOUS\`, the previous line's newest release |"
+            else
+              echo "| Compared with | \`$PREVIOUS\` |"
+            fi
             echo "| Files in $VERSION | $CURRENT_COUNT |"
             echo "| Files in $PREVIOUS | $PREVIOUS_COUNT |"
             echo "| Result | $RESULT |"
@@ -160,7 +182,30 @@ jobs:
             esac
           done <<< "$ADDED
           $REMOVED"
-          if [ "$ONLY_CHUNKS" = true ]; then
+          if [ "$KIND" = minor ] && [ "$ONLY_CHUNKS" = false ]; then
+            # The files a "count file" list holds apart from chunks, counting repeats.
+            count_files() {
+              awk '$0 !~ /-\[hash\]\.js$/ {total += $1} END {print total + 0}' <<< "$1"
+            }
+            ADDED_FILES=$(count_files "$ADDED")
+            REMOVED_FILES=$(count_files "$REMOVED")
+            BASELINE=$(grep -vc -- '-\[hash\]\.js$' "$RUNNER_TEMP/previous-files.txt" || true)
+            if [ $((ADDED_FILES * 100)) -gt $((BASELINE * MAX_MINOR_ADDED_PERCENT)) ] || [ $((REMOVED_FILES * 100)) -gt $((BASELINE * MAX_MINOR_REMOVED_PERCENT)) ]; then
+              LEVEL=error
+              MESSAGE="$VERSION adds $ADDED_FILES and removes $REMOVED_FILES of $PREVIOUS's $BASELINE files apart from chunks: more than a minor should ($MAX_MINOR_ADDED_PERCENT% added, $MAX_MINOR_REMOVED_PERCENT% removed). Check that the build didn't lose or pick up a folder.
+          Added (count, file):
+          ${ADDED:-none}
+          Removed (count, file):
+          ${REMOVED:-none}"
+            else
+              LEVEL=warning
+              MESSAGE="$VERSION adds $ADDED_FILES and removes $REMOVED_FILES of $PREVIOUS's $BASELINE files apart from chunks. A minor release can; check that they're expected.
+          Added (count, file):
+          ${ADDED:-none}
+          Removed (count, file):
+          ${REMOVED:-none}"
+            fi
+          elif [ "$ONLY_CHUNKS" = true ]; then
             LEVEL=warning
             MESSAGE="$VERSION has $CURRENT_COUNT files and $PREVIOUS had $PREVIOUS_COUNT: only the number of bundle chunks differs.
           Added (count, file):
