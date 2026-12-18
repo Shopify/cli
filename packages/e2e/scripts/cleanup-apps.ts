@@ -366,11 +366,7 @@ async function cleanupApp(opts: {
         }
         console.log(`${tag}: Deleting...`)
         const http = await createDashboardRequest(await page.context().storageState())
-        try {
-          await new DevDashboardClient(http, orgId).deleteApp({name: app.name, url: app.url})
-        } finally {
-          await http.dispose()
-        }
+        await new DevDashboardClient(http, orgId).deleteApp({name: app.name, url: app.url})
         console.log(`${tag}: Deleted`)
       }
 
