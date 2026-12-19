@@ -733,6 +733,34 @@ describe('getUIExtensionPayload', () => {
     })
   })
 
+  test('returns extension points without assets when manifest.json is being rewritten', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      const uiExtension = await testUIExtension({
+        directory: tmpDir,
+        configuration: {
+          name: 'test-ui-extension',
+          type: 'ui_extension',
+          extension_points: [
+            {target: 'CUSTOM_EXTENSION_POINT', module: './src/ExtensionPointA.js', tools: './tools.json'},
+          ],
+        },
+        devUUID: 'devUUID',
+      })
+      const extensionOutputPath = uiExtension.getOutputPathForDirectory(tmpDir)
+      const buildDirectory = extname(extensionOutputPath) ? dirname(extensionOutputPath) : extensionOutputPath
+      await mkdir(buildDirectory)
+      // A concurrent build truncates manifest.json before writing it, so a read can see an empty file.
+      await writeFile(joinPath(buildDirectory, 'manifest.json'), '')
+
+      const got = await getUIExtensionPayload(uiExtension, tmpDir, {
+        ...createMockOptions(tmpDir, [uiExtension]),
+        currentDevelopmentPayload: {hidden: true, status: 'success'},
+      })
+
+      expect((got.extensionPoints as any[])[0].assets).toBeUndefined()
+    })
+  })
+
   test('returns extension points without assets when build directory does not exist', async () => {
     await inTemporaryDirectory(async (tmpDir) => {
       const uiExtension = await testUIExtension({

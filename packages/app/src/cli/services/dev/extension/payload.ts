@@ -8,6 +8,7 @@ import {ExtensionInstance} from '../../../models/extensions/extension-instance.j
 import {fileExists, fileLastUpdatedTimestamp, readFile} from '@shopify/cli-kit/node/fs'
 import {useConcurrentOutputContext} from '@shopify/cli-kit/node/ui/components'
 import {basename, dirname, extname, joinPath} from '@shopify/cli-kit/node/path'
+import {outputDebug} from '@shopify/cli-kit/node/output'
 
 export type GetUIExtensionPayloadOptions = Omit<ExtensionsPayloadStoreOptions, 'appWatcher'> & {
   currentDevelopmentPayload?: Partial<UIExtensionPayload['development']>
@@ -211,7 +212,7 @@ async function getExtensionPoints(
 
 /**
  * Reads and parses manifest.json from the extension's build output directory.
- * Returns null if the file doesn't exist.
+ * Returns null if the file doesn't exist or can't be parsed.
  */
 async function readBundleManifest(
   buildDirectory: string,
@@ -220,9 +221,12 @@ async function readBundleManifest(
     const manifestPath = joinPath(buildDirectory, 'manifest.json')
     const content = await readFile(manifestPath)
     return JSON.parse(content)
+    // eslint-disable-next-line no-catch-all/no-catch-all
   } catch (error: unknown) {
     if (error instanceof SyntaxError) {
-      throw new Error(`Invalid manifest.json in ${buildDirectory}: ${error.message}`)
+      // A concurrent build of the same extension can be rewriting the file. When that build finishes,
+      // its update event reads the complete manifest.
+      outputDebug(`Could not parse manifest.json in ${buildDirectory}, skipping its assets: ${error.message}`)
     }
     return null
   }
