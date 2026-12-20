@@ -205,7 +205,7 @@ jobs:
             }
             const tags = releaseTags()
             const firstRelease = ![...tags.keys()].some((version) => version.startsWith(`${lineVersion[1]}.${lineVersion[2]}.`))
-            const minor = firstRelease ? checkReleaseCandidate(Number(lineVersion[1]), Number(lineVersion[2]), tags) : undefined
+            const minor = firstRelease ? await checkReleaseCandidate(Number(lineVersion[1]), Number(lineVersion[2]), tags) : undefined
             for (const [name, {version}] of Object.entries(before)) {
               if (fixed.has(name)) {
                 if (minor) {
@@ -298,15 +298,16 @@ jobs:
           //   becomes V's;
           // - pnpm-lock.yaml's specifiers for those pins follow them;
           // - cli-kit's version.ts becomes V's;
-          // - each changeset pending on M that a release after M's X.Y.0, up to V, consumed is deleted.
+          // - each changeset pending on M that a release after M's X.Y.0, up to V, consumed is deleted, as
+          //   bin/released-changesets.js at M decides: the release bot builds R with that same file.
           //   M's X.Y.0 itself doesn't count: main took that release back, which deleted what it consumed,
           //   so a pending changeset with one of those names is a new one that reuses the name;
           // - when no other pending changeset is a minor for the fixed group, one is added for
           //   @shopify/cli, so the bump is a minor.
           // So Version Packages on R computes V's next minor, and its changelogs neither drop V's line's
-          // releases nor list their fixes again. The tags of V and of those releases count only on their own
-          // lines: each must tag a commit on stable/X.Y for its X.Y.
-          function checkReleaseCandidate(lineMajor, lineMinor, tags) {
+          // releases nor list their fixes again. V's tag must be a release by that file's rule: it tags a
+          // commit on stable/X.Y for its X.Y that raises packages/cli to V.
+          async function checkReleaseCandidate(lineMajor, lineMinor, tags) {
             // A person may have pushed one empty commit on the candidate to start the Release workflow,
             // when creating the line started none ("Start the release workflow", with the candidate's tree):
             // the candidate is then its parent.
@@ -340,37 +341,53 @@ jobs:
             const newer = [...tags.keys()].filter((version) => version.startsWith(`${fromMajor}.${fromMinor}.`) && compareVersions(version, from) > 0)
             if (newer.length > 0) fail(`${describe} takes its release metadata from ${from}, and ${fromMajor}.${fromMinor} has released ${newer.join(', ')} since.`)
 
-            // The releases after main's X.Y.0, up to V, and the changesets each one consumed: the ones its
-            // tagged commit deleted while raising packages/cli to the tag's version.
+            // The changesets that releases after main's X.Y.0, up to V, consumed, as the shared rule in
+            // bin/released-changesets.js at M decides them. The release bot builds R with the same file, so
+            // R must delete exactly these. A tag's name alone doesn't make it a release: a tag is one only
+            // when its commit is on stable/X.Y for its X.Y and raises packages/cli to its version, and the
+            // rule skips other tags. Only the releases V inherited count: V's line up to V,
+            // then each earlier line up to the release the later line was cut from. A pending changeset
+            // counts when a release consumed its contents, or the patch a hand backport makes of a minor,
+            // and main hasn't deleted it since that copy reached the release's line: one that main deleted
+            // and landed again is new.
+            const rule = await releasedChangesetsRule(mainCommit, describe)
             const cliVersion = (commit) => JSON.parse(fileAt(commit, 'packages/cli/package.json') ?? '{}').version
             const since = `${cliVersion(mainCommit).split('.').slice(0, 2).join('.')}.0`
-            const releases = [...tags].filter(([version]) => compareVersions(version, since) > 0 && compareVersions(version, from) <= 0)
+            // The tags after main's X.Y.0, up to V. The rule reads only tags written as release versions
+            // are, with no leading zeros.
+            const tagsInRange = new Map([...tags].filter(([version]) => rule.parseVersion(version) && compareVersions(version, since) > 0 && compareVersions(version, from) <= 0))
             const fromCommit = tags.get(from)
-            network(`Fetching the releases after ${since} up to ${from}`, 'fetch', '--quiet', '--no-tags', '--filter=blob:none', 'origin', ...new Set([fromCommit, ...releases.map(([, commit]) => commit)]))
-            // The Release workflow tags only commits it published from a stable line, and anyone with write
-            // access can push a tag anywhere, so each of these tags must be on its own version's line. The
-            // releases can span two lines when main hasn't taken the previous line's minor back yet.
+            // The rule reads each tag's line with its history, which holds every release of the line. The
+            // releases can span two lines when main hasn't taken the previous line's minor back yet. V's
+            // line must be there; another line that's gone leaves its tags unverified, which the rule then
+            // skips, as the release bot does.
             const lineOf = (version) => version.split('.').slice(0, 2).join('.')
-            const tagged = new Map([[from, fromCommit], ...releases])
-            const lines = [...new Set([...tagged.keys()].map(lineOf))]
-            network(`Fetching ${lines.map((line) => `stable/${line}`).join(', ')}`, 'fetch', '--quiet', '--no-tags', '--filter=blob:none', 'origin', ...lines.map((line) => `+refs/heads/stable/${line}:refs/remotes/origin/stable/${line}`))
-            for (const [version, commit] of tagged) {
-              if (!gitSucceeds('merge-base', '--is-ancestor', commit, `refs/remotes/origin/stable/${lineOf(version)}`)) {
-                fail(`The release tag ${version} points at ${commit}, which isn't on stable/${lineOf(version)}, so it can't be a release of that line.`)
-              }
+            const lineRefspec = (line) => `+refs/heads/stable/${line}:refs/remotes/origin/stable/${line}`
+            network(`Fetching stable/${lineOf(from)}`, 'fetch', '--quiet', '--no-tags', '--filter=blob:none', 'origin', lineRefspec(lineOf(from)))
+            for (const line of new Set([...tagsInRange.keys()].map(lineOf))) {
+              if (line === lineOf(from)) continue
+              if (!gitSucceeds('fetch', '--quiet', '--no-tags', '--filter=blob:none', 'origin', lineRefspec(line))) console.log(`stable/${line} isn't on ${repository}.`)
             }
-            // A changeset counts as consumed only with the contents a release consumed: one that main
-            // reverted and relanded under the same name since is new. Blob ids compare them.
-            const blobAt = (commit, path) => (gitSucceeds('rev-parse', '--verify', '--quiet', `${commit}:${path}`) ? git('rev-parse', `${commit}:${path}`) : undefined)
-            const consumedBlobs = new Map()
-            for (const [version, commit] of releases) {
-              if (!gitSucceeds('rev-parse', '--verify', '--quiet', `${commit}^1`)) continue
-              if (cliVersion(commit) !== version || cliVersion(`${commit}^1`) === version) continue
-              for (const {status, path} of changedFiles(`${commit}^1`, commit)) {
-                if (changesetPath(path) && status === 'D') consumedBlobs.set(path, new Set([...(consumedBlobs.get(path) ?? []), blobAt(`${commit}^1`, path)]))
-              }
+            const pending = git('ls-tree', '--name-only', `${mainCommit}:.changeset`)
+              .split('\n')
+              .map((name) => `.changeset/${name}`)
+              .filter(changesetPath)
+            let consumed
+            try {
+              const ruleGit = (args) => run('git', args)
+              const lineRef = (line) => `refs/remotes/origin/stable/${line}`
+              // V is checked on its own: when main already has V's version, no release comes after `since`.
+              const fromRelease = rule.verifiedReleases({git: ruleGit, tags: new Map([[from, fromCommit]]), after: '0.0.0', through: from, lineRef})
+              if (fromRelease.releases.length === 0) fail(`${describe} takes its release metadata from ${from}, and the tag ${from} isn't a release: ${fromRelease.skipped[0]?.why}.`)
+              const verified = rule.verifiedReleases({git: ruleGit, tags: tagsInRange, after: since, through: from, lineRef})
+              for (const {version, why} of verified.skipped) console.log(`The tag ${version} isn't a release: ${why}.`)
+              const releases = rule.inheritedReleases({git: ruleGit, releases: verified.releases, after: since, through: from})
+              const pendingContents = new Map(pending.map((path) => [path.slice('.changeset/'.length), fileAt(mainCommit, path)]))
+              const consumedNames = rule.consumedChangesets({git: ruleGit, releases, pending: pendingContents, mainRef: mainCommit})
+              consumed = new Set([...consumedNames.keys()].map((name) => `.changeset/${name}`))
+            } catch (error) {
+              fail(`bin/released-changesets.js at main's ${mainCommit} couldn't tell which changesets the releases after ${since} up to ${from} consumed: ${error.message}`)
             }
-            const consumed = new Set([...consumedBlobs].filter(([path, blobs]) => blobs.has(blobAt(mainCommit, path))).map(([path]) => path))
 
             // The packages and their manifests, changelogs and version file.
             const atMain = packagesAt(mainCommit)
@@ -416,10 +433,6 @@ jobs:
             checkLockfileLinks(atCandidate, candidate)
 
             // The changesets: the consumed ones deleted, the rest kept, and the minor one added when needed.
-            const pending = git('ls-tree', '--name-only', `${mainCommit}:.changeset`)
-              .split('\n')
-              .map((name) => `.changeset/${name}`)
-              .filter(changesetPath)
             const kept = pending.filter((path) => !consumed.has(path))
             if (kept.length === 0) fail(`Every changeset pending on main's ${mainCommit} was released by ${from} or before, so there's nothing to release.`)
             const fixedAtMain = fixedGroup(mainCommit)
@@ -572,6 +585,19 @@ jobs:
               fail(`${BASE_REF}'s .changeset/changelog.cjs doesn't export getReleaseLine and getDependencyReleaseLine.`)
             }
             return formatter
+          }
+
+          // The rule for which of main's pending changesets releases already consumed, which the release
+          // bot builds a release candidate with: bin/released-changesets.js, read from main's commit the
+          // candidate was cut from.
+          async function releasedChangesetsRule(mainCommit, describe) {
+            const text = fileAt(mainCommit, 'bin/released-changesets.js')
+            if (text === undefined) fail(`${describe} was cut from main's ${mainCommit}, which doesn't have bin/released-changesets.js, the rule that decides which changesets a release candidate deletes.`)
+            writeFileSync('released-changesets.mjs', text)
+            const rule = await import(pathToFileURL(resolve('released-changesets.mjs')).href)
+            const missing = ['parseVersion', 'verifiedReleases', 'inheritedReleases', 'consumedChangesets'].filter((name) => typeof rule[name] !== 'function')
+            if (missing.length > 0) fail(`bin/released-changesets.js at main's ${mainCommit} doesn't export ${missing.join(', ')}.`)
+            return rule
           }
 
           // The section `changeset version` adds for a package, assembled as @changesets/apply-release-plan's
