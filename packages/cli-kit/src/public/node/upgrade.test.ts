@@ -27,6 +27,7 @@ import {
 import {Notification, fetchNotifications} from './notifications-system.js'
 import {globalCLIVersion, isPreReleaseVersion, availableHomebrewCLIVersion} from './version.js'
 import {mockAndCaptureOutput} from './testing/output.js'
+import {unstyled} from './output.js'
 import {inTemporaryDirectory, mkdir, writeFile} from './fs.js'
 import {joinPath} from './path.js'
 import {LocalStorage} from './local-storage.js'
@@ -39,6 +40,7 @@ import {
   hasCachedLatestCLINodeRange,
 } from '../../private/node/cli-version-check.js'
 import {dependencyProjectDirectory} from '../../private/node/cli-install.js'
+import {getCachedInstalledVersionDeprecated} from '../../private/node/installed-version-status.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
 import {SemVer} from 'semver'
 import {vi, describe, test, expect, beforeEach, afterEach} from 'vitest'
@@ -69,6 +71,7 @@ vi.mock('./node-package-manager.js', async (importOriginal) => ({
 vi.mock('./system.js')
 vi.mock('../../private/node/conf-store.js')
 vi.mock('../../private/node/cli-version-check.js')
+vi.mock('../../private/node/installed-version-status.js')
 vi.mock('../../private/node/context/unattended.js')
 vi.mock('./version.js', async (importOriginal) => {
   const actual: any = await importOriginal()
@@ -509,6 +512,38 @@ describe('runCLIUpgrade', () => {
     expect(checkForNewVersion).not.toHaveBeenCalled()
   })
 
+  test("installs the newest release that supports the running Node when only the package manager's version is older", async () => {
+    // Given
+    const launchContextKey = Symbol.for('shopify.cli.launch-context')
+    const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    ;(globalThis as {[key: symbol]: unknown})[launchContextKey] = {
+      schema: 1,
+      installed: {version: '3.59.0', directory: '/usr/local/lib/node_modules/@shopify/cli'},
+      selected: {version: CLI_KIT_VERSION, directory: '/home/user/.cache/copy', source: 'copy'},
+    }
+    try {
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(checkForCLIVersions).mockResolvedValue({
+        latest,
+        currentMajor: CLI_KIT_VERSION,
+        latestNodeRange: `>${process.versions.node}`,
+      })
+      vi.mocked(globalCLIVersion).mockResolvedValue(CLI_KIT_VERSION)
+
+      // When
+      await runCLIUpgrade()
+
+      // Then
+      expect(exec).toHaveBeenCalledWith('npm', ['install', '-g', `@shopify/cli@${CLI_KIT_VERSION}`], {
+        stdio: 'inherit',
+      })
+    } finally {
+      delete (globalThis as {[key: symbol]: unknown})[launchContextKey]
+    }
+  })
+
   test('says which Node latest needs instead of upgrading when no newer release supports the running Node', async () => {
     // Given
     const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
@@ -687,12 +722,21 @@ describe('versionToAutoUpgrade', () => {
 })
 
 describe('warnIfUpgradeAvailable', () => {
+  const nextPatch = new SemVer(CLI_KIT_VERSION).inc('patch').version
+  const nextMinor = new SemVer(CLI_KIT_VERSION).inc('minor').version
+  const nextMajor = new SemVer(CLI_KIT_VERSION).inc('major').version
+  const runningNode = process.versions.node
+  const newerNodeRange = `>${runningNode}`
+
   beforeEach(() => {
     mockAndCaptureOutput().clear()
+    vi.stubEnv('SHOPIFY_FLAG_JSON', undefined)
     vi.mocked(isUnitTest).mockReturnValue(true)
     vi.mocked(runsUnattended).mockReturnValue(false)
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
     vi.mocked(getAutoUpgradeEnabled).mockReturnValue(true)
     vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+    vi.mocked(packageManagerFromUserAgent).mockReturnValue('unknown')
     vi.mocked(hasCachedLatestCLINodeRange).mockReturnValue(true)
     vi.mocked(runAtMinimumInterval).mockImplementation(async (_key, _timeout, task) => {
       await task()
@@ -702,77 +746,264 @@ describe('warnIfUpgradeAvailable', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllEnvs()
     mockAndCaptureOutput().clear()
   })
 
-  test.each([true, false])('shows a major notice with auto-upgrade enabled: %s', async (enabled) => {
-    const nextMajor = new SemVer(CLI_KIT_VERSION).inc('major').version
+  test.each([true, false])('shows a weekly major notice with auto-upgrade enabled: %s', async (enabled) => {
     vi.mocked(getAutoUpgradeEnabled).mockReturnValue(enabled)
     vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
 
     await warnIfUpgradeAvailable()
 
+    expect(runAtMinimumInterval).toHaveBeenCalledOnce()
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('major-upgrade-reminder', {days: 7}, expect.any(Function))
     const warning = mockAndCaptureOutput().warn()
-    expect(warning).toContain(`Version ${nextMajor} available!`)
+    expect(warning).toBe(unstyled(getOutputUpdateCLIReminder(nextMajor, true)))
     expect(warning).toContain(`npm install -g @shopify/cli@${nextMajor}`)
-    expect(warning).toContain('This is a major version')
     expect(warning).toContain(`https://github.com/Shopify/cli/releases/tag/${nextMajor}`)
     expect(checkForNewVersion).not.toHaveBeenCalled()
   })
 
-  test.each([true, false])('shows a same-major notice only when auto-upgrade is disabled: %s', async (enabled) => {
-    const nextPatch = new SemVer(CLI_KIT_VERSION).inc('patch').version
+  test('shows nothing for a same-major release when auto-upgrade is enabled', async () => {
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+
+    await warnIfUpgradeAvailable()
+
+    expect(mockAndCaptureOutput().warn()).toBe('')
+    expect(runAtMinimumInterval).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['unknown', undefined],
+    ['not deprecated', false],
+  ])(
+    'reminds weekly about a same-major release when auto-upgrade is disabled and the installed version is %s',
+    async (_status, deprecated) => {
+      vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
+      vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+      vi.mocked(getCachedInstalledVersionDeprecated).mockReturnValue(deprecated)
+
+      await warnIfUpgradeAvailable()
+
+      expect(runAtMinimumInterval).toHaveBeenCalledOnce()
+      expect(runAtMinimumInterval).toHaveBeenCalledWith('upgrade-reminder', {days: 7}, expect.any(Function))
+      expect(mockAndCaptureOutput().warn()).toBe(
+        `You're on Shopify CLI ${CLI_KIT_VERSION}, and ${nextPatch} is available. Run \`shopify upgrade\` to upgrade.`,
+      )
+    },
+  )
+
+  test('reminds weekly about a same-major release when the installed version is deprecated', async () => {
+    vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+    vi.mocked(getCachedInstalledVersionDeprecated).mockReturnValue(true)
+
+    await warnIfUpgradeAvailable()
+
+    expect(runAtMinimumInterval).toHaveBeenCalledOnce()
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('upgrade-reminder-deprecated', {days: 7}, expect.any(Function))
+    expect(mockAndCaptureOutput().warn()).toBe(
+      `Shopify CLI ${CLI_KIT_VERSION} is deprecated, and ${nextPatch} is available. Run \`shopify upgrade\` to upgrade.`,
+    )
+  })
+
+  test.each([
+    ['reminder', false, `You're on Shopify CLI ${CLI_KIT_VERSION}, and ${nextPatch} is available.`],
+    [
+      'reminder for a deprecated version',
+      true,
+      `Shopify CLI ${CLI_KIT_VERSION} is deprecated, and ${nextPatch} is available.`,
+    ],
+  ])(
+    "names the Homebrew formula in the %s, because a versioned formula's CLI isn't called `shopify`",
+    async (_reminder, deprecated, text) => {
+      const formula = `shopify-cli@${new SemVer(CLI_KIT_VERSION).major}`
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('homebrew')
+      vi.mocked(getHomebrewCLIFormula).mockReturnValue(formula)
+      vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
+      vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+      vi.mocked(getCachedInstalledVersionDeprecated).mockReturnValue(deprecated)
+
+      await warnIfUpgradeAvailable()
+
+      expect(mockAndCaptureOutput().warn()).toBe(`${text} Run \`brew upgrade ${formula}\` to upgrade.`)
+    },
+  )
+
+  test('says weekly that auto-upgrade waits for a newer Node when auto-upgrade is enabled', async () => {
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMinor)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(newerNodeRange)
+    vi.mocked(getCachedCurrentMajorCLIVersion).mockReturnValue(nextPatch)
+
+    await warnIfUpgradeAvailable()
+
+    expect(runAtMinimumInterval).toHaveBeenCalledOnce()
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('node-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(mockAndCaptureOutput().warn()).toBe(
+      `Shopify CLI ${nextMinor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node to keep getting automatic upgrades.`,
+    )
+  })
+
+  test('says weekly which Node a new major needs, without offering what auto-upgrade installs anyway', async () => {
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(newerNodeRange)
+    vi.mocked(getCachedCurrentMajorCLIVersion).mockReturnValue(nextPatch)
+
+    await warnIfUpgradeAvailable()
+
+    expect(runAtMinimumInterval).toHaveBeenCalledOnce()
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('node-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(mockAndCaptureOutput().warn()).toBe(
+      `Shopify CLI ${nextMajor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node to use it.`,
+    )
+  })
+
+  test('offers the newest release that supports the running Node when auto-upgrade is disabled', async () => {
+    vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMinor)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(newerNodeRange)
+    vi.mocked(getCachedCurrentMajorCLIVersion).mockReturnValue(nextPatch)
+
+    await warnIfUpgradeAvailable()
+
+    expect(runAtMinimumInterval).toHaveBeenCalledOnce()
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('node-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(mockAndCaptureOutput().warn()).toBe(
+      `${unstyled(getOutputUpdateCLIReminder(nextPatch))}\nShopify CLI ${nextMinor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node to use it.`,
+    )
+  })
+
+  test('says which Node the latest release needs when auto-upgrade is disabled and nothing newer supports this Node', async () => {
+    vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMinor)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(newerNodeRange)
+    vi.mocked(getCachedCurrentMajorCLIVersion).mockReturnValue(CLI_KIT_VERSION)
+
+    await warnIfUpgradeAvailable()
+
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('node-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(mockAndCaptureOutput().warn()).toBe(
+      `Shopify CLI ${nextMinor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node to use it.`,
+    )
+  })
+
+  test("reminds a project's local CLI weekly about a same-major release, and only with the local reminder", async () => {
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+    vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+    vi.mocked(getCachedInstalledVersionDeprecated).mockReturnValue(true)
+
+    await warnIfUpgradeAvailable()
+
+    expect(runAtMinimumInterval).toHaveBeenCalledOnce()
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('local-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(mockAndCaptureOutput().warn()).toBe(
+      `Your project uses Shopify CLI ${CLI_KIT_VERSION}, and ${nextPatch} is available. Run \`npx shopify upgrade\` to upgrade it.`,
+    )
+  })
+
+  test.each([true, false])(
+    "warns a project's local CLI weekly about a new major and its breaking changes, auto-upgrade enabled: %s",
+    async (enabled) => {
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(getAutoUpgradeEnabled).mockReturnValue(enabled)
+      vi.mocked(packageManagerFromUserAgent).mockReturnValue('pnpm')
+      vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
+
+      await warnIfUpgradeAvailable()
+
+      expect(runAtMinimumInterval).toHaveBeenCalledOnce()
+      expect(runAtMinimumInterval).toHaveBeenCalledWith('local-major-upgrade-reminder', {days: 7}, expect.any(Function))
+      expect(mockAndCaptureOutput().warn()).toBe(
+        [
+          `Your project uses Shopify CLI ${CLI_KIT_VERSION}, and ${nextMajor} is available. Run \`pnpm shopify upgrade\` to upgrade it.`,
+          '',
+          '⚠️  This is a major version — review breaking changes before upgrading:',
+          `   https://github.com/Shopify/cli/releases/tag/${nextMajor}`,
+        ].join('\n'),
+      )
+    },
+  )
+
+  test("warns a project's local CLI about a new major's breaking changes when it also needs a newer Node", async () => {
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(newerNodeRange)
+
+    await warnIfUpgradeAvailable()
+
+    expect(runAtMinimumInterval).toHaveBeenCalledOnce()
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('local-major-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(mockAndCaptureOutput().warn()).toBe(
+      [
+        `Your project uses Shopify CLI ${CLI_KIT_VERSION}. Shopify CLI ${nextMajor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node, then run \`npx shopify upgrade\` to upgrade it.`,
+        '',
+        '⚠️  This is a major version — review breaking changes before upgrading:',
+        `   https://github.com/Shopify/cli/releases/tag/${nextMajor}`,
+      ].join('\n'),
+    )
+  })
+
+  test.each<[PackageManager, string]>([
+    ['npm', 'npx shopify upgrade'],
+    ['pnpm', 'pnpm shopify upgrade'],
+    ['yarn', 'yarn shopify upgrade'],
+    ['bun', 'bunx shopify upgrade'],
+    ['unknown', 'npx shopify upgrade'],
+  ])(
+    "tells a project's local CLI run by %s to upgrade the project's dependency with %s",
+    async (packageManager, command) => {
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(packageManagerFromUserAgent).mockReturnValue(packageManager)
+      vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+
+      await warnIfUpgradeAvailable()
+
+      expect(mockAndCaptureOutput().warn()).toBe(
+        `Your project uses Shopify CLI ${CLI_KIT_VERSION}, and ${nextPatch} is available. Run \`${command}\` to upgrade it.`,
+      )
+    },
+  )
+
+  test("tells a project's local CLI to upgrade Node first when the latest release needs a newer one", async () => {
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMinor)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(newerNodeRange)
+
+    await warnIfUpgradeAvailable()
+
+    expect(runAtMinimumInterval).toHaveBeenCalledOnce()
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('local-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(mockAndCaptureOutput().warn()).toBe(
+      `Your project uses Shopify CLI ${CLI_KIT_VERSION}. Shopify CLI ${nextMinor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node, then run \`npx shopify upgrade\` to upgrade it.`,
+    )
+  })
+
+  test("waits for the Node range of a latest release that another lookup cached before reminding a project's local CLI", async () => {
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+    vi.mocked(hasCachedLatestCLINodeRange).mockReturnValue(false)
+
+    await warnIfUpgradeAvailable()
+
+    expect(mockAndCaptureOutput().warn()).toBe('')
+    expect(runAtMinimumInterval).not.toHaveBeenCalled()
+  })
+
+  test.each([true, false])("reminds a project's local CLI with auto-upgrade enabled: %s", async (enabled) => {
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
     vi.mocked(getAutoUpgradeEnabled).mockReturnValue(enabled)
     vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
 
     await warnIfUpgradeAvailable()
 
-    const warning = mockAndCaptureOutput().warn()
-    if (enabled) {
-      expect(warning).toBe('')
-      expect(runAtMinimumInterval).not.toHaveBeenCalled()
-    } else {
-      expect(warning).toContain(`npm install -g @shopify/cli@${nextPatch}`)
-      expect(warning).not.toContain('This is a major version')
-    }
-  })
-
-  test('says once a day which Node the latest release needs, even with auto-upgrade on', async () => {
-    const nextMinor = new SemVer(CLI_KIT_VERSION).inc('minor').version
-    vi.mocked(getAutoUpgradeEnabled).mockReturnValue(true)
-    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMinor)
-    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(`>${process.versions.node}`)
-
-    await warnIfUpgradeAvailable()
-
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('warn-on-available-upgrade', {days: 1}, expect.any(Function))
-    const warning = mockAndCaptureOutput().warn()
-    expect(warning).toContain(
-      `Version ${nextMinor} needs Node >${process.versions.node}, and this is Node ${process.versions.node}.`,
-    )
-    expect(warning).not.toContain(`@shopify/cli@${nextMinor}`)
-  })
-
-  test('offers the newest release that supports the running Node when auto-upgrade is disabled', async () => {
-    const nextMinor = new SemVer(CLI_KIT_VERSION).inc('minor').version
-    const nextPatch = new SemVer(CLI_KIT_VERSION).inc('patch').version
-    vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
-    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMinor)
-    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(`>${process.versions.node}`)
-    vi.mocked(getCachedCurrentMajorCLIVersion).mockReturnValue(nextPatch)
-
-    await warnIfUpgradeAvailable()
-
-    const warning = mockAndCaptureOutput().warn()
-    expect(warning).toContain(`npm install -g @shopify/cli@${nextPatch}`)
-    expect(warning).toContain(`Version ${nextMinor} needs Node >${process.versions.node}`)
-    expect(warning).not.toContain(`@shopify/cli@${nextMinor}`)
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('local-upgrade-reminder', {days: 7}, expect.any(Function))
   })
 
   test.each([true, false])(
     'waits for the Node range of a latest release that another lookup cached, auto-upgrade enabled: %s',
     async (enabled) => {
-      const nextMajor = new SemVer(CLI_KIT_VERSION).inc('major').version
       vi.mocked(getAutoUpgradeEnabled).mockReturnValue(enabled)
       vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
       vi.mocked(hasCachedLatestCLINodeRange).mockReturnValue(false)
@@ -785,20 +1016,31 @@ describe('warnIfUpgradeAvailable', () => {
   )
 
   test('keeps the Homebrew notice when the latest release needs a newer Node', async () => {
-    const nextMajor = new SemVer(CLI_KIT_VERSION).inc('major').version
     vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('homebrew')
     vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
-    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(`>${process.versions.node}`)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(newerNodeRange)
 
     await warnIfUpgradeAvailable()
 
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('major-upgrade-reminder', {days: 7}, expect.any(Function))
     const warning = mockAndCaptureOutput().warn()
     expect(warning).toContain(`Version ${nextMajor} available!`)
     expect(warning).not.toContain('needs Node')
   })
 
-  test.each(['unattended runs', 'prerelease'])('skips notices in %s', async (environment) => {
-    vi.mocked(checkForCachedNewVersion).mockReturnValue(new SemVer(CLI_KIT_VERSION).inc('major').version)
+  test.each([
+    ['--json', nextMajor, true],
+    ['--json', nextPatch, false],
+    ['--json', newerNodeRange, true],
+    ['unattended runs', nextMajor, false],
+    ['prerelease', nextMajor, false],
+  ])('skips notices with %s, latest or range %s, global %s', async (environment, latestOrRange, global) => {
+    const needsNode = latestOrRange === newerNodeRange
+    vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(global)
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(needsNode ? nextMinor : latestOrRange)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(needsNode ? newerNodeRange : undefined)
+    if (environment === '--json') vi.stubEnv('SHOPIFY_FLAG_JSON', '1')
     vi.mocked(runsUnattended).mockReturnValue(environment === 'unattended runs')
     vi.mocked(isPreReleaseVersion).mockReturnValue(environment === 'prerelease')
 
@@ -808,7 +1050,7 @@ describe('warnIfUpgradeAvailable', () => {
     expect(runAtMinimumInterval).not.toHaveBeenCalled()
   })
 
-  test('does not consume the daily notice interval while the cache is empty', async () => {
+  test('does not consume a notice interval while the cache is empty', async () => {
     vi.mocked(checkForCachedNewVersion).mockReturnValue(undefined)
 
     await warnIfUpgradeAvailable()
@@ -816,13 +1058,12 @@ describe('warnIfUpgradeAvailable', () => {
     expect(mockAndCaptureOutput().warn()).toBe('')
     expect(runAtMinimumInterval).not.toHaveBeenCalled()
 
-    const nextMajor = new SemVer(CLI_KIT_VERSION).inc('major').version
     vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
     await warnIfUpgradeAvailable()
     expect(mockAndCaptureOutput().warn()).toContain(nextMajor)
   })
 
-  test('shows the major notice once per day independently of automatic upgrade attempts', async () => {
+  test('shows each kind of notice on its own timer, so one never silences another', async () => {
     await inTemporaryDirectory(async (directory) => {
       const storage = new LocalStorage<ConfSchema>({cwd: directory})
       const {runAtMinimumInterval: actualRunAtMinimumInterval} = await vi.importActual<
@@ -833,20 +1074,23 @@ describe('warnIfUpgradeAvailable', () => {
       )
       vi.useFakeTimers({toFake: ['Date']})
       vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
-      const nextMajor = new SemVer(CLI_KIT_VERSION).inc('major').version
-      vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
       await actualRunAtMinimumInterval('auto-upgrade', {days: 1}, async () => {}, storage)
+      await actualRunAtMinimumInterval('warn-on-available-upgrade', {days: 1}, async () => {}, storage)
+      vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
+      const warningAt = async (time: string, latest: string) => {
+        vi.setSystemTime(new Date(time))
+        vi.mocked(checkForCachedNewVersion).mockReturnValue(latest)
+        mockAndCaptureOutput().clear()
+        await warnIfUpgradeAvailable()
+        return mockAndCaptureOutput().warn()
+      }
 
-      await warnIfUpgradeAvailable()
-      expect(mockAndCaptureOutput().warn()).toContain(nextMajor)
-      mockAndCaptureOutput().clear()
-
-      await warnIfUpgradeAvailable()
-      expect(mockAndCaptureOutput().warn()).toBe('')
-
-      vi.setSystemTime(Date.now() + 24 * 3600 * 1000)
-      await warnIfUpgradeAvailable()
-      expect(mockAndCaptureOutput().warn()).toContain(nextMajor)
+      await expect(warningAt('2026-01-01T00:00:00Z', nextPatch)).resolves.toContain(`${nextPatch} is available`)
+      await expect(warningAt('2026-01-04T00:00:00Z', nextMajor)).resolves.toContain(`Version ${nextMajor} available!`)
+      await expect(warningAt('2026-01-07T23:59:59.999Z', nextPatch)).resolves.toBe('')
+      await expect(warningAt('2026-01-08T00:00:00Z', nextPatch)).resolves.toContain(`${nextPatch} is available`)
+      await expect(warningAt('2026-01-10T23:59:59.999Z', nextMajor)).resolves.toBe('')
+      await expect(warningAt('2026-01-11T00:00:00Z', nextMajor)).resolves.toContain(`Version ${nextMajor} available!`)
     })
   })
 })
@@ -922,6 +1166,32 @@ describe('upgradeCLI result', () => {
       packageManager: 'pnpm',
     })
     expect(mockAndCaptureOutput().info()).not.toContain('Shopify CLI upgraded.')
+  })
+
+  test("compares a package-manager upgrade with the package manager's previous version, not a newer copy that runs", async () => {
+    const launchContextKey = Symbol.for('shopify.cli.launch-context')
+    const packageManagerVersion = '3.59.0'
+    ;(globalThis as {[key: symbol]: unknown})[launchContextKey] = {
+      schema: 1,
+      installed: {version: packageManagerVersion, directory: '/usr/local/lib/node_modules/@shopify/cli'},
+      selected: {version: CLI_KIT_VERSION, directory: '/home/user/.cache/copy', source: 'copy'},
+    }
+    try {
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+      vi.mocked(globalCLIVersion).mockResolvedValue(CLI_KIT_VERSION)
+
+      await expect(upgradeCLI()).resolves.toEqual({
+        status: 'success',
+        changed: true,
+        scope: 'global',
+        previousVersion: packageManagerVersion,
+        version: CLI_KIT_VERSION,
+        packageManager: 'npm',
+      })
+    } finally {
+      delete (globalThis as {[key: symbol]: unknown})[launchContextKey]
+    }
   })
 
   test('returns a development skip without installing', async () => {

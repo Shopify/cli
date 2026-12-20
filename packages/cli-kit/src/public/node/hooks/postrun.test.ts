@@ -86,6 +86,7 @@ vi.mock('../../../private/node/conf-store.js', async (importOriginal) => {
 })
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   mockAndCaptureOutput().clear()
   vi.mocked(addPublicMetadata).mockClear()
   vi.mocked(reportAnalyticsEvent).mockClear()
@@ -242,6 +243,54 @@ describe('autoUpgradeIfNeeded', () => {
       expect(calls).toContainEqual(expect.objectContaining({env_auto_upgrade_skipped_reason: 'major_version'}))
     })
 
+    test.each(['shopify-cli', `shopify-cli@${new SemVer(CLI_KIT_VERSION).major}`])(
+      'shows the new-major notice for the %s formula at most once a week',
+      async (formula) => {
+        vi.mocked(getHomebrewCLIFormula).mockReturnValue(formula)
+        vi.mocked(availableHomebrewCLIVersion).mockResolvedValue(new SemVer(CLI_KIT_VERSION).inc('major').version)
+        vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('Major version available')
+
+        await autoUpgradeIfNeeded()
+
+        expect(runAtMinimumInterval).toHaveBeenCalledWith('homebrew-major-reminder', {days: 7}, expect.any(Function))
+        expect(mockAndCaptureOutput().warn()).not.toBe('')
+      },
+    )
+
+    test('skips the new-major notice while its weekly interval runs, and still skips the upgrade', async () => {
+      vi.mocked(availableHomebrewCLIVersion).mockResolvedValue(new SemVer(CLI_KIT_VERSION).inc('major').version)
+      vi.mocked(runAtMinimumInterval).mockImplementation(async (key, _interval, task) => {
+        if (key !== 'auto-upgrade') return false
+        await task()
+        return true
+      })
+
+      await autoUpgradeIfNeeded()
+
+      expect(mockAndCaptureOutput().warn()).toBe('')
+      expect(runCLIUpgrade).not.toHaveBeenCalled()
+      const calls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
+      expect(calls).toContainEqual({env_auto_upgrade_skipped_reason: 'major_version'})
+    })
+
+    test('skips the new-major notice with --json, and still skips the upgrade', async () => {
+      vi.stubEnv('SHOPIFY_FLAG_JSON', '1')
+      vi.mocked(availableHomebrewCLIVersion).mockResolvedValue(new SemVer(CLI_KIT_VERSION).inc('major').version)
+      vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('Major version available')
+
+      await autoUpgradeIfNeeded()
+
+      expect(mockAndCaptureOutput().warn()).toBe('')
+      expect(runAtMinimumInterval).not.toHaveBeenCalledWith(
+        'homebrew-major-reminder',
+        expect.anything(),
+        expect.anything(),
+      )
+      expect(runCLIUpgrade).not.toHaveBeenCalled()
+      const calls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
+      expect(calls).toContainEqual({env_auto_upgrade_skipped_reason: 'major_version'})
+    })
+
     test('rejects an unexpected major from a versioned formula', async () => {
       const currentMajor = new SemVer(CLI_KIT_VERSION).major
       const nextMajor = new SemVer(CLI_KIT_VERSION).inc('major').version
@@ -330,6 +379,52 @@ describe('autoUpgradeIfNeeded', () => {
     expect(runCLIUpgrade).not.toHaveBeenCalled()
     expect(getOutputUpdateCLIReminder).toHaveBeenCalledWith('4.0.0', true)
     expect(outputMock.warn()).toMatch(installReminder)
+  })
+
+  test('shows the major notice at most once a week', async () => {
+    vi.mocked(versionToAutoUpgrade).mockReturnValue('4.0.0')
+    vi.mocked(isMajorVersionChange).mockReturnValue(true)
+    vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('Major version available')
+
+    await autoUpgradeIfNeeded()
+
+    expect(runAtMinimumInterval).toHaveBeenCalledWith('major-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(mockAndCaptureOutput().warn()).toBe('Major version available')
+  })
+
+  test('skips the major notice while its weekly interval runs', async () => {
+    vi.mocked(versionToAutoUpgrade).mockReturnValue('4.0.0')
+    vi.mocked(isMajorVersionChange).mockReturnValue(true)
+    vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('Major version available')
+    vi.mocked(runAtMinimumInterval).mockImplementation(async (key, _interval, task) => {
+      if (key !== 'auto-upgrade') return false
+      await task()
+      return true
+    })
+
+    await autoUpgradeIfNeeded()
+
+    expect(mockAndCaptureOutput().warn()).toBe('')
+    expect(runCLIUpgrade).not.toHaveBeenCalled()
+  })
+
+  test('skips the major notice with --json, and still records why it skipped the upgrade', async () => {
+    vi.stubEnv('SHOPIFY_FLAG_JSON', '1')
+    vi.mocked(versionToAutoUpgrade).mockReturnValue('4.0.0')
+    vi.mocked(isMajorVersionChange).mockReturnValue(true)
+    vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('Major version available')
+
+    await autoUpgradeIfNeeded()
+
+    expect(mockAndCaptureOutput().warn()).toBe('')
+    expect(runAtMinimumInterval).not.toHaveBeenCalledWith(
+      'major-upgrade-reminder',
+      expect.anything(),
+      expect.anything(),
+    )
+    expect(runCLIUpgrade).not.toHaveBeenCalled()
+    const calls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
+    expect(calls).toContainEqual({env_auto_upgrade_skipped_reason: 'major_version'})
   })
 
   test('records skipped_reason for major version bump', async () => {

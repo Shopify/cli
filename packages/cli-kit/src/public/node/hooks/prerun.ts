@@ -111,7 +111,14 @@ export async function checkForNewVersionInBackground(): Promise<void> {
   if (!forced && (runsUnattended() || isPreReleaseVersion(currentVersion))) {
     return
   }
-  const {checkForCLIVersions} = await import('../../../private/node/cli-version-check.js')
+  const autoUpgrades = forced || getAutoUpgradeEnabled()
+  const [{checkForCLIVersions}, {checkInstalledVersionStatus}] = await Promise.all([
+    import('../../../private/node/cli-version-check.js'),
+    import('../../../private/node/installed-version-status.js'),
+  ])
   // eslint-disable-next-line no-void
-  void checkForCLIVersions({includeCurrentMajor: forced || getAutoUpgradeEnabled()})
+  void checkForCLIVersions({includeCurrentMajor: autoUpgrades})
+  // Without auto-upgrade, the reminder about a newer release says when the running version is deprecated.
+  // eslint-disable-next-line no-void
+  if (!autoUpgrades) void checkInstalledVersionStatus()
 }
