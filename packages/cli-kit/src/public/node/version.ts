@@ -23,13 +23,15 @@ export async function localCLIVersion(directory: string): Promise<string | undef
 
 /**
  * Returns the version of the globally installed CLI, only if it's greater than 3.59.0 (when the global CLI was introduced).
+ * That's the version the package manager installed, even when its launcher would run a newer copy that the CLI
+ * installed for itself.
  *
  * @param binary - The CLI command to locate and run.
  * @returns The version of the CLI if it is globally installed or undefined.
  */
 export async function globalCLIVersion(binary = 'shopify'): Promise<string | undefined> {
   try {
-    const env = {...process.env, SHOPIFY_CLI_NO_ANALYTICS: '1'}
+    const env = {...process.env, SHOPIFY_CLI_NO_ANALYTICS: '1', SHOPIFY_CLI_NO_AUTO_UPGRADE: '1'}
     // Both execa and which find the project dependency. We need to exclude it.
     const shopifyBinaries = which.sync(binary, {all: true}).filter((path) => !path.includes('node_modules'))
     if (!shopifyBinaries[0]) return undefined

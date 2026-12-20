@@ -10,14 +10,12 @@ import {
   resolveCLIRegistry,
   supportsRunningNode,
 } from './cli-version-cache.js'
+import {cliRegistryFetch, type CLIRegistryFetch} from './cli-registry-fetch.js'
 import {CLI_KIT_VERSION} from '../../public/common/version.js'
 import {outputDebug} from '../../public/node/output.js'
 import {maxSatisfying, satisfies, SemVer, valid} from 'semver'
-import type {Response} from '../../public/node/http.js'
 
 const failureBackoffMs = 5 * 60 * 1000
-const requestTimeoutMs = 3000
-const packageName = '@shopify/cli'
 const currentMajorRange = `${new SemVer(CLI_KIT_VERSION).major}.x`
 
 interface CLIVersions {
@@ -93,37 +91,14 @@ export async function checkForCLIVersions({includeCurrentMajor = true, refresh =
   }
 }
 
-type RegistryFetch = (url: string, accept: string) => Promise<Response>
-
 async function fetchAndCacheVersions(registry: string): Promise<CLIVersions> {
   const latestCacheKey = getCLIVersionCacheKey(registry)
   const currentMajorCacheKey = getCLIUpgradeTargetCacheKey(registry, currentMajorRange)
   const failureCacheKey = `${currentMajorCacheKey}-lookup-failure` as const
   try {
-    const [{fetch}, {default: registryAuthToken}] = await Promise.all([
-      import('../../public/node/http.js'),
-      import('registry-auth-token'),
-    ])
-    const packageUrl = new URL(encodeURIComponent(packageName).replace(/^%40/, '@'), registry).href
-    const auth = registryAuthToken(registry, {recursive: true})
-    const fetchFromRegistry: RegistryFetch = (url, accept) => {
-      const headers: Record<string, string> = {accept}
-      if (auth) headers.authorization = `${auth.type} ${auth.token}`
-      return fetch(
-        url,
-        // Registry credentials must never be copied to a redirect destination.
-        {headers, redirect: 'error'},
-        {
-          useNetworkLevelRetry: false,
-          useAbortSignal: true,
-          timeoutMs: requestTimeoutMs,
-        },
-      )
-    }
-
+    const fetchFromRegistry = await cliRegistryFetch(registry)
     const {latest, currentMajor, latestNodeRange} =
-      (await versionsFromLatestRelease(fetchFromRegistry, packageUrl)) ??
-      (await versionsFromPackageMetadata(fetchFromRegistry, packageUrl))
+      (await versionsFromLatestRelease(fetchFromRegistry)) ?? (await versionsFromPackageMetadata(fetchFromRegistry))
     cacheStore(latestCacheKey, latest)
     cacheStore(getCLINodeRangeCacheKey(registry), cliNodeRangeCacheValue(latest, latestNodeRange))
     cacheStore(currentMajorCacheKey, currentMajor)
@@ -145,11 +120,8 @@ type FetchedCLIVersions = CLIVersions & {latest: string; currentMajor: string}
  * @returns The versions, or undefined when the latest release isn't the upgrade target or the registry doesn't serve
  * its manifest.
  */
-async function versionsFromLatestRelease(
-  fetchFromRegistry: RegistryFetch,
-  packageUrl: string,
-): Promise<FetchedCLIVersions | undefined> {
-  const response = await fetchFromRegistry(`${packageUrl}/latest`, 'application/json')
+async function versionsFromLatestRelease(fetchFromRegistry: CLIRegistryFetch): Promise<FetchedCLIVersions | undefined> {
+  const response = await fetchFromRegistry('/latest', 'application/json')
   if (!response.ok) return undefined
   const release = (await response.json()) as Partial<ReleaseMetadata>
   const version = release.version
@@ -162,12 +134,9 @@ async function versionsFromLatestRelease(
  * Reads the abbreviated metadata of every release, megabytes, to find the newest release in the current major that
  * isn't deprecated and supports the running Node.
  */
-async function versionsFromPackageMetadata(
-  fetchFromRegistry: RegistryFetch,
-  packageUrl: string,
-): Promise<FetchedCLIVersions> {
+async function versionsFromPackageMetadata(fetchFromRegistry: CLIRegistryFetch): Promise<FetchedCLIVersions> {
   const response = await fetchFromRegistry(
-    packageUrl,
+    '',
     'application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*',
   )
   if (!response.ok) throw new Error('The npm registry request failed.')

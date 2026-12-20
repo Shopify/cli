@@ -94,7 +94,7 @@ export const hook: Hook.Postrun = async ({config, Command}) => {
 
 /**
  * Checks release notices and auto-upgrades the CLI after a command completes.
- * Notices have their own daily limit. Upgrade attempts run once per day unless forced
+ * Each kind of notice has its own limit. Upgrade attempts run once per day unless forced
  * via SHOPIFY_CLI_FORCE_AUTO_UPGRADE.
  *
  * @returns Resolves when the upgrade attempt (or fallback warning) is complete.
@@ -155,6 +155,8 @@ async function checkAutoUpgrade(newerVersion: string): Promise<string | undefine
     metadata,
     {inferPackageManagerForGlobalCLI, getHomebrewCLIFormula},
     {lt: semverLt, SemVer},
+    {jsonOutputEnabled},
+    {runAtMinimumInterval},
   ] = await Promise.all([
     import('../../common/version.js'),
     import('../version.js'),
@@ -163,10 +165,19 @@ async function checkAutoUpgrade(newerVersion: string): Promise<string | undefine
     import('../metadata.js'),
     import('../is-global.js'),
     import('semver'),
+    import('../environment.js'),
+    import('../../../private/node/conf-store.js'),
   ])
+  // A notice about a new major shows at most once a week, and never with JSON output.
+  const warnAboutMajor = async (key: string, message: () => string) => {
+    if (jsonOutputEnabled()) return
+    await runAtMinimumInterval(key, {days: 7}, async () => {
+      outputWarn(message())
+    })
+  }
 
   if (isMajorVersionChange(CLI_KIT_VERSION, newerVersion)) {
-    outputWarn(getOutputUpdateCLIReminder(newerVersion, true))
+    await warnAboutMajor('major-upgrade-reminder', () => getOutputUpdateCLIReminder(newerVersion, true))
     await metadata.addPublicMetadata(() => ({
       env_auto_upgrade_skipped_reason: 'major_version',
     }))
@@ -182,16 +193,13 @@ async function checkAutoUpgrade(newerVersion: string): Promise<string | undefine
       return undefined
     }
     if (isMajorVersionChange(CLI_KIT_VERSION, availableVersion)) {
-      if (getHomebrewCLIFormula() === 'shopify-cli') {
+      await warnAboutMajor('homebrew-major-reminder', () => {
+        if (getHomebrewCLIFormula() !== 'shopify-cli') return getOutputUpdateCLIReminder(availableVersion, true)
         const major = new SemVer(CLI_KIT_VERSION).major
-        outputWarn(
-          outputContent`To keep receiving Shopify CLI ${String(major)}.x updates with Homebrew, run ${outputToken.genericShellCommand(
-            `brew install shopify-cli@${major}`,
-          )} and use ${outputToken.genericShellCommand(`shopify${major}`)}.`,
-        )
-      } else {
-        outputWarn(getOutputUpdateCLIReminder(availableVersion, true))
-      }
+        return outputContent`To keep receiving Shopify CLI ${String(major)}.x updates with Homebrew, run ${outputToken.genericShellCommand(
+          `brew install shopify-cli@${major}`,
+        )} and use ${outputToken.genericShellCommand(`shopify${major}`)}.`.value
+      })
       await metadata.addPublicMetadata(() => ({env_auto_upgrade_skipped_reason: 'major_version'}))
       return undefined
     }

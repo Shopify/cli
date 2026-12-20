@@ -1,6 +1,7 @@
 import {presentAutoUpgradeResult} from './result.js'
 import {autoUpgradeJsonOutputSchema} from './types.js'
 import {mockAndCaptureOutput, withCapturedStandardStreams} from '@shopify/cli-kit/node/testing/output'
+import {CLI_KIT_VERSION} from '@shopify/cli-kit/common/version'
 import {afterEach, expect, test} from 'vitest'
 
 afterEach(() => {
@@ -39,7 +40,7 @@ test.each([true, false])('writes one JSON result for preference %s without a ter
 
 test.each([
   [true, 'Auto-upgrade on. Shopify CLI will update automatically once per day.'],
-  [false, "Auto-upgrade off. You'll need to run `shopify upgrade` to update manually."],
+  [false, `Auto-upgrade off. Shopify CLI runs ${CLI_KIT_VERSION}, the version that`],
 ] as const)('keeps text presentation on stderr for preference %s', async (enabled, message) => {
   await withCapturedStandardStreams(({stdout, stderr}) => {
     presentAutoUpgradeResult({enabled}, 'text')
@@ -47,4 +48,22 @@ test.each([
     expect(stdout()).toBe('')
     expect(stderr()).toContain(message)
   })
+})
+
+test("names the version that the launcher's package manager installed while auto-upgrade is off", async () => {
+  const launchContextKey = Symbol.for('shopify.cli.launch-context')
+  ;(globalThis as {[key: symbol]: unknown})[launchContextKey] = {
+    schema: 1,
+    installed: {version: '5.0.0', directory: '/usr/local/lib/node_modules/@shopify/cli'},
+    selected: {version: '5.4.0', directory: '/home/user/.cache/copy', source: 'copy'},
+  }
+  try {
+    await withCapturedStandardStreams(({stderr}) => {
+      presentAutoUpgradeResult({enabled: false}, 'text')
+
+      expect(stderr()).toContain('Shopify CLI runs 5.0.0, the version that')
+    })
+  } finally {
+    delete (globalThis as {[key: symbol]: unknown})[launchContextKey]
+  }
 })

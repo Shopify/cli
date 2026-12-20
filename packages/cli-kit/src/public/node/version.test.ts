@@ -41,6 +41,16 @@ describe('localCLIVersion', () => {
 })
 
 describe('globalCLIVersion', () => {
+  test('reports the version that the package manager installed, not a newer copy that its launcher would run', async () => {
+    vi.mocked(which.sync).mockReturnValue(['path/to/shopify'] as unknown as string)
+    // Like the launcher of @shopify/cli: a newer installed copy runs unless SHOPIFY_CLI_NO_AUTO_UPGRADE is set.
+    vi.mocked(captureOutput).mockImplementation(async (_command, _args, options) =>
+      options?.env?.SHOPIFY_CLI_NO_AUTO_UPGRADE ? '@shopify/cli/3.70.0' : '@shopify/cli/3.80.0',
+    )
+
+    await expect(globalCLIVersion()).resolves.toBe('3.70.0')
+  })
+
   test('verifies the command exposed by a versioned Homebrew formula', async () => {
     vi.mocked(which.sync).mockReturnValue(['path/to/shopify4'] as unknown as string)
     vi.mocked(captureOutput).mockResolvedValue('@shopify/cli/4.10.1')

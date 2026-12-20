@@ -1,35 +1,146 @@
-import {configureAutoUpgrade, getAutoUpgradeStatus} from './index.js'
+import {
+  configureAutoUpgrade,
+  getAutoUpgradeStatus,
+  removeStaleAutoUpgradeOffFile,
+  restoreAutoUpgradeOffFile,
+} from './index.js'
 import * as upgrade from '@shopify/cli-kit/node/upgrade'
 import {LocalStorage} from '@shopify/cli-kit/node/local-storage'
-import {inTemporaryDirectory} from '@shopify/cli-kit/node/fs'
+import {
+  chmod,
+  fileExists,
+  inTemporaryDirectory,
+  mkdir,
+  readFile,
+  removeFileSync,
+  writeFile,
+} from '@shopify/cli-kit/node/fs'
+import {joinPath} from '@shopify/cli-kit/node/path'
+import {AbortError} from '@shopify/cli-kit/node/error'
 import {mockAndCaptureOutput} from '@shopify/cli-kit/node/testing/output'
 import {afterEach, expect, test, vi} from 'vitest'
+import {symlinkSync} from 'node:fs'
+
+vi.mock('@shopify/cli-kit/node/fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@shopify/cli-kit/node/fs')>()
+  return {...actual, removeFileSync: vi.fn(actual.removeFileSync)}
+})
 
 afterEach(() => {
   mockAndCaptureOutput().clear()
 })
 
+// Spies replace these on the module, so keep the real ones to store the preference in a test's own settings.
+const {getAutoUpgradeEnabled, setAutoUpgradeEnabled} = upgrade
+
+function storePreferenceIn(directory: string) {
+  const storage = new LocalStorage<{sessionStore: string; autoUpgradeEnabled?: boolean}>({cwd: directory})
+  vi.spyOn(upgrade, 'getAutoUpgradeEnabled').mockImplementation(() => getAutoUpgradeEnabled(storage))
+  vi.spyOn(upgrade, 'setAutoUpgradeEnabled').mockImplementation((enabled) => setAutoUpgradeEnabled(enabled, storage))
+  return storage
+}
+
 test('returns the default preference and persists each configured value without presenting output', async () => {
   await inTemporaryDirectory(async (directory) => {
-    const storage = new LocalStorage<{sessionStore: string; autoUpgradeEnabled?: boolean}>({cwd: directory})
-    const {getAutoUpgradeEnabled, setAutoUpgradeEnabled} = upgrade
-    vi.spyOn(upgrade, 'getAutoUpgradeEnabled').mockImplementation(() => getAutoUpgradeEnabled(storage))
-    vi.spyOn(upgrade, 'setAutoUpgradeEnabled').mockImplementation((enabled) => setAutoUpgradeEnabled(enabled, storage))
+    const storage = storePreferenceIn(directory)
     const output = mockAndCaptureOutput()
 
-    expect(getAutoUpgradeStatus()).toEqual({enabled: true})
+    const installsRoot = joinPath(directory, 'installs')
+    expect(getAutoUpgradeStatus(installsRoot)).toEqual({enabled: true})
 
     for (const enabled of [false, true]) {
-      expect(configureAutoUpgrade(enabled)).toEqual({enabled})
-      expect(getAutoUpgradeStatus()).toEqual({enabled})
+      expect(configureAutoUpgrade(enabled, installsRoot)).toEqual({enabled})
+      expect(getAutoUpgradeStatus(installsRoot)).toEqual({enabled})
       const reloadedStorage = new LocalStorage<{sessionStore: string; autoUpgradeEnabled?: boolean}>({cwd: directory})
       expect(reloadedStorage.get('autoUpgradeEnabled')).toBe(enabled)
     }
 
-    expect(output.output()).toBe('')
     expect(output.info()).toBe('')
+    expect(output.warn()).toBe('')
   })
 })
+
+test("tells the launcher to run the package manager's version while auto-upgrade is off", async () => {
+  await inTemporaryDirectory(async (directory) => {
+    vi.spyOn(upgrade, 'setAutoUpgradeEnabled').mockImplementation(() => {})
+    const installsRoot = joinPath(directory, 'installs')
+
+    configureAutoUpgrade(false, installsRoot)
+    await expect(fileExists(joinPath(installsRoot, 'auto-upgrade-off'))).resolves.toBe(true)
+
+    configureAutoUpgrade(true, installsRoot)
+    await expect(fileExists(joinPath(installsRoot, 'auto-upgrade-off'))).resolves.toBe(false)
+  })
+})
+
+test("reports auto-upgrade off while the launcher's file turns it off", async () => {
+  await inTemporaryDirectory(async (directory) => {
+    vi.spyOn(upgrade, 'getAutoUpgradeEnabled').mockReturnValue(true)
+    const installsRoot = joinPath(directory, 'installs')
+    await mkdir(installsRoot)
+    await writeFile(joinPath(installsRoot, 'auto-upgrade-off'), '')
+
+    expect(getAutoUpgradeStatus(installsRoot)).toEqual({enabled: false})
+  })
+})
+
+test("keeps auto-upgrade off when the launcher's file can't be removed", async () => {
+  await inTemporaryDirectory(async (directory) => {
+    const storage = storePreferenceIn(directory)
+    const installsRoot = joinPath(directory, 'installs')
+    configureAutoUpgrade(false, installsRoot)
+    // For example, the folder of installed versions became read-only.
+    vi.mocked(removeFileSync).mockImplementation(() => {
+      throw Object.assign(new Error('EACCES: permission denied'), {code: 'EACCES'})
+    })
+
+    expect(() => configureAutoUpgrade(true, installsRoot)).toThrow('EACCES')
+
+    expect(getAutoUpgradeStatus(installsRoot)).toEqual({enabled: false})
+    expect(storage.get('autoUpgradeEnabled')).toBe(false)
+  })
+})
+
+test.skipIf(process.platform === 'win32')(
+  "doesn't write through a link that someone else put where the auto-upgrade-off file goes",
+  async () => {
+    await inTemporaryDirectory(async (directory) => {
+      vi.spyOn(upgrade, 'setAutoUpgradeEnabled').mockImplementation(() => {})
+      const installsRoot = joinPath(directory, 'installs')
+      const victim = joinPath(directory, 'victim.txt')
+      await writeFile(victim, 'keep me')
+      await mkdir(installsRoot)
+      symlinkSync(victim, joinPath(installsRoot, 'auto-upgrade-off'))
+
+      expect(() => configureAutoUpgrade(false, installsRoot)).toThrow()
+
+      await expect(readFile(victim)).resolves.toBe('keep me')
+    })
+  },
+)
+
+// Windows doesn't make a folder read-only with its mode, and root writes to read-only folders.
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  "says why it couldn't create the auto-upgrade-off file, instead of saying the path isn't a file",
+  async () => {
+    await inTemporaryDirectory(async (directory) => {
+      vi.spyOn(upgrade, 'setAutoUpgradeEnabled').mockImplementation(() => {})
+      const installsRoot = joinPath(directory, 'installs')
+      await mkdir(installsRoot)
+      await chmod(installsRoot, 0o500)
+      try {
+        const turnOff = () => configureAutoUpgrade(false, installsRoot)
+
+        // An AbortError, because a folder the user can't write to is a problem with the machine, not a bug.
+        expect(turnOff).toThrow(AbortError)
+        expect(turnOff).toThrow(`EACCES: permission denied, open '${joinPath(installsRoot, 'auto-upgrade-off')}'`)
+        expect(turnOff).not.toThrow("isn't a file")
+      } finally {
+        await chmod(installsRoot, 0o700)
+      }
+    })
+  },
+)
 
 test('propagates a configuration write failure', () => {
   const error = new Error('Cannot save auto-upgrade preference.')
@@ -37,7 +148,7 @@ test('propagates a configuration write failure', () => {
     throw error
   })
 
-  expect(() => configureAutoUpgrade(false)).toThrow(error)
+  expect(() => configureAutoUpgrade(false, '/unused/installs')).toThrow(error)
 })
 
 test('propagates a configuration read failure', () => {
@@ -47,4 +158,70 @@ test('propagates a configuration read failure', () => {
   })
 
   expect(() => getAutoUpgradeStatus()).toThrow(error)
+})
+
+test("restores the launcher's file while auto-upgrade is off, when the launcher found none", async () => {
+  await inTemporaryDirectory(async (directory) => {
+    const storage = storePreferenceIn(directory)
+    storage.set('autoUpgradeEnabled', false)
+    const installsRoot = joinPath(directory, 'installs')
+
+    restoreAutoUpgradeOffFile(installsRoot)
+
+    await expect(fileExists(joinPath(installsRoot, 'auto-upgrade-off'))).resolves.toBe(true)
+    expect(getAutoUpgradeStatus(installsRoot)).toEqual({enabled: false})
+  })
+})
+
+test("leaves the launcher's folder alone while auto-upgrade is on", async () => {
+  await inTemporaryDirectory(async (directory) => {
+    storePreferenceIn(directory)
+    const installsRoot = joinPath(directory, 'installs')
+
+    restoreAutoUpgradeOffFile(installsRoot)
+
+    await expect(fileExists(installsRoot)).resolves.toBe(false)
+  })
+})
+
+test("doesn't throw when it can't write the launcher's file", async () => {
+  await inTemporaryDirectory(async (directory) => {
+    const storage = storePreferenceIn(directory)
+    storage.set('autoUpgradeEnabled', false)
+    // A file where the folder of installed versions would be.
+    const installsRoot = joinPath(directory, 'installs')
+    await writeFile(installsRoot, '')
+
+    expect(() => restoreAutoUpgradeOffFile(installsRoot)).not.toThrow()
+  })
+})
+
+test("removes the launcher's file while the saved preference is on, as an older CLI that turned auto-upgrade on leaves it", async () => {
+  await inTemporaryDirectory(async (directory) => {
+    const storage = storePreferenceIn(directory)
+    storage.set('autoUpgradeEnabled', true)
+    const installsRoot = joinPath(directory, 'installs')
+    await mkdir(installsRoot)
+    const offFile = joinPath(installsRoot, 'auto-upgrade-off')
+    await writeFile(offFile, '')
+    expect(getAutoUpgradeStatus(installsRoot)).toEqual({enabled: false})
+
+    removeStaleAutoUpgradeOffFile(offFile)
+
+    await expect(fileExists(offFile)).resolves.toBe(false)
+    expect(getAutoUpgradeStatus(installsRoot)).toEqual({enabled: true})
+  })
+})
+
+test("keeps the launcher's file while the saved preference is off", async () => {
+  await inTemporaryDirectory(async (directory) => {
+    const storage = storePreferenceIn(directory)
+    storage.set('autoUpgradeEnabled', false)
+    const offFile = joinPath(directory, 'auto-upgrade-off')
+    await writeFile(offFile, '')
+
+    removeStaleAutoUpgradeOffFile(offFile)
+
+    await expect(fileExists(offFile)).resolves.toBe(true)
+  })
 })
