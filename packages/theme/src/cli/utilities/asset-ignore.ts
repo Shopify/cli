@@ -22,7 +22,6 @@ export function applyIgnoreFilters<T extends {key: string}>(
 
   let filteredFiles = files.filter(filterBy(normalShopifyPatterns, '.shopifyignore'))
   filteredFiles = filteredFiles.filter(filterBy(normalIgnorePatterns, '--ignore'))
-  filteredFiles = filteredFiles.filter(filterBy(normalOnlyPatterns, '--only', true))
 
   if (negatedShopifyPatterns.length > 0) {
     filteredFiles = filteredFiles.concat(files.filter(filterBy(negatedShopifyPatterns, '.shopifyignore', true)))
@@ -30,6 +29,9 @@ export function applyIgnoreFilters<T extends {key: string}>(
   if (negatedIgnorePatterns.length > 0) {
     filteredFiles = filteredFiles.concat(files.filter(filterBy(negatedIgnorePatterns, '--ignore', true)))
   }
+
+  // Files restored by an ignore exception must still match --only.
+  filteredFiles = filteredFiles.filter(filterBy(normalOnlyPatterns, '--only', true))
   if (negatedOnlyPatterns.length > 0) {
     filteredFiles = filteredFiles.filter(filterBy(negatedOnlyPatterns, '--only'))
   }

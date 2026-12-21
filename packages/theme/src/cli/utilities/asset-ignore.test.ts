@@ -232,6 +232,17 @@ describe('asset-ignore', () => {
     })
   })
   describe('applyIgnoreFilters with negated ignore and only options', () => {
+    test.each(['ignoreFromFile', 'ignore'])('a negated %s pattern cannot include files outside --only', (source) => {
+      const options = {
+        [source]: ['assets/*', '!assets/*.css'],
+        only: ['assets/basic.css'],
+      }
+
+      const actualChecksums = applyIgnoreFilters(checksums, options)
+
+      expect(actualChecksums).toEqual([{key: 'assets/basic.css', checksum: '00000000000000000000000000000000'}])
+    })
+
     test(`negating a specific file in ignore option overrides ignoring one`, () => {
       const options = {
         ignore: ['assets/*.css', '!assets/basic.css'],
