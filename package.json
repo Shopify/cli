@@ -146,7 +146,7 @@
     "supports-hyperlinks": "3.2.0",
     "@graphql-tools/utils": "12.0.2",
     "@shopify/cli-hydrogen>@shopify/cli-kit": "link:./packages/cli-kit",
-    "@fastify/busboy": "3.2.2",
+    "@fastify/busboy": "3.2.7",
     "@shopify/cli-hydrogen>@shopify/plugin-cloudflare": "link:./packages/plugin-cloudflare",
     "nanoid": "3.3.18",
     "graphql": "16.14.2",
