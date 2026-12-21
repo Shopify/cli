@@ -1,4 +1,9 @@
-import {createHostValidationHandler} from './host-validation.js'
+import {
+  createAllowedOriginsSet,
+  createHostValidationHandler,
+  createOriginValidationHandler,
+  isAllowedOrigin,
+} from './host-validation.js'
 
 import {beforeEach, describe, expect, test, vi} from 'vitest'
 import {createEvent} from 'h3'
@@ -91,5 +96,94 @@ describe('createHostValidationHandler', () => {
       const status = await dispatchHost(handler, host)
       expect(status).toBe(400)
     })
+  })
+})
+
+const dispatchOrigin = async (
+  handler: ReturnType<typeof createOriginValidationHandler>,
+  headers: Record<string, string> = {},
+): Promise<number> => {
+  const req = new IncomingMessage(new Socket())
+  req.url = '/'
+  req.headers = headers
+  const res = new ServerResponse(req)
+  const event = createEvent(req, res)
+
+  await handler(event)
+
+  return res.statusCode
+}
+
+describe('createAllowedOriginsSet', () => {
+  test('includes loopback aliases, lowercased storeFqdn, and theme editor origin', () => {
+    const origins = createAllowedOriginsSet('127.0.0.1', 9292, 'My-Store.MyShopify.com')
+
+    expect(origins.has('http://127.0.0.1:9292')).toBe(true)
+    expect(origins.has('http://localhost:9292')).toBe(true)
+    expect(origins.has('http://[::1]:9292')).toBe(true)
+    expect(origins.has('https://my-store.myshopify.com')).toBe(true)
+    expect(origins.has('https://online-store-web.shopifyapps.com')).toBe(true)
+    expect(origins.has('https://untrusted.example')).toBe(false)
+  })
+})
+
+describe('isAllowedOrigin', () => {
+  const allowedOrigins = createAllowedOriginsSet('127.0.0.1', 9292, 'my-store.myshopify.com')
+
+  test.each([['http://localhost.:9292'], ['HTTP://LOCALHOST.:9292'], ['https://my-store.myshopify.com.']])(
+    'accepts %s',
+    (origin) => {
+      expect(isAllowedOrigin(allowedOrigins, origin)).toBe(true)
+    },
+  )
+
+  test.each([
+    ['http://localhost..:9292'],
+    ['http://localhost:9292.'],
+    ['http://localhost.:9292/path'],
+    ['https://untrusted.example'],
+  ])('rejects %s', (origin) => {
+    expect(isAllowedOrigin(allowedOrigins, origin)).toBe(false)
+  })
+})
+
+describe('createOriginValidationHandler', () => {
+  const allowedOrigins = createAllowedOriginsSet('127.0.0.1', 9292, 'my-store.myshopify.com')
+  const handler = createOriginValidationHandler(allowedOrigins)
+
+  test.each([
+    ['http://127.0.0.1:9292'],
+    ['http://localhost:9292'],
+    ['http://localhost.:9292'],
+    ['http://[::1]:9292'],
+    ['HTTP://LOCALHOST:9292'],
+    ['https://my-store.myshopify.com'],
+    ['https://online-store-web.shopifyapps.com'],
+  ])('accepts trusted Origin header %s', async (origin) => {
+    const status = await dispatchOrigin(handler, {origin, 'sec-fetch-site': 'cross-site'})
+    expect(status).not.toBe(403)
+  })
+
+  test.each([[''], ['null'], ['https://untrusted.example']])('rejects untrusted Origin header "%s"', async (origin) => {
+    const status = await dispatchOrigin(handler, {origin})
+    expect(status).toBe(403)
+  })
+
+  test('rejects Sec-Fetch-Site: cross-site when Origin header is absent', async () => {
+    const status = await dispatchOrigin(handler, {'sec-fetch-site': 'cross-site'})
+    expect(status).toBe(403)
+  })
+
+  test.each([['none'], ['same-origin']])(
+    'accepts Sec-Fetch-Site: %s when Origin header is absent',
+    async (secFetchSite) => {
+      const status = await dispatchOrigin(handler, {'sec-fetch-site': secFetchSite})
+      expect(status).not.toBe(403)
+    },
+  )
+
+  test('accepts requests without Origin or Sec-Fetch-Site headers', async () => {
+    const status = await dispatchOrigin(handler)
+    expect(status).not.toBe(403)
   })
 })

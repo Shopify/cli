@@ -1,7 +1,8 @@
 import {getErrorPage} from './hot-reload/error-page.js'
 import {isExitPageRequest, render} from './storefront-renderer.js'
 import {getInMemoryTemplates, handleHotReloadScriptInjection} from './hot-reload/server.js'
-import {getProxyStorefrontHeaders, patchRenderingResponse, proxyStorefrontRequest} from './proxy.js'
+import {getProxyStorefrontHeaders, isAdminPath, patchRenderingResponse, proxyStorefrontRequest} from './proxy.js'
+import {stripReservedQueryParams} from './storefront-utils.js'
 import {injectStandardEventsInspector} from './standard-events.js'
 import {extractFetchErrorInfo} from '../errors.js'
 import {logRequestLine} from '../log-request-line.js'
@@ -29,6 +30,10 @@ export function getHtmlHandler(
   return defineEventHandler((event) => {
     const [browserPathname = '/', browserSearch = ''] = event.path.split('?')
 
+    if (isAdminPath(browserPathname)) {
+      return new Response('Forbidden', {status: 403})
+    }
+
     if (isNavigationRequest(event)) {
       ctx.lastRequestedPath = event.path
     }
@@ -54,7 +59,7 @@ export function getHtmlHandler(
     return render(ctx.session, {
       method: event.method,
       path: browserPathname,
-      query: [...new URLSearchParams(browserSearch)],
+      query: stripReservedQueryParams([...new URLSearchParams(browserSearch)]),
       themeId: String(theme.id),
       sectionId: '',
       headers: getProxyStorefrontHeaders(event),
@@ -119,7 +124,9 @@ export function getHtmlHandler(
              * development mode.
              */
             const searchParams = new URLSearchParams(browserSearch)
-            const filteredParams = new URLSearchParams([...searchParams].filter(([key]) => !key.startsWith('__sfr')))
+            const filteredParams = new URLSearchParams(
+              stripReservedQueryParams([...searchParams]).filter(([key]) => !key.startsWith('__sfr')),
+            )
             const location = browserPathname + (filteredParams.toString() ? `?${filteredParams}` : '')
 
             return new Response(null, {

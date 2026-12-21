@@ -297,6 +297,43 @@ describe('Hot Reload', () => {
       subscribeEvent.node.req.destroy()
       await expect(streamPromise).resolves.not.toThrow()
     })
+
+    test('strips reserved query parameters during section rendering', async () => {
+      const {ctx, hotReloadHandler} = createTestContext()
+      vi.mocked(render).mockResolvedValueOnce(new Response('<div>section</div>'))
+
+      const params = new URLSearchParams([
+        ['section_id', '123__hero'],
+        ['q', 'jacket'],
+        ['replace_templates[sections/header.liquid]', 'content'],
+        ['replace_extension_templates[blocks][blocks/hello.liquid]', 'content'],
+        ['_method', 'POST'],
+        ['sort_by', 'title'],
+      ])
+
+      await hotReloadHandler(createH3Event(`/products/1?${params.toString()}`).event)
+
+      expect(render).toHaveBeenCalledWith(
+        ctx.session,
+        expect.objectContaining({
+          path: '/products/1',
+          sectionId: '123__hero',
+          query: [
+            ['q', 'jacket'],
+            ['sort_by', 'title'],
+          ],
+        }),
+      )
+    })
+
+    test('returns 403 for /admin path', async () => {
+      const {hotReloadHandler} = createTestContext()
+
+      const adminResponse = await hotReloadHandler(createH3Event('/admin?section_id=123__hero').event)
+      expect(adminResponse).toBeInstanceOf(Response)
+      expect((adminResponse as Response).status).toBe(403)
+      expect(render).not.toHaveBeenCalled()
+    })
   })
 })
 
