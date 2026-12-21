@@ -1,5 +1,12 @@
 # @shopify/plugin-did-you-mean
 
+## 5.2.9
+
+### Patch Changes
+
+- Updated dependencies
+  - @shopify/cli-kit@5.2.9
+
 ## 5.2.8
 
 ### Patch Changes

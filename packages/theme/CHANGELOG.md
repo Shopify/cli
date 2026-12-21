@@ -1,5 +1,13 @@
 # @shopify/theme
 
+## 5.2.9
+
+### Patch Changes
+
+- Filter internal rendering parameters and restrict proxied paths and request origins in `shopify theme dev`
+- Updated dependencies
+  - @shopify/cli-kit@5.2.9
+
 ## 5.2.8
 
 ### Patch Changes
