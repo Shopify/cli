@@ -1,4 +1,5 @@
 import {themeProfileResultSchema} from './profile/types.js'
+import {hasControlCharacters, quoteShellArgument, shellForPlatform, type Shell} from '../utilities/shell-quoting.js'
 import {render, STOREFRONT_RENDERER_QUERY_PARAMS} from '../utilities/theme-environment/storefront-renderer.js'
 import {fetchDevServerSession} from '../utilities/theme-environment/dev-server-session.js'
 import {ensureValidPassword} from '../utilities/theme-environment/storefront-password-prompt.js'
@@ -81,8 +82,8 @@ function pathWithQuery(target: URL) {
   return `${target.pathname}${target.search}`
 }
 
-function redirectTryMessage(requestedTarget: URL, location: string | null) {
-  if (!location || !URL.canParse(location, PLACEHOLDER_ORIGIN)) return null
+function redirectTryMessage(requestedTarget: URL, location: string | null, shell: Shell = shellForPlatform()) {
+  if (!location || hasControlCharacters(location) || !URL.canParse(location, PLACEHOLDER_ORIGIN)) return null
 
   const redirectTarget = storefrontTarget(location)
   if (redirectTarget.pathname === '/password') {
@@ -93,13 +94,22 @@ function redirectTryMessage(requestedTarget: URL, location: string | null) {
   const isStoreRelative = redirectTarget.origin === PLACEHOLDER_ORIGIN
   const destination = isStoreRelative ? suggestedUrl : redirectTarget.href
 
+  if (hasControlCharacters(destination)) return null
+
   // Suggesting the same --url again would make scripts and agents retry the same redirect.
   if (suggestedUrl === pathWithQuery(requestedTarget)) return `It redirects to ${destination}.`
 
+  if (redirectTarget.protocol !== 'http:' && redirectTarget.protocol !== 'https:') {
+    return `It redirects to ${destination}.`
+  }
+
+  const quotedUrl = quoteShellArgument(suggestedUrl, shell)
+  if (!quotedUrl) return `It redirects to ${destination}.`
+
   // An absolute destination can be another host, such as customer accounts, where the path doesn't exist on the store.
   return isStoreRelative
-    ? `It redirects to ${destination}. Run the command again with --url "${suggestedUrl}".`
-    : `It redirects to ${destination}. If that page is on your storefront, run the command again with --url "${suggestedUrl}".`
+    ? `It redirects to ${destination}. Run the command again with --url ${quotedUrl}.`
+    : `It redirects to ${destination}. If that page is on your storefront, run the command again with --url ${quotedUrl}.`
 }
 
 async function responseErrorDetails(response: Response) {
