@@ -4,7 +4,11 @@ import {getHtmlHandler} from '../theme-environment/html.js'
 import {getAssetsHandler} from '../theme-environment/local-assets.js'
 import {getProxyHandler} from '../theme-environment/proxy.js'
 import {getHotReloadHandler, triggerHotReload} from '../theme-environment/hot-reload/server.js'
-import {createHostValidationHandler} from '../theme-environment/host-validation.js'
+import {
+  createAllowedOriginsSet,
+  createHostValidationHandler,
+  createOriginValidationHandler,
+} from '../theme-environment/host-validation.js'
 import {emptyThemeFileSystem} from '../theme-fs-empty.js'
 import {initializeDevServerSession} from '../theme-environment/dev-server-session.js'
 import {createApp, toNodeListener} from 'h3'
@@ -37,8 +41,10 @@ export async function initializeDevelopmentExtensionServer(theme: Theme, devExt:
 
 export function createDevelopmentExtensionServer(theme: Theme, ctx: DevServerContext) {
   const app = createApp()
+  const allowedOrigins = createAllowedOriginsSet(ctx.options.host, ctx.options.port, ctx.session.storeFqdn)
 
   app.use(createHostValidationHandler(ctx.options.host, ctx.options.port))
+  app.use(createOriginValidationHandler(allowedOrigins))
   app.use(getHotReloadHandler(theme, ctx))
   app.use(getAssetsHandler(theme, ctx))
   app.use(getProxyHandler(theme, ctx))

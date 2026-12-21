@@ -56,8 +56,9 @@ beforeEach(() => {
 describe('setupDevServer', () => {
   const decoder = new TextDecoder()
 
-  const createH3Event = (options: {url: string; headers?: Record<string, string>}) => {
+  const createH3Event = (options: {url: string; headers?: Record<string, string>; method?: string}) => {
     const req = new IncomingMessage(new Socket())
+    if (options.method) req.method = options.method
     req.url = options.url
     if (options.headers) req.headers = options.headers
     const res = new ServerResponse(req)
@@ -68,8 +69,9 @@ describe('setupDevServer', () => {
     server: ReturnType<typeof setupDevServer>,
     url: string,
     headers?: Record<string, string>,
+    method?: string,
   ): Promise<{res: ServerResponse; status: number; body: string | Buffer}> => {
-    const event = createH3Event({url, headers})
+    const event = createH3Event({url, headers, method})
     const {res} = event.node
     let body = ''
     const resWrite = res.write.bind(res)
@@ -342,10 +344,12 @@ describe('setupDevServer', () => {
     })
 
     test('CORS allows the theme editor (Online Store Editor) origin so hot reload works in the editor', async () => {
-      const {res} = await dispatchEvent(server, '/assets/file2.css', {
+      const {status, res} = await dispatchEvent(server, '/assets/file2.css', {
         host: defaultHost,
         origin: 'https://online-store-web.shopifyapps.com',
+        'sec-fetch-site': 'cross-site',
       })
+      expect(status).toBe(200)
       expect(res.getHeader('access-control-allow-origin')).toEqual('https://online-store-web.shopifyapps.com')
     })
 
@@ -355,17 +359,99 @@ describe('setupDevServer', () => {
       expect(res.getHeader('access-control-allow-origin')).toEqual(origin)
     })
 
-    test('CORS does not allow unknown origins', async () => {
-      const {res} = await dispatchEvent(server, '/assets/file2.css', {
+    test.each(['https://untrusted.example', 'null'])(
+      'rejects requests with an untrusted Origin header (%s) with 403 and no CORS header',
+      async (origin) => {
+        const {status, res} = await dispatchEvent(server, '/assets/file2.css', {
+          host: defaultHost,
+          origin,
+        })
+        expect(status).toBe(403)
+        expect(res.getHeader('access-control-allow-origin')).toBeUndefined()
+      },
+    )
+
+    test('rejects requests with Sec-Fetch-Site: cross-site and no Origin header with 403 without calling render', async () => {
+      vi.mocked(render).mockResolvedValueOnce(new Response('<html></html>', {status: 200}))
+
+      const {status} = await dispatchEvent(server, '/', {
         host: defaultHost,
-        origin: 'https://evil.example.com',
+        'sec-fetch-site': 'cross-site',
       })
-      expect(res.getHeader('access-control-allow-origin')).toBeUndefined()
+
+      expect(status).toBe(403)
+      expect(vi.mocked(render)).not.toHaveBeenCalled()
+    })
+
+    test.each(['none', 'same-origin'])(
+      'allows direct local navigation with Sec-Fetch-Site: %s and no Origin header',
+      async (secFetchSite) => {
+        const {status} = await dispatchEvent(server, '/assets/file2.css', {
+          host: defaultHost,
+          'sec-fetch-site': secFetchSite,
+        })
+
+        expect(status).toBe(200)
+      },
+    )
+
+    test('allows same-origin requests from http://localhost:9292 when server host is 127.0.0.1:9292', async () => {
+      const {status, res} = await dispatchEvent(server, '/assets/file2.css', {
+        host: 'localhost:9292',
+        origin: 'http://localhost:9292',
+        'sec-fetch-site': 'same-origin',
+      })
+
+      expect(status).toBe(200)
+      expect(res.getHeader('access-control-allow-origin')).toBe('http://localhost:9292')
+    })
+
+    test('allows same-origin POST /localization from trailing-dot localhost alias http://localhost.:9292', async () => {
+      const fetchStub = vi.fn(async () => new Response('OK', {status: 200}))
+      vi.stubGlobal('fetch', fetchStub)
+
+      try {
+        const {status, res} = await dispatchEvent(
+          server,
+          '/localization',
+          {
+            host: 'localhost.:9292',
+            origin: 'http://localhost.:9292',
+            'sec-fetch-site': 'same-origin',
+          },
+          'POST',
+        )
+
+        expect(status).toBe(200)
+        expect(res.getHeader('access-control-allow-origin')).toBe('http://localhost.:9292')
+        expect(fetchStub).toHaveBeenCalledOnce()
+      } finally {
+        vi.unstubAllGlobals()
+      }
     })
 
     test('CORS does not set headers on direct navigation without an Origin header', async () => {
       const {res} = await dispatchEvent(server, '/assets/file2.css', {host: defaultHost})
       expect(res.getHeader('access-control-allow-origin')).toBeUndefined()
+    })
+
+    test.each([
+      ['POST', '/admin/settings'],
+      ['GET', '/admin'],
+    ])('returns 403 for %s %s without calling render or fetch', async (method, path) => {
+      const fetchStub = vi.fn(async () => new Response('OK', {status: 200}))
+      vi.stubGlobal('fetch', fetchStub)
+      vi.mocked(render).mockResolvedValueOnce(new Response('<html></html>', {status: 200}))
+
+      try {
+        const {status} = await dispatchEvent(server, path, {host: defaultHost}, method)
+
+        expect(status).toBe(403)
+        expect(vi.mocked(render)).not.toHaveBeenCalled()
+        expect(fetchStub).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllGlobals()
+      }
     })
 
     test('serves proxied local assets', async () => {
