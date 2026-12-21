@@ -1,5 +1,6 @@
 import {profile} from './profile.js'
 import {renderThemeProfileResult} from './profile/result.js'
+import * as shellQuoting from '../utilities/shell-quoting.js'
 import {render} from '../utilities/theme-environment/storefront-renderer.js'
 import {ensureAuthenticatedStorefront} from '@shopify/cli-kit/node/session'
 import {openURL} from '@shopify/cli-kit/node/system'
@@ -11,7 +12,10 @@ import {readFile} from 'fs/promises'
 
 vi.mock('@shopify/cli-kit/node/session')
 vi.mock('@shopify/cli-kit/node/system')
-vi.mock('@shopify/cli-kit/node/output')
+vi.mock('@shopify/cli-kit/node/output', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shopify/cli-kit/node/output')>()),
+  outputResult: vi.fn(),
+}))
 vi.mock('../utilities/theme-environment/storefront-password-prompt.js')
 vi.mock('../utilities/theme-environment/storefront-session.js')
 vi.mock('../utilities/theme-environment/storefront-renderer.js')
@@ -173,12 +177,12 @@ describe('profile', () => {
     const result = profile(mockAdminSession, themeId, urlPath)
 
     // Then
-    await expect(result).rejects.toThrow(
-      new AbortError(
-        `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
-        'It redirects to /pages/new. Run the command again with --url "/pages/new".',
-      ),
-    )
+    const quotedUrl = shellQuoting.quoteShellArgument('/pages/new', shellQuoting.shellForPlatform())
+    await expect(result).rejects.toBeInstanceOf(AbortError)
+    await expect(result).rejects.toMatchObject({
+      message: `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
+      tryMessage: `It redirects to /pages/new. Run the command again with --url ${quotedUrl}.`,
+    })
   })
 
   test('shows the full redirect destination when the page redirects to another host', async () => {
@@ -194,12 +198,12 @@ describe('profile', () => {
     const result = profile(mockAdminSession, themeId, urlPath)
 
     // Then
-    await expect(result).rejects.toThrow(
-      new AbortError(
-        `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
-        'It redirects to https://custom-domain.com/de/pages/x?view=full. If that page is on your storefront, run the command again with --url "/de/pages/x?view=full".',
-      ),
-    )
+    const quotedUrl = shellQuoting.quoteShellArgument('/de/pages/x?view=full', shellQuoting.shellForPlatform())
+    await expect(result).rejects.toBeInstanceOf(AbortError)
+    await expect(result).rejects.toMatchObject({
+      message: `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
+      tryMessage: `It redirects to https://custom-domain.com/de/pages/x?view=full. If that page is on your storefront, run the command again with --url ${quotedUrl}.`,
+    })
   })
 
   test('does not suggest the same url when the page redirects to the same path', async () => {
@@ -212,12 +216,11 @@ describe('profile', () => {
     const result = profile(mockAdminSession, themeId, urlPath)
 
     // Then
-    await expect(result).rejects.toThrow(
-      new AbortError(
-        `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
-        `It redirects to https://custom-domain.com${urlPath}.`,
-      ),
-    )
+    await expect(result).rejects.toBeInstanceOf(AbortError)
+    await expect(result).rejects.toMatchObject({
+      message: `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
+      tryMessage: `It redirects to https://custom-domain.com${urlPath}.`,
+    })
   })
 
   test('suggests the storefront password when the page redirects to the password page', async () => {
@@ -228,12 +231,12 @@ describe('profile', () => {
     const result = profile(mockAdminSession, themeId, '/')
 
     // Then
-    await expect(result).rejects.toThrow(
-      new AbortError(
-        "The page / redirects (302) instead of rendering, so it can't be profiled.",
+    await expect(result).rejects.toBeInstanceOf(AbortError)
+    await expect(result).rejects.toMatchObject({
+      message: "The page / redirects (302) instead of rendering, so it can't be profiled.",
+      tryMessage:
         'It redirects to the storefront password page. Check the storefront password, and pass it with --store-password.',
-      ),
-    )
+    })
   })
 
   test('reports a redirect without a location as an expected error', async () => {
@@ -244,9 +247,226 @@ describe('profile', () => {
     const result = profile(mockAdminSession, themeId, urlPath)
 
     // Then
-    await expect(result).rejects.toThrow(
-      new AbortError(`The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`),
+    await expect(result).rejects.toBeInstanceOf(AbortError)
+    await expect(result).rejects.toMatchObject({
+      message: `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
+      tryMessage: null,
+    })
+  })
+
+  test.each<{shell: shellQuoting.Shell; expectedTryMessage: string}>([
+    {
+      shell: 'posix',
+      expectedTryMessage:
+        "It redirects to /pages/summer's-sale?sort=price&page=2. Run the command again with --url '/pages/summer'\\''s-sale?sort=price&page=2'.",
+    },
+    {
+      shell: 'powershell',
+      expectedTryMessage:
+        "It redirects to /pages/summer's-sale?sort=price&page=2. Run the command again with --url '/pages/summer''s-sale?sort=price&page=2'.",
+    },
+    {
+      shell: 'cmd',
+      expectedTryMessage:
+        'It redirects to /pages/summer\'s-sale?sort=price&page=2. Run the command again with --url "/pages/summer\'s-sale?sort=price&page=2".',
+    },
+    {
+      shell: 'unknown',
+      expectedTryMessage:
+        'It redirects to /pages/summer\'s-sale?sort=price&page=2. Run the command again with --url "/pages/summer\'s-sale?sort=price&page=2".',
+    },
+  ])('quotes store-relative redirect advice for $shell', async ({shell, expectedTryMessage}) => {
+    // Given
+    const shellSpy = vi.spyOn(shellQuoting, 'shellForPlatform').mockReturnValue(shell)
+    vi.mocked(render).mockResolvedValue(
+      new Response(null, {status: 301, headers: {Location: "/pages/summer's-sale?sort=price&page=2"}}),
     )
+
+    try {
+      // When
+      const result = profile(mockAdminSession, themeId, urlPath)
+
+      // Then
+      await expect(result).rejects.toBeInstanceOf(AbortError)
+      await expect(result).rejects.toMatchObject({
+        message: `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
+        tryMessage: expectedTryMessage,
+      })
+    } finally {
+      shellSpy.mockRestore()
+    }
+  })
+
+  test.each<{shell: shellQuoting.Shell; expectedTryMessage: string}>([
+    {
+      shell: 'posix',
+      expectedTryMessage:
+        "It redirects to /pages/summer%20sale. Run the command again with --url '/pages/summer%20sale'.",
+    },
+    {
+      shell: 'powershell',
+      expectedTryMessage:
+        "It redirects to /pages/summer%20sale. Run the command again with --url '/pages/summer%20sale'.",
+    },
+    {
+      shell: 'cmd',
+      expectedTryMessage:
+        'It redirects to /pages/summer%20sale. Run the command again with --url "/pages/summer"^%"20sale".',
+    },
+    {
+      shell: 'unknown',
+      expectedTryMessage: 'It redirects to /pages/summer%20sale.',
+    },
+  ])('handles percent-encoded redirect paths for $shell', async ({shell, expectedTryMessage}) => {
+    // Given
+    const shellSpy = vi.spyOn(shellQuoting, 'shellForPlatform').mockReturnValue(shell)
+    vi.mocked(render).mockResolvedValue(new Response(null, {status: 301, headers: {Location: '/pages/summer%20sale'}}))
+
+    try {
+      // When
+      const result = profile(mockAdminSession, themeId, urlPath)
+
+      // Then
+      await expect(result).rejects.toBeInstanceOf(AbortError)
+      await expect(result).rejects.toMatchObject({
+        message: `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
+        tryMessage: expectedTryMessage,
+      })
+    } finally {
+      shellSpy.mockRestore()
+    }
+  })
+
+  test.each<{shell: shellQuoting.Shell; expectedTryMessage: string}>([
+    {
+      shell: 'posix',
+      expectedTryMessage: "It redirects to /pages/save-$20. Run the command again with --url '/pages/save-$20'.",
+    },
+    {
+      shell: 'powershell',
+      expectedTryMessage: "It redirects to /pages/save-$20. Run the command again with --url '/pages/save-$20'.",
+    },
+    {
+      shell: 'cmd',
+      expectedTryMessage: 'It redirects to /pages/save-$20.',
+    },
+    {
+      shell: 'unknown',
+      expectedTryMessage: 'It redirects to /pages/save-$20.',
+    },
+  ])('handles dollar-sign redirect paths for $shell', async ({shell, expectedTryMessage}) => {
+    // Given
+    const shellSpy = vi.spyOn(shellQuoting, 'shellForPlatform').mockReturnValue(shell)
+    vi.mocked(render).mockResolvedValue(new Response(null, {status: 301, headers: {Location: '/pages/save-$20'}}))
+
+    try {
+      // When
+      const result = profile(mockAdminSession, themeId, urlPath)
+
+      // Then
+      await expect(result).rejects.toBeInstanceOf(AbortError)
+      await expect(result).rejects.toMatchObject({
+        message: `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
+        tryMessage: expectedTryMessage,
+      })
+    } finally {
+      shellSpy.mockRestore()
+    }
+  })
+
+  test.each<{shell: shellQuoting.Shell; expectedTryMessage: string}>([
+    {
+      shell: 'posix',
+      expectedTryMessage:
+        "It redirects to https://custom-domain.com/pages/summer's-sale?view=full. If that page is on your storefront, run the command again with --url '/pages/summer'\\''s-sale?view=full'.",
+    },
+    {
+      shell: 'powershell',
+      expectedTryMessage:
+        "It redirects to https://custom-domain.com/pages/summer's-sale?view=full. If that page is on your storefront, run the command again with --url '/pages/summer''s-sale?view=full'.",
+    },
+    {
+      shell: 'cmd',
+      expectedTryMessage:
+        'It redirects to https://custom-domain.com/pages/summer\'s-sale?view=full. If that page is on your storefront, run the command again with --url "/pages/summer\'s-sale?view=full".',
+    },
+    {
+      shell: 'unknown',
+      expectedTryMessage:
+        'It redirects to https://custom-domain.com/pages/summer\'s-sale?view=full. If that page is on your storefront, run the command again with --url "/pages/summer\'s-sale?view=full".',
+    },
+  ])('quotes cross-origin redirect advice for $shell', async ({shell, expectedTryMessage}) => {
+    // Given
+    const shellSpy = vi.spyOn(shellQuoting, 'shellForPlatform').mockReturnValue(shell)
+    vi.mocked(render).mockResolvedValue(
+      new Response(null, {
+        status: 301,
+        headers: {Location: "https://custom-domain.com/pages/summer's-sale?view=full"},
+      }),
+    )
+
+    try {
+      // When
+      const result = profile(mockAdminSession, themeId, urlPath)
+
+      // Then
+      await expect(result).rejects.toBeInstanceOf(AbortError)
+      await expect(result).rejects.toMatchObject({
+        message: `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
+        tryMessage: expectedTryMessage,
+      })
+    } finally {
+      shellSpy.mockRestore()
+    }
+  })
+
+  test('omits the redirect tryMessage when the location contains a tab', async () => {
+    // Given
+    vi.mocked(render).mockResolvedValue(new Response(null, {status: 301, headers: {Location: '/pages/new\tpage'}}))
+
+    // When
+    const result = profile(mockAdminSession, themeId, urlPath)
+
+    // Then
+    await expect(result).rejects.toBeInstanceOf(AbortError)
+    await expect(result).rejects.toMatchObject({
+      message: `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
+      tryMessage: null,
+    })
+  })
+
+  test('omits the redirect tryMessage when headers.get returns a newline in Location', async () => {
+    // Given
+    const response = new Response(null, {status: 301})
+    vi.spyOn(response.headers, 'get').mockImplementation((name) => (name === 'Location' ? '/pages/new\npage' : null))
+    vi.mocked(render).mockResolvedValue(response)
+
+    // When
+    const result = profile(mockAdminSession, themeId, urlPath)
+
+    // Then
+    await expect(result).rejects.toBeInstanceOf(AbortError)
+    await expect(result).rejects.toMatchObject({
+      message: `The page ${urlPath} redirects (301) instead of rendering, so it can't be profiled.`,
+      tryMessage: null,
+    })
+  })
+
+  test('omits --url advice when redirecting to a non-HTTP(S) scheme', async () => {
+    // Given
+    vi.mocked(render).mockResolvedValue(
+      new Response(null, {status: 302, headers: {Location: 'mailto:support@example.com'}}),
+    )
+
+    // When
+    const result = profile(mockAdminSession, themeId, urlPath)
+
+    // Then
+    await expect(result).rejects.toBeInstanceOf(AbortError)
+    await expect(result).rejects.toMatchObject({
+      message: `The page ${urlPath} redirects (302) instead of rendering, so it can't be profiled.`,
+      tryMessage: 'It redirects to mailto:support@example.com.',
+    })
   })
 
   test('reports a non-200 response as an expected error', async () => {
