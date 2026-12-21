@@ -1,6 +1,7 @@
 import {render} from '../storefront-renderer.js'
 import {getExtensionInMemoryTemplates} from '../../theme-ext-environment/theme-ext-server.js'
-import {patchRenderingResponse} from '../proxy.js'
+import {isAdminPath, patchRenderingResponse} from '../proxy.js'
+import {stripReservedQueryParams} from '../storefront-utils.js'
 import {createFetchError, extractFetchErrorInfo} from '../../errors.js'
 import {inferLocalHotReloadScriptPath} from '../../theme-fs.js'
 import {parseServerEvent} from '../server-utils.js'
@@ -232,6 +233,11 @@ export function getHotReloadHandler(theme: Theme, ctx: DevServerContext): EventH
       const sectionId = query.get('section_id') ?? ''
       const appBlockId = query.get('app_block_id') ?? ''
       const browserPathname = event.path.split('?')[0] ?? ''
+
+      if (isAdminPath(browserPathname)) {
+        return new Response('Forbidden', {status: 403})
+      }
+
       const browserSearch = new URLSearchParams(query)
       browserSearch.delete('section_key')
       browserSearch.delete('section_id')
@@ -281,7 +287,7 @@ export function getHotReloadHandler(theme: Theme, ctx: DevServerContext): EventH
       return render(ctx.session, {
         method: event.method,
         path: browserPathname ?? '/',
-        query: [...browserSearch.entries()],
+        query: stripReservedQueryParams([...browserSearch.entries()]),
         themeId: String(theme.id),
         sectionId,
         appBlockId,

@@ -121,4 +121,35 @@ describe('createDevelopmentExtensionServer', () => {
       expect(response.status).toBe(204)
     })
   })
+
+  describe('origin and cross-site request protection', () => {
+    const context = {...defaultServerContext}
+    const server = createDevelopmentExtensionServer(developmentTheme, context)
+    const defaultHost = `${context.options.host}:${context.options.port}`
+
+    test.each(['https://untrusted.example', 'null'])(
+      'rejects requests with an untrusted Origin header (%s) with 403',
+      async (origin) => {
+        const response = await dispatchEvent(server, '/wpm@something', {host: defaultHost, origin})
+        expect(response.status).toBe(403)
+      },
+    )
+
+    test('allows same-origin requests from trailing-dot localhost alias http://localhost.:9293', async () => {
+      const response = await dispatchEvent(server, '/wpm@something', {
+        host: 'localhost.:9293',
+        origin: 'http://localhost.:9293',
+        'sec-fetch-site': 'same-origin',
+      })
+      expect(response.status).toBe(204)
+    })
+
+    test('rejects requests with Sec-Fetch-Site: cross-site and no Origin header with 403', async () => {
+      const response = await dispatchEvent(server, '/wpm@something', {
+        host: defaultHost,
+        'sec-fetch-site': 'cross-site',
+      })
+      expect(response.status).toBe(403)
+    })
+  })
 })

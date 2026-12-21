@@ -4,7 +4,7 @@ import * as os from 'node:os'
 function createAllowedHostsSet(host: string, port: number): Set<string> {
   const allowedHosts = new Set<string>()
   const portSuffix = `:${port}`
-  const normalizedHost = host.toLowerCase().trim()
+  const normalizedHost = host.toLowerCase().trim().replace(/\.$/, '')
 
   allowedHosts.add(`${normalizedHost}${portSuffix}`)
 
@@ -34,6 +34,57 @@ function createAllowedHostsSet(host: string, port: number): Set<string> {
 function normalizeHostHeader(hostHeader: string | undefined): string | undefined {
   if (!hostHeader) return undefined
   return hostHeader.toLowerCase().replace(/\.(?=:\d|$)/, '')
+}
+
+function normalizeOrigin(origin: string): string {
+  const trimmed = origin.trim().toLowerCase()
+  const match = /^(https?:\/\/)([^/?#]+)$/.exec(trimmed)
+  if (!match) return trimmed
+  const [, scheme, authority] = match
+  const normalizedAuthority = authority!.includes(':')
+    ? authority!.replace(/\.(?=:\d+$)/, '')
+    : authority!.replace(/\.$/, '')
+  return `${scheme}${normalizedAuthority}`
+}
+
+export function createAllowedOriginsSet(host: string, port: number, storeFqdn: string): Set<string> {
+  const allowedOrigins = new Set<string>()
+  for (const allowedHost of createAllowedHostsSet(host, port)) {
+    allowedOrigins.add(`http://${allowedHost}`)
+  }
+  allowedOrigins.add(`https://${storeFqdn.toLowerCase().replace(/\.$/, '')}`)
+  // Required for HMR with the theme editor
+  allowedOrigins.add('https://online-store-web.shopifyapps.com')
+  return allowedOrigins
+}
+
+export function isAllowedOrigin(allowedOrigins: ReadonlySet<string>, origin: string): boolean {
+  return allowedOrigins.has(normalizeOrigin(origin))
+}
+
+export function createOriginValidationHandler(allowedOrigins: ReadonlySet<string>) {
+  return defineEventHandler((event) => {
+    const rawOrigin = event.headers.get('origin') ?? event.node.req.headers.origin
+    const secFetchSite = event.headers.get('sec-fetch-site')?.trim().toLowerCase()
+
+    if (rawOrigin !== undefined) {
+      const originValue = Array.isArray(rawOrigin) ? (rawOrigin[0] ?? '') : rawOrigin
+      if (!isAllowedOrigin(allowedOrigins, originValue)) {
+        return sendError(
+          event,
+          createError({statusCode: 403, statusMessage: 'Forbidden', message: 'Forbidden cross-site request'}),
+        )
+      }
+      return
+    }
+
+    if (secFetchSite === 'cross-site') {
+      return sendError(
+        event,
+        createError({statusCode: 403, statusMessage: 'Forbidden', message: 'Forbidden cross-site request'}),
+      )
+    }
+  })
 }
 
 export function createHostValidationHandler(host: string, port: number) {

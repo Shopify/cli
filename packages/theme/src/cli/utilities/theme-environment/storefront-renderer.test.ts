@@ -289,6 +289,32 @@ describe('render', () => {
     )
   })
 
+  test('strips reserved query parameters while preserving normal query parameters', async () => {
+    // Given
+    vi.mocked(fetch).mockResolvedValue(new Response())
+
+    // When
+    const response = await render(session, {
+      ...context,
+      query: [
+        ['q', 'shirt'],
+        ['replace_templates[sections/header.liquid]', 'content'],
+        ['replace_extension_templates[blocks][blocks/hello.liquid]', 'content'],
+        ['_method', 'POST'],
+        ['sort_by', 'price'],
+      ],
+    })
+
+    // Then
+    expect(response.status).toEqual(200)
+    expect(fetch).toHaveBeenCalledWith(
+      'https://store.myshopify.com/products/1?_fd=0&pb=0&q=shirt&sort_by=price',
+      expect.objectContaining({
+        method: 'GET',
+      }),
+    )
+  })
+
   describe('exit page', () => {
     const exitPageContext: DevServerRenderContext = {
       ...context,
