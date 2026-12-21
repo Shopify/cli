@@ -3,7 +3,12 @@ import {getHtmlHandler} from './html.js'
 import {getAssetsHandler} from './local-assets.js'
 import {getProxyHandler} from './proxy.js'
 import {reconcileAndPollThemeEditorChanges} from './remote-theme-watcher.js'
-import {createHostValidationHandler} from './host-validation.js'
+import {
+  createAllowedOriginsSet,
+  createHostValidationHandler,
+  createOriginValidationHandler,
+  isAllowedOrigin,
+} from './host-validation.js'
 import {uploadTheme} from '../theme-uploader.js'
 import {renderTasksToStdErr} from '../theme-ui.js'
 import {renderThrownError} from '../errors.js'
@@ -149,14 +154,10 @@ function createDevelopmentServer(
   rejectBackgroundJob: (reason?: unknown) => void,
 ) {
   const app = createApp()
-  const allowedOrigins = [
-    `http://${ctx.options.host}:${ctx.options.port}`,
-    `https://${ctx.session.storeFqdn}`,
-    // Required for HMR with the theme editor
-    'https://online-store-web.shopifyapps.com',
-  ]
+  const allowedOrigins = createAllowedOriginsSet(ctx.options.host, ctx.options.port, ctx.session.storeFqdn)
 
   app.use(createHostValidationHandler(ctx.options.host, ctx.options.port))
+  app.use(createOriginValidationHandler(allowedOrigins))
 
   app.use(
     defineLazyEventHandler(async () => {
@@ -168,7 +169,7 @@ function createDevelopmentServer(
         // This prevents wildcard CORS on direct navigation.
         if (origin) {
           handleCors(event, {
-            origin: (requestOrigin) => allowedOrigins.includes(requestOrigin),
+            origin: (requestOrigin) => isAllowedOrigin(allowedOrigins, requestOrigin),
             credentials: true,
             methods: ['GET', 'POST', 'HEAD', 'OPTIONS'],
             preflight: {statusCode: 204},

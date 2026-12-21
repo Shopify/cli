@@ -4,6 +4,7 @@ import {
   defaultHeaders,
   LOCALE_PREFIX_PATTERN,
   storefrontReplaceTemplatesParams,
+  stripReservedQueryParams,
 } from './storefront-utils.js'
 import {parseCookies, serializeCookies} from './cookies.js'
 import {createFetchError} from '../errors.js'
@@ -174,7 +175,7 @@ function buildStorefrontUrl(session: DevServerSession, {path, sectionId, appBloc
   const url = `${baseUrl}${path}`
   const params = new URLSearchParams(STOREFRONT_RENDERER_QUERY_PARAMS)
 
-  for (const [key, value] of query) {
+  for (const [key, value] of stripReservedQueryParams(query)) {
     params.append(key, value)
   }
 

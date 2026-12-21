@@ -1,11 +1,18 @@
-import {cleanHeader, defaultHeaders, LOCALE_PREFIX_PATTERN} from './storefront-utils.js'
+import {
+  cleanHeader,
+  defaultHeaders,
+  hasReservedMultipartParam,
+  LOCALE_PREFIX_PATTERN,
+  stripReservedFormBody,
+  stripReservedSearchParams,
+} from './storefront-utils.js'
 import {buildCookies} from './storefront-renderer.js'
 import {injectStandardEventsInspector, rewriteStandardEventsRuntimeReferences} from './standard-events.js'
 import {logRequestLine} from '../log-request-line.js'
 
 import {createFetchError, extractFetchErrorInfo} from '../errors.js'
 import {renderWarning} from '@shopify/cli-kit/node/ui'
-import {defineEventHandler, getRequestHeaders, getRequestWebStream, getRequestIP, type H3Event} from 'h3'
+import {defineEventHandler, getRequestHeaders, getRequestWebStream, getRequestIP, readRawBody, type H3Event} from 'h3'
 import {extname} from '@shopify/cli-kit/node/path'
 import {lookupMimeType} from '@shopify/cli-kit/node/mimes'
 import {recordError} from '@shopify/cli-kit/node/analytics'
@@ -22,10 +29,45 @@ const CART_PATTERN = new RegExp(String.raw`^${LOCALE_PREFIX_PATTERN}/cart/`)
 const CART_SESSION_PATTERN = new RegExp(String.raw`^${LOCALE_PREFIX_PATTERN}/cart(/|\.js|\.json|$)`)
 const CHECKOUT_PATTERN = /^\/checkouts\/(?!internal\/)/
 const ACCOUNT_PATTERN = new RegExp(String.raw`^${LOCALE_PREFIX_PATTERN}/account(/login/multipass(/[^/]+)?|/logout)?/?$`)
+const ACCOUNT_ADDRESSES_PATTERN = new RegExp(String.raw`^${LOCALE_PREFIX_PATTERN}/account/addresses(?:/[^/]+)?/?$`, 'i')
+const ADMIN_PATTERN = new RegExp(String.raw`^${LOCALE_PREFIX_PATTERN}/admin(?:/|\.|;|$)`, 'i')
 const LOCALIZATION_PATTERN = new RegExp(String.raw`^${LOCALE_PREFIX_PATTERN}/localization(\.json)?/?$`)
 const VANITY_CDN_PATTERN = new RegExp(`^${VANITY_CDN_PREFIX}`)
 const EXTENSION_CDN_PATTERN = new RegExp(`^${EXTENSION_CDN_PREFIX}`)
 const STOREFRONT_API_PATTERN = /^\/api\/(unstable|\d{4}-\d{2})\/graphql\.json/
+const PAYLOAD_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+const LOCALIZATION_ALLOWED_METHODS: ReadonlySet<string> = new Set(['put', 'patch'])
+const ACCOUNT_ADDRESSES_ALLOWED_METHODS: ReadonlySet<string> = new Set(['put', 'patch', 'delete'])
+
+function resolvePathname(input: string): string {
+  const slashNormalized = input.replace(/\\/g, '/').replace(/\/{2,}/g, '/')
+  const rooted = slashNormalized.startsWith('/') ? slashNormalized : `/${slashNormalized}`
+  if (URL.canParse(rooted, 'https://placeholder.invalid')) {
+    return new URL(rooted, 'https://placeholder.invalid').pathname
+  }
+  return rooted
+}
+
+function normalizePathname(path: string): string {
+  const rawPathname = path.split(/[?#]/, 1)[0] ?? '/'
+  const firstPass = resolvePathname(rawPathname)
+  const asciiDecoded = firstPass.replace(/%([0-7][0-9a-fA-F])/g, (_match, hex: string) =>
+    String.fromCharCode(parseInt(hex, 16)),
+  )
+  const secondPass = resolvePathname(asciiDecoded)
+  return secondPass.replace(/\/{2,}/g, '/')
+}
+
+export function isAdminPath(path: string): boolean {
+  return ADMIN_PATTERN.test(normalizePathname(path))
+}
+
+function allowedBodyMethodOverrides(pathname: string): ReadonlySet<string> | undefined {
+  const normalized = normalizePathname(pathname)
+  if (LOCALIZATION_PATTERN.test(normalized)) return LOCALIZATION_ALLOWED_METHODS
+  if (ACCOUNT_ADDRESSES_PATTERN.test(normalized)) return ACCOUNT_ADDRESSES_ALLOWED_METHODS
+  return undefined
+}
 
 const IGNORED_ENDPOINTS = [
   '/.well-known',
@@ -52,6 +94,10 @@ export function getProxyHandler(_theme: Theme, ctx: DevServerContext) {
     if (IGNORED_ENDPOINTS.some((endpoint) => event.path.startsWith(endpoint))) {
       // Mock successful status 204 response
       return null
+    }
+
+    if (isAdminPath(event.path)) {
+      return new Response('Forbidden', {status: 403})
     }
 
     if (canProxyRequest(event)) {
@@ -104,6 +150,7 @@ export function getProxyHandler(_theme: Theme, ctx: DevServerContext) {
  *
  */
 export function canProxyRequest(event: H3Event) {
+  if (isAdminPath(event.path)) return false
   if (event.method !== 'GET') return true
   if (event.path.match(CART_PATTERN)) return true
   if (event.path.match(CHECKOUT_PATTERN)) return true
@@ -126,6 +173,7 @@ export function canProxyRequest(event: H3Event) {
 // routing and auth scopes currently align; changes to those patterns should
 // consider the auth implications here.
 function needsBearerToken(path: string): boolean {
+  if (isAdminPath(path)) return false
   const [pathname] = path.split('?') as [string]
   if (CART_SESSION_PATTERN.test(pathname)) return false
   if (CHECKOUT_PATTERN.test(pathname)) return false
@@ -353,6 +401,7 @@ export function getProxyStorefrontHeaders(event: H3Event) {
   // This header is however ignored by SFR and it always returns a CSP including it,
   // so we must also remove it from the response CSP.
   delete proxyRequestHeaders['upgrade-insecure-requests']
+  delete proxyRequestHeaders['x-http-method-override']
 
   const ipAddress = getRequestIP(event)
   if (ipAddress) proxyRequestHeaders['X-Forwarded-For'] = ipAddress
@@ -360,22 +409,31 @@ export function getProxyStorefrontHeaders(event: H3Event) {
   return proxyRequestHeaders
 }
 
-export function proxyStorefrontRequest(event: H3Event, ctx: DevServerContext): Promise<Response> {
+export async function proxyStorefrontRequest(event: H3Event, ctx: DevServerContext): Promise<Response> {
   const path = event.path.replace(new RegExp(EXTENSION_CDN_PREFIX, 'g'), '/')
   const host = event.path.startsWith(EXTENSION_CDN_PREFIX) ? 'cdn.shopify.com' : ctx.session.storeFqdn
   const url = new URL(path, `https://${host}`)
 
   // Check that we aren't redirecting to external hosts
   if (url.hostname !== host) {
-    return Promise.reject(
-      new Error(`Request failed: Hostname mismatch. Expected host: ${host}. Resulting URL hostname: ${url.hostname}`),
+    throw new Error(
+      `Request failed: Hostname mismatch. Expected host: ${host}. Resulting URL hostname: ${url.hostname}`,
     )
   }
 
-  const body = getRequestWebStream(event)
-  let headers = getProxyStorefrontHeaders(event)
+  if (isAdminPath(event.path) || isAdminPath(url.pathname)) {
+    return new Response('Forbidden', {status: 403})
+  }
 
-  if (!isPassthroughRequest(event)) {
+  let headers = getProxyStorefrontHeaders(event)
+  let body: RequestInit['body'] | Buffer | undefined
+  let isStreamBody = false
+
+  if (isPassthroughRequest(event)) {
+    const stream = getRequestWebStream(event)
+    body = stream ?? undefined
+    isStreamBody = Boolean(stream)
+  } else {
     // When a .css.liquid or .js.liquid file is requested but it doesn't exist in SFR,
     // it will be rendered with a query string like `assets/file.css?1234`.
     // For some reason, after refreshing, this rendered URL keeps the wrong `?1234`
@@ -384,8 +442,59 @@ export function proxyStorefrontRequest(event: H3Event, ctx: DevServerContext): P
       url.search = `?v=${Date.now()}`
     }
 
+    stripReservedSearchParams(url.searchParams)
+
     url.searchParams.set('_fd', '0')
     url.searchParams.set('pb', '0')
+
+    const upperMethod = event.method.toUpperCase()
+    if (PAYLOAD_METHODS.has(upperMethod)) {
+      const mediaType = (headers['content-type'] ?? '').split(/[;,]/, 1)[0]?.trim().toLowerCase() ?? ''
+      const isUrlEncoded = mediaType === 'application/x-www-form-urlencoded'
+      const isMultipart = mediaType.startsWith('multipart/')
+      const isImplicitForm = mediaType === '' && upperMethod === 'POST'
+      const contentEncoding = (headers['content-encoding'] ?? '').trim()
+
+      if (isUrlEncoded || isMultipart || isImplicitForm) {
+        if (contentEncoding) {
+          return new Response('Unsupported content encoding', {status: 400})
+        }
+
+        const rawBody = await readRawBody(event, false)
+        const allowedMethods = allowedBodyMethodOverrides(url.pathname)
+
+        if (rawBody && rawBody.length > 0) {
+          if (isMultipart) {
+            if (hasReservedMultipartParam(rawBody, headers['content-type'] ?? '', {allowedMethods})) {
+              return new Response('Forbidden request parameter', {status: 400})
+            }
+            body = rawBody
+          } else {
+            const {body: sanitizedBody, stripped} = stripReservedFormBody(rawBody.toString('utf8'), {allowedMethods})
+            if (stripped) {
+              body = sanitizedBody
+              for (const key of Object.keys(headers)) {
+                if (key.toLowerCase() === 'content-length') {
+                  delete headers[key]
+                }
+              }
+            } else {
+              body = rawBody
+            }
+          }
+        } else {
+          body = undefined
+        }
+      } else {
+        const stream = getRequestWebStream(event)
+        body = stream ?? undefined
+        isStreamBody = Boolean(stream)
+      }
+    } else {
+      const stream = getRequestWebStream(event)
+      body = stream ?? undefined
+      isStreamBody = Boolean(stream)
+    }
 
     headers = cleanHeader({
       ...headers,
@@ -403,7 +512,7 @@ export function proxyStorefrontRequest(event: H3Event, ctx: DevServerContext): P
   return fetch(url, {
     method: event.method,
     body,
-    duplex: body ? 'half' : undefined,
+    duplex: isStreamBody ? 'half' : undefined,
     // Important to return 3xx responses to the client
     redirect: 'manual',
     headers,

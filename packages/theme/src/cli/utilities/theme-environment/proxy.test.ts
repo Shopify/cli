@@ -19,13 +19,20 @@ import {Socket} from 'node:net'
 
 import type {DevServerContext} from './types.js'
 
-function createH3Event(method = 'GET', path = '/', headers = {}) {
+function createH3Event(method = 'GET', path = '/', headers: Record<string, string> = {}, body?: string | Buffer) {
   const req = new IncomingMessage(new Socket())
   const res = new ServerResponse(req)
 
   req.method = method
   req.url = path
-  req.headers = headers
+  req.headers = {...headers}
+
+  if (body !== undefined) {
+    const buffer = Buffer.isBuffer(body) ? body : Buffer.from(body)
+    req.headers['content-length'] = String(buffer.byteLength)
+    req.push(buffer)
+    req.push(null)
+  }
 
   return createEvent(req, res)
 }
@@ -470,6 +477,17 @@ describe('dev proxy', () => {
         }
       `)
     })
+
+    test('removes x-http-method-override header', () => {
+      const event = createH3Event('POST', '/cart/add.js', {
+        accept: 'application/json',
+        'x-http-method-override': 'GET',
+      })
+
+      const headers = getProxyStorefrontHeaders(event)
+      expect(headers['x-http-method-override']).toBeUndefined()
+      expect(headers.accept).toBe('application/json')
+    })
   })
 
   describe('canProxyRequest', () => {
@@ -581,6 +599,15 @@ describe('dev proxy', () => {
     test('should proxy /account requests under a locale or market subfolder', () => {
       const event = createH3Event('GET', '/fr/account')
       expect(canProxyRequest(event)).toBeTruthy()
+    })
+
+    test.each([
+      ['GET', '/admin'],
+      ['POST', '/admin/settings'],
+      ['POST', '/fr/admin/settings'],
+    ])('should not proxy %s %s', (method, path) => {
+      const event = createH3Event(method, path)
+      expect(canProxyRequest(event)).toBe(false)
     })
   })
   describe('proxyStorefrontRequest', () => {
@@ -844,5 +871,247 @@ describe('dev proxy', () => {
       const headers = init.headers as Record<string, string>
       expect(headers.Authorization).toBe('Bearer sfr-devtools-token')
     })
+  })
+
+  describe('proxyStorefrontRequest — path and form parameter handling', () => {
+    let fetchMock: ReturnType<typeof vi.fn>
+
+    beforeEach(() => {
+      fetchMock = vi.fn().mockResolvedValue(new Response('OK'))
+      vi.stubGlobal('fetch', fetchMock)
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    test.each([
+      ['GET', '/admin'],
+      ['GET', '/fr/admin'],
+    ])('returns 403 for disallowed /admin paths without calling fetch (%s %s)', async (method, path) => {
+      const event = createH3Event(method, path)
+      const response = await proxyStorefrontRequest(event, ctx)
+
+      expect(response.status).toBe(403)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    test('omits reserved rendering query parameters while preserving storefront query parameters', async () => {
+      const params = new URLSearchParams([
+        ['q', 'shirt'],
+        ['replace_templates[sections/header.liquid]', 'content'],
+        ['replace_extension_templates[blocks][blocks/hello.liquid]', 'content'],
+        ['_method', 'POST'],
+        ['sort_by', 'price'],
+      ])
+      const event = createH3Event('GET', `/products/1.json?${params.toString()}`)
+
+      await proxyStorefrontRequest(event, ctx)
+
+      expect(fetchMock).toHaveBeenCalledOnce()
+      const [requestUrl] = fetchMock.mock.calls[0] as [URL, RequestInit]
+      expect(requestUrl.searchParams.get('q')).toBe('shirt')
+      expect(requestUrl.searchParams.get('sort_by')).toBe('price')
+      expect(requestUrl.searchParams.has('replace_templates[sections/header.liquid]')).toBe(false)
+      expect(requestUrl.searchParams.has('replace_extension_templates[blocks][blocks/hello.liquid]')).toBe(false)
+      expect(requestUrl.searchParams.has('_method')).toBe(false)
+    })
+
+    test('omits reserved rendering parameters from urlencoded POST bodies and removes stale content-length', async () => {
+      const formBody = new URLSearchParams([
+        ['id', '12345'],
+        ['quantity', '1'],
+        ['replace_templates[sections/header.liquid]', 'content'],
+        ['replace_extension_templates[blocks][blocks/hello.liquid]', 'content'],
+        ['_method', 'GET'],
+      ]).toString()
+      const event = createH3Event(
+        'POST',
+        '/cart/add.js',
+        {'content-type': 'application/x-www-form-urlencoded'},
+        formBody,
+      )
+
+      await proxyStorefrontRequest(event, ctx)
+
+      expect(fetchMock).toHaveBeenCalledOnce()
+      const [, init] = fetchMock.mock.calls[0] as [URL, RequestInit]
+      const headers = init.headers as Record<string, string>
+      expect(headers['content-length']).toBeUndefined()
+      expect(headers['Content-Length']).toBeUndefined()
+
+      const forwardedParams = new URLSearchParams(await new Response(init.body).text())
+      expect(forwardedParams.get('id')).toBe('12345')
+      expect(forwardedParams.get('quantity')).toBe('1')
+      expect(forwardedParams.has('replace_templates[sections/header.liquid]')).toBe(false)
+      expect(forwardedParams.has('replace_extension_templates[blocks][blocks/hello.liquid]')).toBe(false)
+      expect(forwardedParams.has('_method')).toBe(false)
+    })
+
+    test('preserves _method=put in multipart/form-data POST /localization', async () => {
+      const boundary = '----TestBoundary1234'
+      const multipartBody = [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="_method"',
+        '',
+        'put',
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="country_code"',
+        '',
+        'CA',
+        `--${boundary}--`,
+        '',
+      ].join('\r\n')
+      const event = createH3Event(
+        'POST',
+        '/localization',
+        {'content-type': `multipart/form-data; boundary=${boundary}`},
+        multipartBody,
+      )
+
+      const response = await proxyStorefrontRequest(event, ctx)
+
+      expect(response.status).toBe(200)
+      expect(fetchMock).toHaveBeenCalledOnce()
+      const [, init] = fetchMock.mock.calls[0] as [URL, RequestInit]
+      const forwardedBody = await new Response(init.body).text()
+      expect(forwardedBody).toContain('name="_method"')
+      expect(forwardedBody).toContain('put')
+      expect(forwardedBody).toContain('CA')
+    })
+
+    test.each(['put', 'delete'])(
+      'preserves _method=%s in urlencoded POST /account/addresses/123',
+      async (methodOverride) => {
+        const formBody = new URLSearchParams([
+          ['_method', methodOverride],
+          ['address[city]', 'Ottawa'],
+        ]).toString()
+        const event = createH3Event(
+          'POST',
+          '/account/addresses/123',
+          {'content-type': 'application/x-www-form-urlencoded'},
+          formBody,
+        )
+
+        const response = await proxyStorefrontRequest(event, ctx)
+
+        expect(response.status).toBe(200)
+        expect(fetchMock).toHaveBeenCalledOnce()
+        const [, init] = fetchMock.mock.calls[0] as [URL, RequestInit]
+        const forwardedParams = new URLSearchParams(await new Response(init.body).text())
+        expect(forwardedParams.get('_method')).toBe(methodOverride)
+        expect(forwardedParams.get('address[city]')).toBe('Ottawa')
+      },
+    )
+
+    test.each([
+      ['replace_templates[sections/header.liquid]', 'content'],
+      ['_method', 'GET'],
+    ])(
+      'rejects multipart/form-data POST body carrying a reserved parameter with 400 without calling fetch (%s)',
+      async (fieldName, value) => {
+        const boundary = '----TestBoundary1234'
+        const multipartBody = [
+          `--${boundary}`,
+          `Content-Disposition: form-data; name="${fieldName}"`,
+          '',
+          value,
+          `--${boundary}--`,
+          '',
+        ].join('\r\n')
+        const event = createH3Event(
+          'POST',
+          '/cart/add.js',
+          {'content-type': `multipart/form-data; boundary=${boundary}`},
+          multipartBody,
+        )
+
+        const response = await proxyStorefrontRequest(event, ctx)
+
+        expect(response.status).toBe(400)
+        expect(fetchMock).not.toHaveBeenCalled()
+      },
+    )
+
+    test('rejects multipart/form-data POST /localization carrying _method=GET with 400 without calling fetch', async () => {
+      const boundary = '----TestBoundary1234'
+      const multipartBody = [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="_method"',
+        '',
+        'GET',
+        `--${boundary}--`,
+        '',
+      ].join('\r\n')
+      const event = createH3Event(
+        'POST',
+        '/localization',
+        {'content-type': `multipart/form-data; boundary=${boundary}`},
+        multipartBody,
+      )
+
+      const response = await proxyStorefrontRequest(event, ctx)
+
+      expect(response.status).toBe(400)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    test('rejects compressed form POST body with 400 without calling fetch', async () => {
+      const event = createH3Event(
+        'POST',
+        '/cart/add.js',
+        {'content-type': 'application/x-www-form-urlencoded', 'content-encoding': 'gzip'},
+        'id=1',
+      )
+
+      const response = await proxyStorefrontRequest(event, ctx)
+
+      expect(response.status).toBe(400)
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    test.each(['application/x-www-form-urlencoded,x', ','])(
+      'omits reserved rendering parameters for form POST with content-type %s',
+      async (contentType) => {
+        const formBody = new URLSearchParams([
+          ['id', '12345'],
+          ['replace_templates[sections/header.liquid]', 'content'],
+          ['_method', 'GET'],
+        ]).toString()
+        const event = createH3Event('POST', '/cart/add.js', {'content-type': contentType}, formBody)
+
+        await proxyStorefrontRequest(event, ctx)
+
+        expect(fetchMock).toHaveBeenCalledOnce()
+        const [, init] = fetchMock.mock.calls[0] as [URL, RequestInit]
+        const forwardedParams = new URLSearchParams(await new Response(init.body).text())
+        expect(forwardedParams.get('id')).toBe('12345')
+        expect(forwardedParams.has('replace_templates[sections/header.liquid]')).toBe(false)
+        expect(forwardedParams.has('_method')).toBe(false)
+      },
+    )
+
+    test.each([
+      ['semicolons in field values', 'note=Leave at door;ring bell'],
+      ['non-UTF-8 percent-encoded bytes', 'name=caf%E9'],
+    ])(
+      'forwards urlencoded POST body unchanged when no reserved parameter is present (%s)',
+      async (_label, rawBody) => {
+        const event = createH3Event(
+          'POST',
+          '/cart/update.js',
+          {'content-type': 'application/x-www-form-urlencoded', 'content-length': String(Buffer.byteLength(rawBody))},
+          rawBody,
+        )
+
+        await proxyStorefrontRequest(event, ctx)
+
+        expect(fetchMock).toHaveBeenCalledOnce()
+        const [, init] = fetchMock.mock.calls[0] as [URL, RequestInit]
+        const forwardedBody = await new Response(init.body).text()
+        expect(forwardedBody).toBe(rawBody)
+      },
+    )
   })
 })

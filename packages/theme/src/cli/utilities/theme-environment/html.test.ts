@@ -197,4 +197,60 @@ describe('getHtmlHandler', async () => {
     expect(ctx.session.refresh).toHaveBeenCalledTimes(6)
     mockExit.mockRestore()
   })
+
+  test('strips reserved query parameters before calling render while keeping normal storefront parameters', async () => {
+    // Given
+    const handler = getHtmlHandler(theme, ctx)
+    const params = new URLSearchParams([
+      ['q', 'shirt'],
+      ['replace_templates[sections/header.liquid]', 'content'],
+      ['replace_extension_templates[blocks][blocks/hello.liquid]', 'content'],
+      ['_method', 'POST'],
+      ['sort_by', 'price'],
+    ])
+    const event = createH3Event('GET', `/search?${params.toString()}`)
+
+    vi.mocked(render).mockResolvedValueOnce(
+      new Response('<html></html>', {
+        status: 200,
+        headers: {'x-request-id': 'test-request-id'},
+      }),
+    )
+
+    // When
+    await handler(event)
+
+    // Then
+    expect(render).toHaveBeenCalledWith(
+      ctx.session,
+      expect.objectContaining({
+        method: 'GET',
+        path: '/search',
+        query: [
+          ['q', 'shirt'],
+          ['sort_by', 'price'],
+        ],
+      }),
+    )
+  })
+
+  test.each(['/admin', '/fr/admin'])('returns 403 Forbidden without calling render for %s', async (path) => {
+    // Given
+    const handler = getHtmlHandler(theme, ctx)
+    const event = createH3Event('GET', path)
+
+    vi.mocked(render).mockResolvedValueOnce(
+      new Response('<html></html>', {
+        status: 200,
+        headers: {'x-request-id': 'test-request-id'},
+      }),
+    )
+
+    // When
+    const response = await handler(event)
+
+    // Then
+    expect(response.status).toBe(403)
+    expect(render).not.toHaveBeenCalled()
+  })
 })
