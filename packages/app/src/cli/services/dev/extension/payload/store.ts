@@ -4,7 +4,7 @@ import {
   ExtensionsEndpointPayload,
   DevNewExtensionPointSchema,
 } from './models.js'
-import {ExtensionDevOptions} from '../../extension.js'
+import {ExtensionDevOptions, getDevConsoleUrl, getExtensionServerUrl} from '../../extension.js'
 import {AssetResolver, getUIExtensionPayload, isNewExtensionPointsSchema} from '../payload.js'
 import {buildAppURLForMobile, buildAppURLForWeb} from '../../../../utilities/app/app-url.js'
 import {ExtensionInstance} from '../../../../models/extensions/extension-instance.js'
@@ -35,13 +35,13 @@ export async function getExtensionsPayloadStoreRawPayload(
     appId: options.id,
     version: options.manifestVersion,
     root: {
-      url: new URL('/extensions', options.url).toString(),
+      url: getExtensionServerUrl(options.url, options.extensionServerKey),
     },
     socket: {
       url: options.websocketURL,
     },
     devConsole: {
-      url: new URL('/extensions/dev-console', options.url).toString(),
+      url: getDevConsoleUrl(options.url, options.extensionServerKey),
     },
     store: options.storeFqdn,
     extensions: await Promise.all(

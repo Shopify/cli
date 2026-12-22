@@ -15,6 +15,7 @@ export type NotificationKey = `notification-${string}`
 export type GraphQLRequestKey = `q-${string}-${string}-${string}`
 type MostRecentOccurrenceKey = `most-recent-occurrence-${string}`
 type RateLimitKey = `rate-limited-occurrences-${string}`
+type OnceKey = `once-${string}`
 
 type ExportedKey = PackageVersionKey | NotificationsKey | NotificationKey | GraphQLRequestKey
 
@@ -25,6 +26,7 @@ interface Cache {
   [graphQLRequestKey: GraphQLRequestKey]: CacheValue<string>
   [mostRecentOccurrenceKey: MostRecentOccurrenceKey]: CacheValue<boolean>
   [rateLimitKey: RateLimitKey]: CacheValue<number[]>
+  [onceKey: OnceKey]: CacheValue<boolean>
 }
 
 export interface ConfSchema {
@@ -148,7 +150,7 @@ export async function cacheRetrieveOrRepopulate(
 ): Promise<CacheValueForKey<typeof key>> {
   const cached = cacheRetrieve(key, config)
 
-  if (cached?.value !== undefined && (timeout === undefined || Date.now() - cached.timestamp < timeout)) {
+  if (cached?.value !== undefined && (timeout === undefined || isRecent(cached.timestamp, timeout))) {
     return cached.value
   }
 
@@ -189,6 +191,20 @@ export function timeIntervalToMilliseconds({days = 0, hours = 0, minutes = 0, se
 }
 
 /**
+ * Whether a time that the cache stored is less than `maxAgeMs` milliseconds ago. A time in the future, which the
+ * system clock leaves behind when it moves back, counts as expired, so it can't hold off a refresh until the clock
+ * catches up with it.
+ *
+ * @param timestamp - The stored time, in milliseconds since the epoch.
+ * @param maxAgeMs - The age, in milliseconds, at which the stored time expires.
+ * @returns True if the stored time is in the past and less than `maxAgeMs` milliseconds ago.
+ */
+export function isRecent(timestamp: number, maxAgeMs: number): boolean {
+  const age = Date.now() - timestamp
+  return age >= 0 && age < maxAgeMs
+}
+
+/**
  * Execute a task only if the most recent occurrence of the task is older than the specified timeout.
  * The occurrence is recorded before the task runs, so a CLI process that starts while the task runs
  * skips it, and a task that fails isn't retried until the timeout passes.
@@ -208,7 +224,7 @@ export async function runAtMinimumInterval(
   const cacheKey: MostRecentOccurrenceKey = `most-recent-occurrence-${key}`
   const cached = (config.get('cache') ?? {})[cacheKey]
 
-  if (cached?.value !== undefined && Date.now() - cached.timestamp < timeIntervalToMilliseconds(timeout)) {
+  if (cached?.value !== undefined && isRecent(cached.timestamp, timeIntervalToMilliseconds(timeout))) {
     return false
   }
 
@@ -217,6 +233,25 @@ export async function runAtMinimumInterval(
   cache[cacheKey] = {value: true, timestamp: Date.now()}
   config.set('cache', cache)
   await task()
+  return true
+}
+
+/**
+ * Runs a task the first time it's asked to for a key, and never again for that key: the conf store keeps a record that
+ * it ran, written before the task runs.
+ *
+ * @param key - The key that the record is kept under.
+ * @param task - The task.
+ * @param config - The conf store.
+ * @returns Whether the task ran.
+ */
+export function runOnce(key: string, task: () => void, config: LocalStorage<ConfSchema> = cliKitStore()): boolean {
+  const cacheKey: OnceKey = `once-${key}`
+  const cache: Cache = config.get('cache') ?? {}
+  if (cache[cacheKey]) return false
+  cache[cacheKey] = {value: true, timestamp: Date.now()}
+  config.set('cache', cache)
+  task()
   return true
 }
 
@@ -250,8 +285,8 @@ interface RunWithRateLimitOptions {
  * at the current time. If the task has been executed more than the allowed number
  * of times in that window, the task will not be executed.
  *
- * Note that this function has side effects, as it will also remove events prior
- * to the window of time that is being checked.
+ * Note that this function has side effects, as it will also remove events outside
+ * the window of time that is being checked.
  * @param options - The options for the rate limiting.
  * @returns true, or undefined if the task was not run.
  */
@@ -263,9 +298,10 @@ export async function runWithRateLimit(options: RunWithRateLimitOptions, config 
   const now = Date.now()
 
   if (cached?.value) {
-    // First sweep through the cache and eliminate old events
+    // First sweep through the cache and eliminate old events, and events after now, which the system clock leaves
+    // behind when it moves back
     const windowStart = now - timeIntervalToMilliseconds(timeout)
-    const occurrences = cached.value.filter((occurrence) => occurrence >= windowStart)
+    const occurrences = cached.value.filter((occurrence) => occurrence >= windowStart && occurrence <= now)
 
     // Now check that the number of occurrences within the interval is below the limit
     if (occurrences.length >= limit) {

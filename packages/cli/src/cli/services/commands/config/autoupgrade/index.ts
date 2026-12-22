@@ -1,9 +1,9 @@
 import {autoUpgradeOffFile, installsDirectory} from '../../../../../launcher/installs.js'
 import {launchContext} from '../../../../../launcher/launch-context.js'
 import {getAutoUpgradeEnabled, setAutoUpgradeEnabled} from '@shopify/cli-kit/node/upgrade'
-import {mkdirSync, removeFileSync} from '@shopify/cli-kit/node/fs'
+import {removeFileSync} from '@shopify/cli-kit/node/fs'
 import {AbortError} from '@shopify/cli-kit/node/error'
-import {closeSync, existsSync, lstatSync, openSync} from 'node:fs'
+import {closeSync, existsSync, lstatSync, mkdirSync, openSync} from 'node:fs'
 import type {AutoUpgradeResult} from './types.js'
 
 /**
@@ -18,8 +18,8 @@ export function getAutoUpgradeStatus(installsRoot: string = installsDirectory())
 
 /**
  * Saves the auto-upgrade preference. The launcher reads a file in the folder of installed versions instead, so that
- * it runs the version that the package manager installed while auto-upgrade is off. Each change updates the setting
- * that stops upgrades first, so that a failure leaves auto-upgrade off in both.
+ * it runs the version that the package manager installed while auto-upgrade is off. Each change updates that file
+ * before it saves the preference, so that the preference keeps its prior value when the file can't be changed.
  *
  * @param enabled - Whether the CLI upgrades itself.
  * @param installsRoot - The folder of installed versions.
@@ -28,21 +28,20 @@ export function getAutoUpgradeStatus(installsRoot: string = installsDirectory())
 export function configureAutoUpgrade(enabled: boolean, installsRoot: string = installsDirectory()): AutoUpgradeResult {
   const offFile = autoUpgradeOffFile(installsRoot)
   if (enabled) {
-    removeFileSync(offFile)
-    setAutoUpgradeEnabled(true)
+    removeOffFile(offFile)
   } else {
-    setAutoUpgradeEnabled(false)
-    mkdirSync(installsRoot)
+    createInstallsFolder(installsRoot)
     createOffFile(offFile)
   }
+  setAutoUpgradeEnabled(enabled)
   return {enabled}
 }
 
 /**
  * Removes the launcher's auto-upgrade-off file while the saved preference is on, when only that file kept copies from
- * running in this launch. `shopify config autoupgrade on` removes the file before it saves the preference, so only an
- * older CLI, which saves the same preference and knows nothing of the file, leaves the two apart this way. From the next
- * launch on, the launcher lets copies run, as the preference says. Never throws.
+ * running in this launch, for example because an older CLI, which saves the same preference and knows nothing of the
+ * file, turned auto-upgrade on. From the next launch on, the launcher lets copies run, as the preference says. Never
+ * throws.
  *
  * @param offFile - The launcher's file, when only that file kept copies from running in this launch.
  */
@@ -67,11 +66,40 @@ export function removeStaleAutoUpgradeOffFile(offFile: string | undefined = laun
 export function restoreAutoUpgradeOffFile(installsRoot: string | undefined = launchContext()?.installsDirectory): void {
   try {
     if (!installsRoot || getAutoUpgradeEnabled()) return
-    mkdirSync(installsRoot)
+    createInstallsFolder(installsRoot)
     createOffFile(autoUpgradeOffFile(installsRoot))
     // eslint-disable-next-line no-catch-all/no-catch-all
   } catch {
     // `shopify config autoupgrade off` says why when it can't write the file.
+  }
+}
+
+/**
+ * Creates the folder of installed versions, and each missing folder above it, so that only the user can open them,
+ * whatever the umask: the launcher runs copies only from folders that no other user can change.
+ *
+ * @param installsRoot - The folder of installed versions.
+ */
+function createInstallsFolder(installsRoot: string): void {
+  try {
+    mkdirSync(installsRoot, {recursive: true, mode: 0o700})
+  } catch (error) {
+    if (!(error instanceof Error)) throw error
+    throw new AbortError(`Couldn't turn off auto-upgrade for the launcher: ${error.message}`)
+  }
+}
+
+/**
+ * Removes the auto-upgrade-off file, so that the launcher runs copies again.
+ *
+ * @param path - The path of the file.
+ */
+function removeOffFile(path: string): void {
+  try {
+    removeFileSync(path)
+  } catch (error) {
+    if (!(error instanceof Error)) throw error
+    throw new AbortError(`Couldn't turn on auto-upgrade for the launcher: ${error.message}`)
   }
 }
 

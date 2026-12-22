@@ -49,8 +49,7 @@ export async function launchCLI(options: Options): Promise<void> {
     await flush()
     // eslint-disable-next-line no-catch-all/no-catch-all
   } catch (error) {
-    const {errorHandler} = await import('./error-handler.js')
-    await errorHandler(error as Error)
+    await handleError(error)
     const handledError = error as Error | null | undefined
     // Suppress duplicate output without mutating the thrown value, which may be frozen or null.
     return Errors.handle({
@@ -61,4 +60,27 @@ export async function launchCLI(options: Options): Promise<void> {
       skipOclifErrorHandling: true,
     })
   }
+}
+
+/**
+ * Reports an error with cli-kit's error handler. An installation with missing files can be missing the handler's
+ * files too, so the error is then written as plain text, instead of the handler's own loading error.
+ *
+ * @param error - The error that stopped the CLI.
+ */
+async function handleError(error: unknown): Promise<void> {
+  const errorHandlerModule = await import('./error-handler.js').catch(() => undefined)
+  if (errorHandlerModule) {
+    await errorHandlerModule.errorHandler(error as Error)
+    return
+  }
+  const text = `${plainErrorText(error)}\n`
+  await new Promise<void>((resolve) => process.stderr.write(text, () => resolve()))
+}
+
+function plainErrorText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error)
+  return 'tryMessage' in error && typeof error.tryMessage === 'string'
+    ? `${error.message}\n\n${error.tryMessage}`
+    : error.message
 }

@@ -38,7 +38,7 @@ export const upgradeJsonOutputSchema = defineJsonOutputSchema({
     zod
       .object({
         status: zod.literal('skipped'),
-        reason: zod.enum(['development', 'local-autoupgrade', 'dependency-not-found']),
+        reason: zod.enum(['development', 'local-autoupgrade', 'dependency-not-found', 'dependency-not-upgradable']),
         scope: zod.enum(['global', 'local']),
       })
       .strict(),

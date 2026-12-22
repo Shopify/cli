@@ -10,8 +10,10 @@ import {
   V1_TRAMPOLINE_VERSION,
   V2_TRAMPOLINE_VERSION,
 } from './binaries.js'
+import {packageBinDirectory} from './package-bin-directory.js'
 import {fetch, Response} from '@shopify/cli-kit/node/http'
 import {cacheVendorBinariesDirectory} from '@shopify/cli-kit/node/context/local'
+import {prepareDownloadedBinariesDirectory, temporaryDownloadPath} from '@shopify/cli-kit/node/downloaded-binaries'
 import {
   fileExists,
   inTemporaryDirectory,
@@ -21,12 +23,25 @@ import {
   renameFile,
   writeFile,
 } from '@shopify/cli-kit/node/fs'
-import {basename, dirname, joinPath} from '@shopify/cli-kit/node/path'
+import {basename, dirname, isAbsolutePath, isSubpath, joinPath, normalizePath} from '@shopify/cli-kit/node/path'
 import {mockAndCaptureOutput} from '@shopify/cli-kit/node/testing/output'
-import {afterEach, describe, expect, test, vi} from 'vitest'
+import {afterEach, beforeEach, describe, expect, test, vi} from 'vitest'
 import {PassThrough} from 'stream'
 import {pipeline} from 'stream/promises'
 import {gzipSync} from 'zlib'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
+import {tmpdir} from 'node:os'
 
 const javy = javyBinary()
 const javyPlugin = javyPluginBinary()
@@ -45,16 +60,56 @@ vi.mock('@shopify/cli-kit/node/http', async () => {
 // The tests download fake binaries, so they must never write to the user's real cache.
 vi.mock('@shopify/cli-kit/node/context/local', async (importActual) => {
   const actual: any = await importActual()
-  const {mkdtempSync} = await import('node:fs')
+  const {mkdtempSync, realpathSync} = await import('node:fs')
   const {tmpdir} = await import('node:os')
   const {joinPath, normalizePath} = await import('@shopify/cli-kit/node/path')
-  const binariesDirectory = normalizePath(mkdtempSync(joinPath(tmpdir(), 'cli-binaries-')))
+  const binariesDirectory = normalizePath(realpathSync.native(mkdtempSync(joinPath(tmpdir(), 'cli-binaries-'))))
   return {...actual, cacheVendorBinariesDirectory: () => binariesDirectory}
 })
 
 vi.mock('@shopify/cli-kit/node/fs', async (importActual) => {
   const actual: any = await importActual()
   return {...actual, renameFile: vi.fn(actual.renameFile)}
+})
+
+// A download that can't use the binary cache goes to the package's own bin folder, which for the tests is a folder in
+// their own temporary folder, never one of the repository's.
+vi.mock('./package-bin-directory.js', async () => {
+  const {mkdirSync} = await import('node:fs')
+  const {tmpdir} = await import('node:os')
+  const {joinPath} = await import('@shopify/cli-kit/node/path')
+  return {
+    packageBinDirectory: vi.fn(() => {
+      const directory = joinPath(tmpdir(), 'package-bin')
+      mkdirSync(directory, {recursive: true})
+      return directory
+    }),
+  }
+})
+
+/**
+ * The package's own bin folder, which the mock above names.
+ *
+ * @returns The folder.
+ */
+function packageBin(): string {
+  const directory = packageBinDirectory()
+  if (directory === undefined) throw new Error("The mock doesn't name the package's bin folder.")
+  return directory
+}
+
+// The system's temporary folder, before the tests point it elsewhere.
+const systemTemporaryFolders = [tmpdir(), realpathSync.native(tmpdir())]
+// A download that can't use its folder goes to the user's own folder for downloaded binaries in the system's temporary
+// folder, so the tests point the system's temporary folder at a folder of their own.
+const temporaryFolderOfTests = joinPath(cacheVendorBinariesDirectory(), 'tmp')
+
+beforeEach(() => {
+  mkdirSync(temporaryFolderOfTests, {recursive: true, mode: 0o700})
+  vi.stubEnv('TMPDIR', temporaryFolderOfTests)
+  vi.stubEnv('TEMP', temporaryFolderOfTests)
+  vi.stubEnv('TMP', temporaryFolderOfTests)
+  return () => vi.unstubAllEnvs()
 })
 
 async function temporaryDownloads(bin: {path: string}) {
@@ -66,6 +121,408 @@ function nativeBinaryFileName(name: string, version: string) {
   const fileName = `${name}-${version}-${process.platform}-${process.arch}`
   return process.platform === 'win32' ? `${fileName}.exe` : fileName
 }
+
+/**
+ * A fake program for the platform that runs the tests: the start of a real one, followed by some text.
+ *
+ * @param text - The text after the start.
+ * @returns The program.
+ */
+function program(text: string): Buffer {
+  const start: {[platform: string]: number[]} = {
+    darwin: [0xcf, 0xfa, 0xed, 0xfe],
+    win32: [0x4d, 0x5a],
+  }
+  return Buffer.concat([Buffer.from(start[process.platform] ?? [0x7f, 0x45, 0x4c, 0x46]), Buffer.from(text)])
+}
+
+function wasmModule(text: string): Buffer {
+  return Buffer.concat([Buffer.from([0x00, 0x61, 0x73, 0x6d]), Buffer.from(text)])
+}
+
+const webPage = '<!DOCTYPE html><html><body>Sign in to continue</body></html>'
+
+/**
+ * Creates a folder in /tmp that everyone can write to, and removes it afterwards.
+ *
+ * @param callback - Receives the real path of the folder.
+ * @returns What `callback` returns.
+ */
+async function inSharedDirectory<T>(callback: (directory: string) => Promise<T>): Promise<T> {
+  const directory = realpathSync(mkdtempSync('/tmp/cli-binaries-shared-'))
+  try {
+    chmodSync(directory, 0o777)
+    return await callback(directory)
+  } finally {
+    rmSync(directory, {recursive: true, force: true})
+  }
+}
+
+/**
+ * Whether a folder is one that downloads use instead of the binary cache in the tests: the package's own bin folder or
+ * the user's own folder for downloaded binaries, both in the tests' temporary folder.
+ *
+ * @param directory - The folder.
+ * @returns True for such a folder.
+ */
+function isFallbackDirectory(directory: string): boolean {
+  if (!isAbsolutePath(directory)) return false
+  const folder = normalizePath(directory)
+  const name = basename(folder)
+  return (
+    dirname(folder) === normalizePath(temporaryFolderOfTests) &&
+    (name === 'package-bin' || name.startsWith('shopify-cli-binaries'))
+  )
+}
+
+/**
+ * Removes the folder that a binary ended up in when it's one that downloads use instead of the binary cache, so that the
+ * next test starts without the binary. Any other folder, such as one that a test created and removes itself, is left
+ * alone, whatever path the binary has.
+ *
+ * @param bin - The binary.
+ */
+function removeFallbackDirectoryOf(bin: {path: string}) {
+  const directory = dirname(normalizePath(bin.path))
+  if (isFallbackDirectory(directory)) rmSync(directory, {recursive: true, force: true})
+}
+
+/**
+ * Checks that a path that the code under test chose is in the system's temporary folder, before a test writes to it.
+ *
+ * @param path - The path.
+ */
+function expectInTemporaryFolder(path: string) {
+  expect(isAbsolutePath(path) && systemTemporaryFolders.some((folder) => isSubpath(folder, path, {native: true}))).toBe(
+    true,
+  )
+}
+
+/**
+ * Removes a downloaded binary, but only from the binary cache of the tests or from a temporary folder that a download
+ * created, whatever path the binary has.
+ *
+ * @param bin - The binary.
+ */
+async function removeDownloadedBinary(bin: {path: string}) {
+  if (!isAbsolutePath(bin.path)) return
+  const directory = dirname(normalizePath(bin.path))
+  if (directory === normalizePath(cacheVendorBinariesDirectory()) || isFallbackDirectory(directory)) {
+    await removeFile(bin.path)
+  }
+}
+
+/**
+ * A binary that downloads into a folder as it is, without unpacking.
+ *
+ * @param directory - The folder of the binary.
+ * @param kind - What the binary is.
+ * @returns The binary.
+ */
+function binaryIn(
+  directory: string,
+  kind: Parameters<typeof downloadBinary>[0]['kind'] = 'executable',
+): Parameters<typeof downloadBinary>[0] {
+  return {
+    name: 'tool',
+    version: '1.0.0',
+    kind,
+    path: joinPath(directory, 'tool'),
+    downloadUrl: () => 'https://registry.example.com/tool',
+    processResponse: async (responseStream, outputStream) => {
+      await pipeline(responseStream, outputStream)
+    },
+  }
+}
+
+/**
+ * Runs a test with a binary in a new temporary folder, and removes the temporary folder that the download chose for
+ * the binary instead, if any.
+ *
+ * @param kind - What the binary is.
+ * @param callback - The test, which gets the binary.
+ */
+async function withBinary(
+  kind: Parameters<typeof downloadBinary>[0]['kind'],
+  callback: (bin: Parameters<typeof downloadBinary>[0]) => Promise<void>,
+) {
+  await inTemporaryDirectory(async (tmpDir) => {
+    const bin = binaryIn(tmpDir, kind)
+    try {
+      await callback(bin)
+    } finally {
+      removeFallbackDirectoryOf(bin)
+    }
+  })
+}
+
+/**
+ * Downloads a binary with a fake response, so that a test can start with the binary in place, and forgets the
+ * request.
+ *
+ * @param bin - The binary.
+ * @param content - What the fake download sends.
+ */
+async function downloadBinaryOnce(bin: Parameters<typeof downloadBinary>[0], content: Buffer) {
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(content))
+  await downloadBinary(bin)
+  vi.mocked(fetch).mockClear()
+}
+
+describe('the binary cache', () => {
+  test.skipIf(process.platform === 'win32')(
+    'creates the missing folders of the binary cache so that only the user can open them',
+    async () => {
+      await inTemporaryDirectory(async (tmpDir) => {
+        // Given
+        const cache = joinPath(tmpDir, 'cache')
+        const bin = binaryIn(joinPath(cache, 'vendor', 'binaries'))
+        vi.mocked(fetch).mockResolvedValue(new Response(program('tool binary')))
+
+        try {
+          // When
+          await downloadBinary(bin)
+
+          // Then
+          for (const folder of [cache, joinPath(cache, 'vendor'), joinPath(cache, 'vendor', 'binaries')]) {
+            expect((statSync(folder).mode & 0o777).toString(8)).toBe('700')
+          }
+        } finally {
+          removeFallbackDirectoryOf(bin)
+        }
+      })
+    },
+  )
+
+  test.skipIf(process.platform === 'win32')(
+    "downloads into the package's own bin folder, and uses the binary there again, when other users could change the binary cache",
+    async () => {
+      await inSharedDirectory(async (shared) => {
+        // Given
+        const bin = binaryIn(shared)
+        const again = binaryIn(shared)
+        vi.mocked(fetch).mockResolvedValue(new Response(program('tool binary')))
+
+        try {
+          // When
+          await downloadBinary(bin)
+          await downloadBinary(again)
+
+          // Then
+          expect(readdirSync(shared)).toEqual([])
+          expect(dirname(bin.path)).toBe(realpathSync.native(packageBin()))
+          expect(readFileSync(bin.path)).toEqual(program('tool binary'))
+          expect(again.path).toBe(bin.path)
+          expect(fetch).toHaveBeenCalledOnce()
+        } finally {
+          removeFallbackDirectoryOf(bin)
+        }
+      })
+    },
+  )
+
+  test.skipIf(process.platform === 'win32').each([
+    ['its group', 0o775],
+    ['others', 0o757],
+  ])(
+    "downloads a binary in the package's own bin folder again, and replaces it, when %s can change it",
+    async (_who, mode) => {
+      await inSharedDirectory(async (shared) => {
+        const bin = binaryIn(shared)
+        const packageBinary = joinPath(realpathSync.native(packageBin()), 'tool')
+        try {
+          // Given
+          expectInTemporaryFolder(packageBinary)
+          writeFileSync(packageBinary, program('tool binary downloaded earlier'))
+          chmodSync(packageBinary, mode)
+          const earlierInode = statSync(packageBinary).ino
+          vi.mocked(fetch).mockResolvedValue(new Response(program('tool binary')))
+
+          // When
+          await downloadBinary(bin)
+
+          // Then
+          expect(bin.path).toBe(packageBinary)
+          expect(fetch).toHaveBeenCalledOnce()
+          expect(readFileSync(bin.path)).toEqual(program('tool binary'))
+          expect((statSync(bin.path).mode & 0o777).toString(8)).toBe('755')
+          expect(statSync(bin.path).ino).not.toBe(earlierInode)
+        } finally {
+          removeFallbackDirectoryOf(bin)
+          removeFallbackDirectoryOf({path: packageBinary})
+        }
+      })
+    },
+  )
+
+  test.skipIf(process.platform === 'win32')(
+    "uses a binary in the package's own bin folder again when only the user can change it",
+    async () => {
+      await inSharedDirectory(async (shared) => {
+        const bin = binaryIn(shared)
+        const packageBinary = joinPath(realpathSync.native(packageBin()), 'tool')
+        try {
+          // Given
+          expectInTemporaryFolder(packageBinary)
+          writeFileSync(packageBinary, program('tool binary downloaded earlier'))
+          chmodSync(packageBinary, 0o755)
+
+          // When
+          await downloadBinary(bin)
+
+          // Then
+          expect(bin.path).toBe(packageBinary)
+          expect(fetch).not.toHaveBeenCalled()
+          expect(readFileSync(bin.path)).toEqual(program('tool binary downloaded earlier'))
+        } finally {
+          removeFallbackDirectoryOf(bin)
+          removeFallbackDirectoryOf({path: packageBinary})
+        }
+      })
+    },
+  )
+
+  test.skipIf(process.platform === 'win32')(
+    "writes a download in the package's own bin folder so that only the user can open it until it's complete",
+    async () => {
+      await inSharedDirectory(async (shared) => {
+        const bin = binaryIn(shared)
+        const packageBinary = joinPath(realpathSync.native(packageBin()), 'tool')
+        try {
+          // Given
+          const responseBody = new PassThrough()
+          responseBody.write(program('tool '))
+          vi.mocked(fetch).mockResolvedValue(new Response(responseBody))
+
+          // When
+          const download = downloadBinary(bin)
+          const modeWhileDownloading = await vi.waitFor(async () => {
+            const [inProgress] = await temporaryDownloads({path: packageBinary})
+            expect(inProgress).toBeDefined()
+            return statSync(joinPath(dirname(packageBinary), inProgress!)).mode
+          })
+          responseBody.end('binary')
+          await download
+
+          // Then
+          expect(modeWhileDownloading & 0o077).toBe(0)
+          expect(readFileSync(packageBinary)).toEqual(program('tool binary'))
+          expect((statSync(packageBinary).mode & 0o777).toString(8)).toBe('755')
+        } finally {
+          removeFallbackDirectoryOf(bin)
+          removeFallbackDirectoryOf({path: packageBinary})
+        }
+      })
+    },
+  )
+
+  test.skipIf(process.platform === 'win32')('writes binaries that only the user can change', async () => {
+    await withBinary('executable', async (bin) => {
+      // Given
+      vi.mocked(fetch).mockResolvedValue(new Response(program('tool binary')))
+
+      // When
+      await downloadBinary(bin)
+
+      // Then
+      expect(statSync(bin.path).mode & 0o022).toBe(0)
+    })
+  })
+
+  test('downloads a binary again when the cached file is empty', async () => {
+    await withBinary('executable', async (bin) => {
+      // Given
+      await downloadBinaryOnce(bin, program('tool binary'))
+      expectInTemporaryFolder(bin.path)
+      await writeFile(bin.path, '')
+      vi.mocked(fetch).mockResolvedValue(new Response(program('tool binary')))
+
+      // When
+      await downloadBinary(bin)
+
+      // Then
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(readFileSync(bin.path)).toEqual(program('tool binary'))
+    })
+  })
+
+  test('downloads a binary again when the cached file is a web page', async () => {
+    await withBinary('wasm', async (bin) => {
+      // Given
+      await downloadBinaryOnce(bin, wasmModule('tool module'))
+      expectInTemporaryFolder(bin.path)
+      await writeFile(bin.path, webPage)
+      vi.mocked(fetch).mockResolvedValue(new Response(wasmModule('tool module')))
+
+      // When
+      await downloadBinary(bin)
+
+      // Then
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(readFileSync(bin.path)).toEqual(wasmModule('tool module'))
+    })
+  })
+
+  test.skipIf(process.platform === 'win32')(
+    "downloads a program again when the user can't run the cached file",
+    async () => {
+      await withBinary('executable', async (bin) => {
+        // Given
+        await downloadBinaryOnce(bin, program('tool binary'))
+        expectInTemporaryFolder(bin.path)
+        chmodSync(bin.path, 0o644)
+        vi.mocked(fetch).mockResolvedValue(new Response(program('tool binary')))
+
+        // When
+        await downloadBinary(bin)
+
+        // Then
+        expect(fetch).toHaveBeenCalledOnce()
+        expect((statSync(bin.path).mode & 0o777).toString(8)).toBe('755')
+      })
+    },
+  )
+
+  test('removes what interrupted downloads left in the binary folder, but not a download that still runs', async () => {
+    await withBinary('executable', async (bin) => {
+      // Given
+      const folder = await prepareDownloadedBinariesDirectory(dirname(bin.path), {
+        packageDirectory: packageBinDirectory(),
+      })
+      expectInTemporaryFolder(folder)
+      const interrupted = temporaryDownloadPath(joinPath(folder, 'other-tool'))
+      const running = temporaryDownloadPath(joinPath(folder, 'another-tool'))
+      await writeFile(interrupted, 'partial binary')
+      await writeFile(running, 'binary so far')
+      const dayAndHourAgo = new Date(Date.now() - 25 * 60 * 60 * 1000)
+      utimesSync(interrupted, dayAndHourAgo, dayAndHourAgo)
+      vi.mocked(fetch).mockResolvedValue(new Response(program('tool binary')))
+
+      // When
+      await downloadBinary(bin)
+
+      // Then
+      await expect(fileExists(interrupted)).resolves.toBe(false)
+      await expect(fileExists(running)).resolves.toBe(true)
+      expect(readFileSync(bin.path)).toEqual(program('tool binary'))
+    })
+  })
+
+  test('keeps nothing when the server sends a web page instead of the binary', async () => {
+    await withBinary('wasm', async (bin) => {
+      // Given
+      vi.mocked(fetch).mockImplementation(async () => new Response(webPage))
+
+      // When
+      const download = downloadBinary(bin)
+
+      // Then
+      await expect(download).rejects.toThrow()
+      await expect(fileExists(bin.path)).resolves.toBe(false)
+      await expect(temporaryDownloads(bin)).resolves.toEqual([])
+    })
+  })
+})
 
 describe('javy', () => {
   test('properties are set correctly', () => {
@@ -195,9 +652,9 @@ describe('javy', () => {
 
   test('downloads Javy', async () => {
     // Given
-    await removeFile(javy.path)
+    await removeDownloadedBinary(javy)
     await expect(fileExists(javy.path)).resolves.toBeFalsy()
-    vi.mocked(fetch).mockResolvedValue(new Response(gzipSync('javy binary')))
+    vi.mocked(fetch).mockResolvedValue(new Response(gzipSync(program('javy binary'))))
 
     // When
     await downloadBinary(javy)
@@ -209,9 +666,9 @@ describe('javy', () => {
 
   test('handles concurrent downloads of Javy', async () => {
     // Given
-    await removeFile(javy.path)
+    await removeDownloadedBinary(javy)
     await expect(fileExists(javy.path)).resolves.toBeFalsy()
-    vi.mocked(fetch).mockResolvedValue(new Response(gzipSync('javy binary')))
+    vi.mocked(fetch).mockResolvedValue(new Response(gzipSync(program('javy binary'))))
 
     // When
     await Promise.all([
@@ -229,7 +686,7 @@ describe('javy', () => {
 
   test('does not return early when file exists but rename is in progress', async () => {
     // Given
-    await removeFile(javy.path)
+    await removeDownloadedBinary(javy)
     await expect(fileExists(javy.path)).resolves.toBeFalsy()
 
     let resolveDownload!: () => void
@@ -244,7 +701,7 @@ describe('javy', () => {
     vi.mocked(fetch).mockImplementation(async () => {
       resolveFetchStarted()
       await blockDownload
-      return new Response(gzipSync('javy binary'))
+      return new Response(gzipSync(program('javy binary')))
     })
 
     // When
@@ -256,6 +713,7 @@ describe('javy', () => {
 
     // Simulate file appearing on disk (e.g., another process renaming its download into place
     // while the download is still tracked as in-progress)
+    expectInTemporaryFolder(javy.path)
     await writeFile(javy.path, 'incomplete binary')
 
     // Start second download — should wait for first, not return early
@@ -302,9 +760,9 @@ describe('javy-plugin', () => {
 
   test('downloads javy-plugin', async () => {
     // Given
-    await removeFile(javyPlugin.path)
+    await removeDownloadedBinary(javyPlugin)
     await expect(fileExists(javyPlugin.path)).resolves.toBeFalsy()
-    vi.mocked(fetch).mockResolvedValue(new Response(gzipSync('javy-plugin binary')))
+    vi.mocked(fetch).mockResolvedValue(new Response(wasmModule('javy-plugin binary')))
 
     // When
     await downloadBinary(javyPlugin)
@@ -410,9 +868,9 @@ describe('functionRunner', () => {
 
   test('downloads function-runner', async () => {
     // Given
-    await removeFile(functionRunner.path)
+    await removeDownloadedBinary(functionRunner)
     await expect(fileExists(functionRunner.path)).resolves.toBeFalsy()
-    vi.mocked(fetch).mockResolvedValue(new Response(gzipSync('function-runner binary')))
+    vi.mocked(fetch).mockResolvedValue(new Response(gzipSync(program('function-runner binary'))))
 
     // When
     await downloadBinary(functionRunner)
@@ -424,8 +882,8 @@ describe('functionRunner', () => {
 
   test('writes function-runner next to its final path and renames it into place when complete', async () => {
     // Given
-    await removeFile(functionRunner.path)
-    const gzippedBinary = gzipSync('function-runner binary')
+    await removeDownloadedBinary(functionRunner)
+    const gzippedBinary = gzipSync(program('function-runner binary'))
     const responseBody = new PassThrough()
     responseBody.write(gzippedBinary.subarray(0, 10))
     vi.mocked(fetch).mockResolvedValue(new Response(responseBody))
@@ -441,13 +899,13 @@ describe('functionRunner', () => {
 
     responseBody.end(gzippedBinary.subarray(10))
     await download
-    await expect(readFile(functionRunner.path)).resolves.toBe('function-runner binary')
+    expect(readFileSync(functionRunner.path)).toEqual(program('function-runner binary'))
     await expect(temporaryDownloads(functionRunner)).resolves.toEqual([])
   })
 
   test('removes the partial download when the download fails', async () => {
     // Given
-    await removeFile(functionRunner.path)
+    await removeDownloadedBinary(functionRunner)
     vi.mocked(fetch).mockImplementation(async () => new Response('not a gzipped binary'))
 
     // When
@@ -461,10 +919,13 @@ describe('functionRunner', () => {
 
   test('uses the function-runner that another process put in place when the rename fails', async () => {
     // Given
-    await removeFile(functionRunner.path)
-    vi.mocked(fetch).mockResolvedValue(new Response(gzipSync('function-runner binary')))
+    await removeDownloadedBinary(functionRunner)
+    vi.mocked(fetch).mockResolvedValue(new Response(gzipSync(program('function-runner binary'))))
     vi.mocked(renameFile).mockImplementationOnce(async () => {
-      await writeFile(functionRunner.path, 'function-runner from another process')
+      expectInTemporaryFolder(functionRunner.path)
+      await writeFile(functionRunner.path, program('function-runner from another process'))
+      // The mode that downloads give binaries, whatever the umask.
+      chmodSync(functionRunner.path, 0o755)
       throw new Error('EPERM: operation not permitted, rename')
     })
 
@@ -473,14 +934,14 @@ describe('functionRunner', () => {
 
     // Then
     expect(fetch).toHaveBeenCalledOnce()
-    await expect(readFile(functionRunner.path)).resolves.toBe('function-runner from another process')
+    expect(readFileSync(functionRunner.path)).toEqual(program('function-runner from another process'))
     await expect(temporaryDownloads(functionRunner)).resolves.toEqual([])
   })
 
   test('fails when the rename fails and no function-runner is in place', async () => {
     // Given
-    await removeFile(functionRunner.path)
-    vi.mocked(fetch).mockImplementation(async () => new Response(gzipSync('function-runner binary')))
+    await removeDownloadedBinary(functionRunner)
+    vi.mocked(fetch).mockImplementation(async () => new Response(gzipSync(program('function-runner binary'))))
     vi.mocked(renameFile).mockRejectedValue(new Error('EACCES: permission denied, rename'))
 
     // When
@@ -530,7 +991,7 @@ describe('wasm-opt', () => {
   test('tries the public npm registry and keeps nothing when the tarball does not match its integrity', async () => {
     // Given
     vi.stubEnv('npm_config_registry', 'https://registry.example.com/npm/')
-    await removeFile(wasmOpt.path)
+    await removeDownloadedBinary(wasmOpt)
     vi.mocked(fetch).mockImplementation(async () => new Response(gzipSync('not the binaryen package')))
 
     // When
@@ -585,6 +1046,7 @@ describe('downloadBinary with a fallback URL', () => {
     return {
       name: 'tool',
       version: '1.0.0',
+      kind: 'script',
       path: joinPath(directory, 'bin', 'tool'),
       downloadUrl: () => 'https://registry.example.com/tool',
       fallbackDownloadUrl: () => fallbackUrl,
@@ -610,6 +1072,7 @@ describe('downloadBinary with a fallback URL', () => {
       // Then
       await expect(readFile(bin.path)).resolves.toBe('binary from the fallback URL')
       await expect(temporaryDownloads(bin)).resolves.toEqual([])
+      removeFallbackDirectoryOf(bin)
     })
   })
 
@@ -639,6 +1102,7 @@ describe('downloadBinary with a fallback URL', () => {
       await download
       await expect(readFile(bin.path)).resolves.toBe('binary from the fallback URL')
       await expect(temporaryDownloads(bin)).resolves.toEqual([])
+      removeFallbackDirectoryOf(bin)
     })
   })
 
@@ -668,6 +1132,7 @@ describe('downloadBinary with a fallback URL', () => {
       // Then
       expect(fetch).toHaveBeenCalledOnce()
       await expect(readFile(bin.path)).resolves.toBe('slow binary')
+      removeFallbackDirectoryOf(bin)
     })
   })
 })
@@ -701,9 +1166,9 @@ describe('trampoline', () => {
 
   test('downloads trampoline', async () => {
     // Given
-    await removeFile(v2Trampoline.path)
+    await removeDownloadedBinary(v2Trampoline)
     await expect(fileExists(v2Trampoline.path)).resolves.toBeFalsy()
-    vi.mocked(fetch).mockResolvedValue(new Response(gzipSync('trampoline')))
+    vi.mocked(fetch).mockResolvedValue(new Response(gzipSync(program('trampoline'))))
 
     // When
     await downloadBinary(v2Trampoline)

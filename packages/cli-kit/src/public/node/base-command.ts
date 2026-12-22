@@ -19,6 +19,7 @@ import {JsonMap} from '../../private/common/json.js'
 import {environmentVariables} from '../../private/node/constants.js'
 import {deprecatedAutomationTokenVariable} from '../../private/node/session/automation-token.js'
 import {runAtMinimumInterval} from '../../private/node/conf-store.js'
+import {recordJsonOutputChoice} from '../../private/node/json-output-choice.js'
 import {underscore} from '../common/string.js'
 import {Command, Config, Errors, Flags} from '@oclif/core'
 import {OutputFlags, Input, ParserOutput, FlagInput, OutputArgs} from '@oclif/core/parser'
@@ -201,6 +202,7 @@ abstract class BaseCommand extends Command {
       commandSupportsFlag(command.flags, 'json') &&
       (flags.json === true || (commandSupportsJsonOutputFormat(command.flags) && flags.output === 'json'))
     this.jsonOutputFromFlags ||= json
+    if (json) recordJsonOutputChoice()
     if (json && commandEventOutputMode() !== 'json') {
       return runWithCommandEvents({outputMode: 'json', sink: renderCommandEventAsJson}, execute)
     }
@@ -336,6 +338,7 @@ ${explanation} in non-interactive terminal environments, such as a CI environmen
     this.jsonOutputFromFlags =
       (commandSupportsFlag(options?.flags, 'json') && effectiveFlags.json === true) ||
       (commandSupportsJsonOutputFormat(options?.flags) && effectiveFlags.output === 'json')
+    if (this.jsonOutputFromFlags) recordJsonOutputChoice()
     const normalizedEnvironment =
       commandSupportsFlag(options?.flags, 'json') &&
       commandSupportsJsonOutputFormat(options?.flags) &&

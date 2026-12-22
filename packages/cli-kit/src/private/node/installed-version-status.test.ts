@@ -153,6 +153,43 @@ test('fails silently and waits five minutes before looking the status up again',
   })
 })
 
+test('looks the status up again when it was cached in the future, as after the system clock moves back', async () => {
+  await withRegistry(respondWithJSON({version: CLI_KIT_VERSION}), async ({requests}) => {
+    const start = Date.now()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start + day)
+    await checkInstalledVersionStatus()
+
+    now.mockReturnValue(start)
+    expect(getCachedInstalledVersionDeprecated()).toBeUndefined()
+    await checkInstalledVersionStatus()
+    expect(requests).toHaveLength(2)
+    expect(getCachedInstalledVersionDeprecated()).toBe(false)
+  })
+})
+
+test('a failure recorded in the future, as after the system clock moves back, does not hold off the lookup', async () => {
+  let failing = true
+  const handler: Handler = (request, response) => {
+    if (failing) {
+      response.writeHead(503)
+      response.end()
+      return
+    }
+    respondWithJSON({version: CLI_KIT_VERSION})(request, response)
+  }
+  await withRegistry(handler, async ({requests}) => {
+    const start = Date.now()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start + day)
+    await checkInstalledVersionStatus()
+
+    failing = false
+    now.mockReturnValue(start)
+    await checkInstalledVersionStatus()
+    expect(requests).toHaveLength(2)
+    expect(getCachedInstalledVersionDeprecated()).toBe(false)
+  })
+})
+
 test("doesn't follow a redirect, which could send the registry credentials elsewhere", async () => {
   vi.mocked(registryAuthToken).mockReturnValue({type: 'Bearer', token: 'synthetic-registry-token'})
   const handler: Handler = (request, response) => {

@@ -27,12 +27,7 @@ import {AbortError} from '@shopify/cli-kit/node/error'
 import {errorToJson} from '@shopify/cli-kit/node/error/serialization'
 import {recordEvent, compileData} from '@shopify/cli-kit/node/analytics'
 import {addPublicMetadata, addSensitiveMetadata} from '@shopify/cli-kit/node/metadata'
-import {
-  commandEventOutputMode,
-  emitCommandEvent,
-  renderCommandEventAsJson,
-  runWithCommandEvents,
-} from '@shopify/cli-kit/node/command-events'
+import {commandEventOutputMode, emitCommandEvent} from '@shopify/cli-kit/node/command-events'
 import {outputDebug, outputResult} from '@shopify/cli-kit/node/output'
 import {jsonOutputEnabled} from '@shopify/cli-kit/node/environment'
 import {cwd, joinPath, resolvePath} from '@shopify/cli-kit/node/path'
@@ -191,10 +186,8 @@ export default abstract class ThemeCommand extends Command {
         }
       }
 
-      if (collectResults && commandEventOutputMode() !== 'json') {
-        return runWithCommandEvents({outputMode: 'json', sink: renderCommandEventAsJson}, runEnvironments)
-      }
-      return runEnvironments()
+      // Selects JSON as flags do, so that JSON chosen in an environment's configuration also holds after the command.
+      return collectResults ? this.runWithParsedOutput({json: true}, runEnvironments) : runEnvironments()
     })
   }
 

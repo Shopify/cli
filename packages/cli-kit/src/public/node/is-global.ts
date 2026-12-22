@@ -1,11 +1,26 @@
-import {cwd, dirname, isSubpath, joinPath, sniffForPath} from './path.js'
+import {cwd, dirname, joinPath, normalizePath, sniffForPath} from './path.js'
 import {isUnitTest} from './context/local.js'
 import {findPathUpSync, globSync} from './fs.js'
-import {dependencyProjectDirectory} from '../../private/node/cli-install.js'
+import {
+  currentLaunch,
+  runsAsProjectDependency,
+  runsFromDirectory,
+  type ProjectLaunch,
+} from '../../private/node/cli-install.js'
 import {realpathSync} from 'fs'
 import type {PackageManager} from './node-package-manager.js'
 
 let _isGlobal: boolean | undefined
+
+// The folders that show which package manager installed a global CLI, matched as whole folder names, so that a folder
+// whose name only holds a package manager's name, such as `ubuntu`, doesn't count.
+const packageManagerFolders = {
+  yarn: /(?:^|\/)\.?yarn(?:\/|$)/,
+  // Its home folder and the `.pnpm` folder of pnpm 10 and earlier, or the layout of the store of later versions.
+  pnpm: /(?:^|\/)\.?pnpm(?:\/|$)|\/v\d+\/links\/@[^/]*\/[^/]+\/\d[^/]*\/[\da-f]+\/node_modules(?:\/|$)/,
+  // A folder named `.bun` or `bun`, or the layout of Bun's global folder, wherever Bun is installed.
+  bun: /(?:^|\/)\.?bun(?:\/|$)|\/install\/global\/node_modules(?:\/|$)/,
+}
 
 /**
  * Returns true if the current process is running in a global context.
@@ -24,32 +39,31 @@ export function currentProcessIsGlobal(argv = process.argv): boolean {
       return true
     }
 
-    // Path where the current project is (app, theme, Hydrogen or any other project)
-    const path = sniffForPath() ?? cwd()
-
-    // A local CLI is a dependency of the project, or of a workspace that contains it, so it runs
-    // from that project's `node_modules`, whatever kind of project it is.
-    const dependencyProject = dependencyProjectDirectory(binDir)
-    let isLocal = dependencyProject !== undefined && isSubpath(dependencyProject, path)
-
-    if (!isLocal) {
-      // Yarn Plug'n'Play can run a local CLI from the project's `.yarn` folder instead, which this
-      // finds in app and Hydrogen projects.
-      // Use isSubpath (pathe.relative under the hood) instead of a raw
-      // string startsWith: projectDir flows through normalizePath and is
-      // forward-slash on every platform, while argv[1] is OS-native, so on
-      // Windows it arrives backslash-separated and a naive startsWith would
-      // misclassify a local install as global.
-      const projectDir = getProjectDir(path)
-      isLocal = projectDir !== undefined && isSubpath(projectDir.trim(), binDir)
-    }
-
-    _isGlobal = !isLocal
+    // A local CLI is a dependency of a project, or of a workspace that contains it, whatever kind of project it is. A
+    // package manager can run it from the root of the workspace, so the project can be the process's folder, the folder
+    // that the package manager started from, or the folder of --path.
+    const launch = currentLaunch(argv)
+    _isGlobal = !runsAsProjectDependency(launch) && !runsFromAppOrHydrogenProject(launch)
     return _isGlobal
     // eslint-disable-next-line no-catch-all/no-catch-all
   } catch (error) {
     return false
   }
+}
+
+/**
+ * Whether the CLI runs from inside the app or Hydrogen project of the folder of --path, or else of the current folder.
+ * Yarn Plug'n'Play can unplug a project's CLI into a folder that the project's configuration names, such as
+ * `vendor/unplugged`, which `runsAsProjectDependency` recognizes only when the `.yarnrc.yml` file of the project's root
+ * folder names it. Only app and Hydrogen projects count: a global installation can be inside the home folder, which can
+ * hold a package.json, and the user can work there.
+ *
+ * @param launch - The paths, arguments, environment and folder of the launch.
+ * @returns True when the CLI's script, as given or by its real path, is inside the project.
+ */
+function runsFromAppOrHydrogenProject(launch: ProjectLaunch): boolean {
+  const projectDirectory = getProjectDir(sniffForPath(launch.argv) ?? cwd())
+  return projectDirectory !== undefined && runsFromDirectory(launch, projectDirectory)
 }
 
 /**
@@ -137,7 +151,8 @@ export function inferPackageManagerForGlobalCLI(argv = process.argv, env = proce
   // as symlinks pointing into a generic `node_modules` directory whose real path
   // no longer contains the package manager name. The original symlink under the
   // PM's bin dir is the most reliable signal in that case.
-  const matches = (needle: string) => realPath.includes(needle) || symlinkPath.includes(needle)
+  const matches = (packageManager: keyof typeof packageManagerFolders) =>
+    [realPath, symlinkPath].some((path) => packageManagerFolders[packageManager].test(normalizePath(path)))
 
   if (matches('yarn')) return 'yarn'
   if (matches('pnpm')) return 'pnpm'

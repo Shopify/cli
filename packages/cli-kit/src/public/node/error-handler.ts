@@ -11,7 +11,9 @@ import {
   cleanSingleStackTracePath,
 } from './error.js'
 import {outputDebug, outputInfo} from './output.js'
+import {analyticsDisabled} from './context/local.js'
 import {getEnvironmentData} from '../../private/node/analytics.js'
+import {AnonymousErrorReport} from '../../private/node/analytics/anonymous-error-report.js'
 import {resolveErrorGrouping} from '../../private/node/analytics/error-grouping.js'
 import {redactShopifyTokens, redactShopifyTokensInValue} from '../../private/node/analytics/redact.js'
 import {isLocalEnvironment} from '../../private/node/context/service.js'
@@ -87,6 +89,11 @@ export async function sendErrorToBugsnag(
 
     if (exitMode === 'expected_error') {
       outputDebug(`Skipping Bugsnag report for expected error`)
+      return {reported: false, error, unhandled: undefined}
+    }
+
+    if (error instanceof AnonymousErrorReport && analyticsDisabled()) {
+      outputDebug(`Skipping Bugsnag report, because analytics are disabled`)
       return {reported: false, error, unhandled: undefined}
     }
 
@@ -180,6 +187,7 @@ export async function sendErrorToBugsnag(
             error_class: signals.errorClass,
           })
           redactBugsnagEvent(event)
+          if (error instanceof AnonymousErrorReport) anonymizeBugsnagEvent(event, error.details)
         }
         const errorHandler = (error: unknown) => {
           if (error) {
@@ -221,6 +229,55 @@ function redactBugsnagEvent(event: Event): void {
   // of the sections, so replacing it leaves the client's metadata as it is.
   const eventWithMetadata = event as unknown as {_metadata: {[section: string]: unknown}}
   eventWithMetadata._metadata = redactShopifyTokensInValue(eventWithMetadata._metadata)
+}
+
+/**
+ * Leaves only what an anonymous report carries: the error, its details, the CLI version and the operating system. It
+ * removes the console output, the user, the name, ID and memory of the machine, the grouping and the metadata that the
+ * CLI and its plugins add about the command and the project, and the folders above the CLI's packages in the stack
+ * trace. Bugsnag
+ * describes the machine before the report's own callback runs, so this runs last.
+ *
+ * @param event - The event to reduce before Bugsnag sends it.
+ * @param details - The values that the report adds.
+ */
+function anonymizeBugsnagEvent(event: Event, details: {[key: string]: string}): void {
+  event.breadcrumbs = []
+  event.setUser()
+  // The grouping hash starts with the slice of the command that ran.
+  event.groupingHash = undefined
+  const {osName, osVersion, runtimeVersions, time} = event.device
+  event.device = {osName, osVersion, runtimeVersions, time}
+  // Bugsnag has no public way to list the metadata sections of an event, so they're replaced as a whole.
+  const eventWithMetadata = event as unknown as {_metadata: {[section: string]: unknown}}
+  eventWithMetadata._metadata = {}
+  event.addMetadata('details', details)
+  // The folders above the CLI's packages can name the user, as the home folder of a global installation does.
+  event.errors
+    .flatMap((error) => error.stacktrace)
+    .filter((frame) => frame.file)
+    .forEach((frame) => {
+      frame.file = anonymousFramePath(frame.file)
+    })
+}
+
+/**
+ * The path of a stack frame without the folders that can name the user. A path that already starts at a package, as
+ * the cleanup for plugins leaves it, such as `@shopify/cli/dist/chunk.js`, stays as it is, so that its source map
+ * still applies. Of an absolute path, the part after the last `node_modules` folder stays, or else the part from the
+ * last `dist` folder, as in a link to a checkout of the CLI, or else only the file's name.
+ *
+ * @param file - The frame's path, with forward slashes.
+ * @returns The path that an anonymous report keeps.
+ */
+function anonymousFramePath(file: string): string {
+  // A drive letter that the path cleanup kept, such as a lowercase one, also makes a path absolute.
+  if (!file.startsWith('/') && !/^[a-z]:/i.test(file)) return file
+  const nodeModules = file.lastIndexOf('node_modules/')
+  if (nodeModules !== -1) return file.slice(nodeModules + 'node_modules/'.length)
+  const dist = file.lastIndexOf('/dist/')
+  if (dist !== -1) return file.slice(dist + 1)
+  return file.slice(file.lastIndexOf('/') + 1)
 }
 
 /**

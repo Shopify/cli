@@ -6,6 +6,7 @@ import {
 } from '../../public/node/vendor/otel-js/service/DefaultOtelService/DefaultOtelService.js'
 import {isUnitTest, opentelemetryDomain} from '../../public/node/context/local.js'
 import {ValueType, diag} from '@opentelemetry/api'
+import {ExponentialHistogramAggregation, type ViewOptions} from '@opentelemetry/sdk-metrics'
 
 type MetricRecorder =
   | 'console'
@@ -85,10 +86,24 @@ export async function recordMetrics(
   }
 }
 
-const COMMAND_DURATION_BOUNDARIES_MS = [
-  0, 100, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000, 7500, 10_000, 15_000, 20_000, 30_000, 50_000, 70_000,
-  85_000, 100_000,
-]
+const EXPONENTIAL_HISTOGRAM_METRICS = new Set<string>([Name.Duration, Name.Elapsed])
+
+/**
+ * CLI-specific OTEL service that overrides the command timing histogram views to use
+ * native exponential histograms without changing the public MetricDescriptor contract.
+ */
+export class CliOtelService extends DefaultOtelService {
+  override addView(viewOptions: ViewOptions): void {
+    if (viewOptions.instrumentName && EXPONENTIAL_HISTOGRAM_METRICS.has(viewOptions.instrumentName)) {
+      super.addView({
+        ...viewOptions,
+        aggregation: new ExponentialHistogramAggregation(),
+      })
+      return
+    }
+    super.addView(viewOptions)
+  }
+}
 
 /**
  * Get the default options for the OTEL service. These are the same across environments.
@@ -109,14 +124,14 @@ function defaultOtelOptions(): Omit<DefaultOtelServiceOptions, 'env' | 'otelEndp
         description:
           'Total time spent in execution of CLI commands. Does not include time spent waiting for network, prompts, etc.',
         valueType: ValueType.INT,
-        boundaries: COMMAND_DURATION_BOUNDARIES_MS,
+        boundaries: [],
       },
       [Name.Elapsed]: {
         type: MetricInstrumentType.Histogram,
         description:
           'Total time elapsed from start to finish of CLI commands. Includes time spent waiting for network, prompts, etc.',
         valueType: ValueType.INT,
-        boundaries: COMMAND_DURATION_BOUNDARIES_MS,
+        boundaries: [],
       },
     },
   }
@@ -148,7 +163,7 @@ let _otelService: OtelService | undefined
  */
 function globalOtelService(options: CreateMetricRecorderOptions): OtelService {
   if (!_otelService) {
-    _otelService = new DefaultOtelService({
+    _otelService = new CliOtelService({
       ...options.otelOptions,
       env: undefined,
       otelEndpoint: `${opentelemetryDomain()}/v1/metrics`,

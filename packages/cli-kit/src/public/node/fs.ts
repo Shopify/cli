@@ -435,10 +435,11 @@ export function createFileReadStream(
  * Create a write stream for a file.
  *
  * @param path - Path to the file.
+ * @param options - Options for the write stream, such as the mode that the file gets when the stream creates it.
  * @returns A write stream for the file.
  */
-export function createFileWriteStream(path: string): WriteStream {
-  return fsCreateWriteStream(path)
+export function createFileWriteStream(path: string, options?: {mode?: number}): WriteStream {
+  return fsCreateWriteStream(path, options)
 }
 
 /**

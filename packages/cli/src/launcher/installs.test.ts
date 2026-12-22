@@ -1,6 +1,10 @@
 import {
+  aclAccounts,
+  installationKind,
+  isBunPath,
   isHomebrewInstallation,
   isPnpmInstallation,
+  isPnpmPath,
   cliPackageDirectory,
   installsDirectory,
   isQuarantined,
@@ -11,11 +15,76 @@ import {
   readPointer,
   versionDirectory,
 } from './installs.js'
-import {inSharedTemporaryDirectory, writeInstalledCopy, writePointer} from './testing/installed-copies.js'
+import {
+  homeFolderIsOpen,
+  homeFolderTakesPrivateFolders,
+  inOpenTemporaryDirectory,
+  inPrivateTemporaryDirectory,
+  inSharedTemporaryDirectory,
+  privateTemporaryDirectoriesAvailable,
+  writeInstalledCopy,
+  writePointer,
+} from './testing/installed-copies.js'
+import {bunPaths, otherPaths, pnpmPaths} from './testing/package-manager-paths.js'
 import {inTemporaryDirectory, mkdir, readFile} from '@shopify/cli-kit/node/fs'
 import {joinPath} from '@shopify/cli-kit/node/path'
+import {exec} from '@shopify/cli-kit/node/system'
 import {describe, expect, test} from 'vitest'
-import {chmodSync, mkdirSync, realpathSync, symlinkSync} from 'node:fs'
+import {chmodSync, mkdirSync, realpathSync, statSync, symlinkSync} from 'node:fs'
+import {userInfo} from 'node:os'
+
+// Whether everyone can create files in /tmp, as on Linux and macOS.
+const tmpIsShared = process.platform !== 'win32' && (statSync('/tmp').mode & 0o002) !== 0
+
+// What macOS's `ls -lde` prints for the folders down to the user's cache folder. macOS gives the home folder and its
+// standard folders an entry that denies everyone the right to delete them.
+const cacheFolderLines = [
+  'drwxr-xr-x  20 root  wheel   640 Jan  2 03:04 /',
+  'drwxr-xr-x   5 root  admin   160 Jan  2 03:04 /Users',
+  'drwxr-x---+ 40 dev   staff  1280 Mar  4 05:06 /Users/dev',
+  ' 0: group:everyone deny delete',
+  'drwx------@ 70 dev   staff  2240 Jan  2 03:04 /Users/dev/Library',
+  ' 0: group:everyone deny delete',
+  'drwx------+ 120 dev  staff  3840 Mar  4 05:06 /Users/dev/Library/Caches',
+  ' 0: group:everyone deny delete',
+]
+// The line of the CLI's folder in the cache folder.
+const cliFolderLine = 'drwx------+  3 dev  staff    96 Mar  4 05:06 /Users/dev/Library/Caches/shopify-cli-nodejs'
+
+function listing(lines: string[]): string {
+  return `${lines.join('\n')}\n`
+}
+
+/**
+ * The accounts that the entries of a listing allow to change the folders it lists, all together.
+ *
+ * @param output - The output of `ls -lde`.
+ * @param folderCount - The number of folders that `ls` listed.
+ * @returns The accounts, or undefined when the listing can't be read.
+ */
+function accountsAllowedToChange(output: string, folderCount: number): string[] | undefined {
+  return aclAccounts(output, folderCount)?.flatMap(({change}) => change)
+}
+
+/**
+ * Adds an entry to the access control list of a folder, with macOS's `chmod +a`.
+ *
+ * @param folder - The folder.
+ * @param entry - The entry, such as `everyone deny delete`.
+ */
+async function addACLEntry(folder: string, entry: string): Promise<void> {
+  await exec('/bin/chmod', ['+a', entry, folder])
+}
+
+/**
+ * Removes the access control lists of folders, so that the folders can be removed: an entry that denies everyone the
+ * right to delete a folder applies to its owner too.
+ *
+ * @param folders - The folders.
+ */
+async function removeACLs(...folders: string[]): Promise<void> {
+  await exec('/bin/chmod', ['-N', ...folders])
+}
 
 describe('installsDirectory', () => {
   test('uses the cache folder of macOS', () => {
@@ -69,63 +138,92 @@ describe('installsDirectory', () => {
 })
 
 describe.skipIf(process.platform === 'win32')('privateRealPath', () => {
-  test('accepts a folder that only the user can open', async () => {
-    await inSharedTemporaryDirectory(async (directory) => {
+  test.skipIf(!homeFolderTakesPrivateFolders)('accepts a folder that only the user can open', async () => {
+    await inOpenTemporaryDirectory(async (directory) => {
       chmodSync(directory, 0o700)
 
       expect(privateRealPath(directory)).toBe(directory)
     })
   })
 
-  test('rejects a folder when no folder on its path is one that only the user can open', async () => {
-    await inSharedTemporaryDirectory(async (directory) => {
-      chmodSync(directory, 0o755)
+  test.skipIf(!homeFolderIsOpen)(
+    'rejects a folder when no folder on its path is one that only the user can open',
+    async () => {
+      await inOpenTemporaryDirectory(async (directory) => {
+        chmodSync(directory, 0o755)
 
-      expect(privateRealPath(directory)).toBeUndefined()
-    })
-  })
+        expect(privateRealPath(directory)).toBeUndefined()
+      })
+    },
+  )
 
-  test('accepts anything inside a folder that only the user can open, whatever its permissions', async () => {
-    await inSharedTemporaryDirectory(async (directory) => {
-      const installs = joinPath(directory, 'installs')
-      const platform = joinPath(installs, 'linux-x64')
-      await mkdir(platform)
-      chmodSync(directory, 0o755)
-      chmodSync(installs, 0o700)
-      chmodSync(platform, 0o777)
+  test.skipIf(!homeFolderTakesPrivateFolders)(
+    'accepts anything inside a folder that only the user can open, whatever its permissions',
+    async () => {
+      await inOpenTemporaryDirectory(async (directory) => {
+        const installs = joinPath(directory, 'installs')
+        const platform = joinPath(installs, 'linux-x64')
+        await mkdir(platform)
+        chmodSync(directory, 0o755)
+        chmodSync(installs, 0o700)
+        chmodSync(platform, 0o777)
 
-      expect(privateRealPath(platform)).toBe(platform)
-    })
-  })
+        expect(privateRealPath(platform)).toBe(platform)
+      })
+    },
+  )
 
-  test('rejects a folder that other users could replace, through a parent that they can write to', async () => {
-    await inSharedTemporaryDirectory(async (directory) => {
-      const installs = joinPath(directory, 'installs')
-      await mkdir(installs)
-      chmodSync(installs, 0o700)
+  test.skipIf(!homeFolderIsOpen)(
+    'rejects a folder that other users could change, through a parent that they can write to',
+    async () => {
+      await inOpenTemporaryDirectory(async (directory) => {
+        const installs = joinPath(directory, 'installs')
+        await mkdir(installs)
+        chmodSync(installs, 0o700)
 
-      for (const mode of [0o777, 0o775, 0o2775, 0o757]) {
-        chmodSync(directory, mode)
+        for (const mode of [0o777, 0o775, 0o2775, 0o757]) {
+          chmodSync(directory, mode)
+          expect(privateRealPath(installs)).toBeUndefined()
+        }
+        chmodSync(directory, 0o755)
+        expect(privateRealPath(installs)).toBe(installs)
+      })
+    },
+  )
+
+  test.skipIf(!homeFolderIsOpen)(
+    'rejects a parent that others can write to, also when its sticky bit stops them from removing folders',
+    async () => {
+      await inOpenTemporaryDirectory(async (directory) => {
+        const installs = joinPath(directory, 'installs')
+        await mkdir(installs)
+        chmodSync(installs, 0o700)
+
+        for (const mode of [0o1777, 0o1775]) {
+          chmodSync(directory, mode)
+          expect(privateRealPath(installs)).toBeUndefined()
+        }
+      })
+    },
+  )
+
+  test.skipIf(!tmpIsShared)(
+    'rejects a folder below one that everyone can write to, such as /tmp, even when only the user can open it',
+    async () => {
+      await inSharedTemporaryDirectory(async (directory) => {
+        const installs = joinPath(directory, 'installs')
+        await mkdir(installs)
+        chmodSync(directory, 0o700)
+        chmodSync(installs, 0o700)
+
+        expect(privateRealPath(directory)).toBeUndefined()
         expect(privateRealPath(installs)).toBeUndefined()
-      }
-      chmodSync(directory, 0o755)
-      expect(privateRealPath(installs)).toBe(installs)
-    })
-  })
+      })
+    },
+  )
 
-  test('accepts a parent that others can write to when its sticky bit stops them from replacing folders', async () => {
-    await inSharedTemporaryDirectory(async (directory) => {
-      const installs = joinPath(directory, 'installs')
-      await mkdir(installs)
-      chmodSync(installs, 0o700)
-      chmodSync(directory, 0o1777)
-
-      expect(privateRealPath(installs)).toBe(installs)
-    })
-  })
-
-  test('checks the real path of a symbolic link', async () => {
-    await inSharedTemporaryDirectory(async (directory) => {
+  test.skipIf(!homeFolderIsOpen)('checks the real path of a symbolic link', async () => {
+    await inOpenTemporaryDirectory(async (directory) => {
       const shared = joinPath(directory, 'shared')
       const installs = joinPath(shared, 'installs')
       const link = joinPath(directory, 'installs-link')
@@ -142,13 +240,13 @@ describe.skipIf(process.platform === 'win32')('privateRealPath', () => {
   })
 
   test('rejects a missing folder', async () => {
-    await inSharedTemporaryDirectory(async (directory) => {
+    await inOpenTemporaryDirectory(async (directory) => {
       expect(privateRealPath(joinPath(directory, 'missing'))).toBeUndefined()
     })
   })
 
-  test('checks the real folders above a folder whose name holds a backslash', async () => {
-    await inSharedTemporaryDirectory(async (directory) => {
+  test.skipIf(!homeFolderIsOpen)('checks the real folders above a folder whose name holds a backslash', async () => {
+    await inOpenTemporaryDirectory(async (directory) => {
       // `a\b` is one folder that others can write to, not `b` inside the closed folder `a`.
       const closed = `${directory}/a`
       const open = `${directory}/a\\b`
@@ -164,7 +262,7 @@ describe.skipIf(process.platform === 'win32')('privateRealPath', () => {
   })
 
   test('rejects a folder whose real path holds a backslash, which the paths inside it would read as a separator', async () => {
-    await inSharedTemporaryDirectory(async (directory) => {
+    await inOpenTemporaryDirectory(async (directory) => {
       const installs = `${directory}/a\\b`
       const link = joinPath(directory, 'installs-link')
       mkdirSync(installs)
@@ -206,6 +304,201 @@ describe('privateRealPath on Windows', () => {
   })
 })
 
+describe.skipIf(process.platform !== 'darwin' || !privateTemporaryDirectoriesAvailable)(
+  'privateRealPath with access control lists on macOS',
+  () => {
+    test('accepts a folder whose access control lists only deny rights, or only give the user rights', async () => {
+      await inPrivateTemporaryDirectory(async (directory) => {
+        const installs = joinPath(directory, 'installs')
+        await mkdir(installs)
+        const realInstalls = realpathSync.native(installs)
+        expect(privateRealPath(installs)).toBe(realInstalls)
+
+        try {
+          await addACLEntry(directory, 'everyone deny delete')
+          await addACLEntry(installs, 'everyone deny delete')
+          expect(privateRealPath(installs)).toBe(realInstalls)
+
+          await addACLEntry(installs, `user:${userInfo().username} allow add_file,add_subdirectory,delete_child`)
+          expect(privateRealPath(installs)).toBe(realInstalls)
+        } finally {
+          await removeACLs(directory, installs)
+        }
+      })
+    })
+
+    test('rejects a folder when an access control list lets another account write to it, or to a folder above it', async () => {
+      await inPrivateTemporaryDirectory(async (directory) => {
+        const installs = joinPath(directory, 'installs')
+        await mkdir(installs)
+
+        try {
+          await addACLEntry(installs, 'group:everyone allow write,add_file')
+          expect(privateRealPath(installs)).toBeUndefined()
+
+          await removeACLs(installs)
+          await addACLEntry(directory, 'group:everyone allow write,add_file')
+          expect(privateRealPath(installs)).toBeUndefined()
+        } finally {
+          await removeACLs(directory, installs)
+        }
+      })
+    })
+  },
+)
+
+describe.skipIf(process.platform !== 'darwin' || !homeFolderIsOpen)(
+  'privateRealPath with access control lists that let other accounts search folders on macOS',
+  () => {
+    test('checks the folders below a folder that only the user can open when another account can search it', async () => {
+      await inOpenTemporaryDirectory(async (directory) => {
+        // Given: a folder that its group can write to, inside one that only the user can open
+        const installs = joinPath(directory, 'installs')
+        const platform = joinPath(installs, 'darwin-arm64')
+        await mkdir(platform)
+        chmodSync(directory, 0o700)
+        chmodSync(installs, 0o775)
+        expect(privateRealPath(platform)).toBe(platform)
+
+        try {
+          // When: another account can search the folder that only the user can open
+          await addACLEntry(directory, 'group:everyone allow search')
+
+          // Then
+          expect(privateRealPath(platform)).toBeUndefined()
+
+          // When: only the user can open a folder below it
+          chmodSync(installs, 0o700)
+
+          // Then
+          expect(privateRealPath(platform)).toBe(platform)
+        } finally {
+          await removeACLs(directory)
+        }
+      })
+    })
+
+    test('accepts a folder below one that only the user can open, when another account can search a folder above that', async () => {
+      await inOpenTemporaryDirectory(async (directory) => {
+        // Given: a folder like the home folder, which its group can search anyway, above one that only the user can open
+        const library = joinPath(directory, 'Library')
+        const installs = joinPath(library, 'installs')
+        await mkdir(installs)
+        chmodSync(directory, 0o750)
+        chmodSync(library, 0o700)
+
+        try {
+          // When
+          await addACLEntry(directory, 'group:everyone allow search')
+
+          // Then
+          expect(privateRealPath(installs)).toBe(installs)
+        } finally {
+          await removeACLs(directory)
+        }
+      })
+    })
+  },
+)
+
+describe('aclAccounts', () => {
+  test('finds none in the entries that deny everyone the right to delete the folders of the home folder', () => {
+    expect(accountsAllowedToChange(listing(cacheFolderLines), 5)).toStrictEqual([])
+  })
+
+  test.each([
+    ['another account', ' 0: user:other allow add_file', 'user:other'],
+    ['a group', ' 0: group:staff allow list,add_file,search,delete_child', 'group:staff'],
+    ['everyone', ' 0: group:everyone allow writesecurity,chown', 'group:everyone'],
+    [
+      'an account without a name',
+      ' 0: 1A2B3C4D-5E6F-4A1B-8C2D-3E4F5A6B7C8D allow add_subdirectory',
+      '1A2B3C4D-5E6F-4A1B-8C2D-3E4F5A6B7C8D',
+    ],
+    [
+      'a group, in an inherited entry',
+      ' 0: group:staff inherited allow list,add_file,search,file_inherit,directory_inherit',
+      'group:staff',
+    ],
+  ])('finds the account that an entry allows to change a folder: %s', (_case, entry, account) => {
+    const lines = [...cacheFolderLines, cliFolderLine, entry]
+
+    expect(accountsAllowedToChange(listing(lines), 6)).toStrictEqual([account])
+  })
+
+  test("finds the user's own entries, inherited or not", () => {
+    const lines = [
+      ...cacheFolderLines,
+      cliFolderLine,
+      ' 0: user:dev allow add_file,add_subdirectory,delete_child',
+      ' 1: user:dev inherited allow list,add_file,search,file_inherit,directory_inherit',
+    ]
+
+    expect(accountsAllowedToChange(listing(lines), 6)).toStrictEqual(['user:dev', 'user:dev'])
+  })
+
+  test('finds none in entries that only deny rights or only allow reading and searching', () => {
+    const lines = [
+      ...cacheFolderLines,
+      cliFolderLine,
+      ' 0: group:staff deny add_file,delete_child',
+      ' 1: 1A2B3C4D-5E6F-4A1B-8C2D-3E4F5A6B7C8D allow search',
+      ' 2: group:everyone inherited allow list,search,readattr,readextattr,readsecurity,file_inherit',
+    ]
+
+    expect(accountsAllowedToChange(listing(lines), 6)).toStrictEqual([])
+  })
+
+  test('finds each account that an entry allows to change a folder, among several entries of several folders', () => {
+    const lines = [
+      ...cacheFolderLines.slice(0, 3),
+      ' 0: group:everyone deny delete',
+      ' 1: group:admin allow list,search,delete_child',
+      ...cacheFolderLines.slice(4),
+      cliFolderLine,
+      ' 0: group:everyone deny delete',
+      ' 1: user:dev allow add_file',
+      ' 2: user:other inherited allow list,writeattr,file_inherit',
+    ]
+
+    expect(accountsAllowedToChange(listing(lines), 6)).toStrictEqual(['group:admin', 'user:dev', 'user:other'])
+  })
+
+  test('finds, for each folder, the accounts that an entry allows to search it, but not to change it', () => {
+    const lines = [
+      ...cacheFolderLines.slice(0, 3),
+      ' 0: group:everyone deny delete',
+      ' 1: 1A2B3C4D-5E6F-4A1B-8C2D-3E4F5A6B7C8D allow search',
+      ...cacheFolderLines.slice(4),
+      cliFolderLine,
+      ' 0: group:staff inherited allow list,search,file_inherit,directory_inherit',
+      ' 1: user:dev allow search',
+      ' 2: group:everyone deny search',
+    ]
+
+    expect(aclAccounts(listing(lines), 6)).toStrictEqual([
+      {change: [], search: []},
+      {change: [], search: []},
+      {change: [], search: ['1A2B3C4D-5E6F-4A1B-8C2D-3E4F5A6B7C8D']},
+      {change: [], search: []},
+      {change: [], search: []},
+      {change: [], search: ['group:staff', 'user:dev']},
+    ])
+  })
+
+  test.each([
+    ['no output', ''],
+    ['an error', 'ls: /Users/dev/Library/Caches/shopify-cli-nodejs: No such file or directory\n'],
+    ['the usage of an ls without -e', 'usage: ls [-ABCFGHLOPRSTUWabcdfghiklmnopqrstuwx1%] [file ...]\n'],
+    ['fewer folders than were listed', listing(cacheFolderLines.slice(0, 4))],
+    ['an entry of an unknown kind', listing([...cacheFolderLines, cliFolderLine, ' 0: group:staff audit add_file'])],
+    ['a file instead of a folder', listing([...cacheFolderLines, '-rw-r--r--   1 dev  staff     0 Mar  4 05:06 file'])],
+    ['an entry before any folder', listing([' 0: group:staff allow add_file', ...cacheFolderLines])],
+  ])("reads nothing from %s, so the folders aren't trusted", (_case, output) => {
+    expect(accountsAllowedToChange(output, 5)).toBeUndefined()
+  })
+})
+
 describe('platformInstallsDirectory', () => {
   test('names the platform and the architecture', () => {
     expect(platformInstallsDirectory('/cache/installs', {platform: 'darwin', arch: 'x64'})).toBe(
@@ -239,6 +532,90 @@ describe('isPnpmInstallation', () => {
       await mkdir(installed)
 
       expect(isPnpmInstallation(installed)).toBe(false)
+    })
+  })
+})
+
+describe('isPnpmPath', () => {
+  test.each(pnpmPaths)('recognizes %s', (_case, path) => {
+    expect(isPnpmPath(path)).toBe(true)
+  })
+
+  test.each(otherPaths)('returns false for %s', (_case, path) => {
+    expect(isPnpmPath(path)).toBe(false)
+  })
+})
+
+describe('isBunPath', () => {
+  test.each(bunPaths)('recognizes %s', (_case, path) => {
+    expect(isBunPath(path)).toBe(true)
+  })
+
+  test.each([...pnpmPaths, ...otherPaths.filter(([name]) => name !== 'Bun')])('returns false for %s', (_case, path) => {
+    expect(isBunPath(path)).toBe(false)
+  })
+})
+
+describe('installationKind', () => {
+  test.each([
+    ['Nix', ['nix', 'store', 'a1b2c3-shopify-cli-5.2.0']],
+    ['Guix', ['gnu', 'store', 'a1b2c3-shopify-cli-5.2.0']],
+  ])("recognizes an installation in %s's store, also through a link", async (_store, storeFolders) => {
+    await inTemporaryDirectory(async (directory) => {
+      const installed = joinPath(directory, ...storeFolders, 'lib', 'node_modules', '@shopify', 'cli')
+      await mkdir(installed)
+      const link = joinPath(directory, 'profile-cli')
+      symlinkSync(installed, link, 'junction')
+
+      expect(installationKind(installed, {})).toBe('package-store')
+      expect(installationKind(link, {})).toBe('package-store')
+    })
+  })
+
+  test("recognizes a package in Bun's global folder, also through a link", async () => {
+    await inTemporaryDirectory(async (directory) => {
+      const installed = joinPath(directory, '.bun', 'install', 'global', 'node_modules', '@shopify', 'cli')
+      await mkdir(installed)
+      const link = joinPath(directory, 'linked-cli')
+      symlinkSync(installed, link, 'junction')
+
+      expect(installationKind(installed, {})).toBe('bun')
+      expect(installationKind(link, {})).toBe('bun')
+    })
+  })
+
+  test("recognizes Bun by the link in its bin folder that ran the CLI, when the package's real path doesn't show it", async () => {
+    await inTemporaryDirectory(async (directory) => {
+      const installed = joinPath(directory, 'node_modules', '@shopify', 'cli')
+      await mkdir(installed)
+
+      expect(installationKind(installed, {}, joinPath(directory, '.bun', 'bin', 'shopify'))).toBe('bun')
+      expect(installationKind(installed, {}, joinPath(directory, 'bin', 'shopify'))).toBeUndefined()
+    })
+  })
+
+  test("recognizes Homebrew by its formula's variable or its Cellar, and pnpm by its store", async () => {
+    await inTemporaryDirectory(async (directory) => {
+      const cellar = joinPath(directory, 'Cellar', 'shopify-cli', '5.2.0', 'libexec', 'lib', 'node_modules', '@shopify')
+      const store = joinPath(directory, 'global', '5', '.pnpm', '@shopify+cli@5.2.0', 'node_modules', '@shopify')
+      await mkdir(joinPath(cellar, 'cli'))
+      await mkdir(joinPath(store, 'cli'))
+
+      expect(installationKind(joinPath(directory, 'missing'), {SHOPIFY_HOMEBREW_FORMULA: 'shopify-cli'})).toBe(
+        'homebrew',
+      )
+      expect(installationKind(joinPath(cellar, 'cli'), {})).toBe(process.platform === 'win32' ? undefined : 'homebrew')
+      expect(installationKind(joinPath(store, 'cli'), {})).toBe('pnpm')
+    })
+  })
+
+  test('returns undefined for another installation, also in a folder whose name ends in store, or a missing one', async () => {
+    await inTemporaryDirectory(async (directory) => {
+      const installed = joinPath(directory, 'nixstore', 'lib', 'node_modules', '@shopify', 'cli')
+      await mkdir(installed)
+
+      expect(installationKind(installed, {})).toBeUndefined()
+      expect(installationKind(joinPath(directory, 'missing'), {})).toBeUndefined()
     })
   })
 })

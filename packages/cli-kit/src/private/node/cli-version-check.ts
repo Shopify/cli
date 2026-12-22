@@ -1,6 +1,8 @@
-import {cacheRetrieve, cacheStore} from './conf-store.js'
+import {cacheRetrieve, cacheStore, isRecent} from './conf-store.js'
 import {
+  cachedCLIExcludesRunningNode,
   cliNodeRangeCacheValue,
+  excludesRunningNode,
   getCachedCLINodeRange,
   getCachedCLIVersion,
   getCLINodeRangeCacheKey,
@@ -9,6 +11,7 @@ import {
   hasCachedCLINodeRange,
   resolveCLIRegistry,
   supportsRunningNode,
+  validNodeRange,
 } from './cli-version-cache.js'
 import {cliRegistryFetch, type CLIRegistryFetch} from './cli-registry-fetch.js'
 import {CLI_KIT_VERSION} from '../../public/common/version.js'
@@ -21,8 +24,13 @@ const currentMajorRange = `${new SemVer(CLI_KIT_VERSION).major}.x`
 interface CLIVersions {
   latest?: string
   currentMajor?: string
-  /** The Node range in the latest release's `engines`, when it declares one. */
+  /** The Node range in the latest release's `engines`, when it declares a valid one. */
   latestNodeRange?: string
+  /**
+   * Whether the Node range in the latest release's `engines`, valid or not, excludes the running Node, when it
+   * declares one.
+   */
+  latestExcludesRunningNode?: boolean
 }
 
 interface ReleaseMetadata {
@@ -51,6 +59,15 @@ export function getCachedLatestCLINodeRange(): string | undefined {
 }
 
 /**
+ * Whether the cached latest release excludes the running Node, decided on the Node range it declares, printable or not,
+ * when the version lookup cached one for it.
+ */
+export function cachedLatestCLIExcludesRunningNode(): boolean | undefined {
+  const latest = getCachedCLIVersion()
+  return latest ? cachedCLIExcludesRunningNode(latest) : undefined
+}
+
+/**
  * Whether the version lookup cached the Node range of the cached latest release, including that it declares none, so
  * its `engines` can be checked against the running Node.
  */
@@ -71,11 +88,16 @@ export async function checkForCLIVersions({includeCurrentMajor = true, refresh =
     // A refresh, for a command about to install the result, skips the cache and the failure backoff. A latest version
     // that another lookup cached comes without its Node range, which a manual upgrade needs.
     if (!refresh && latest && hasCachedCLINodeRange(latest, registry) && (!includeCurrentMajor || currentMajor)) {
-      return {latest, currentMajor, latestNodeRange: getCachedCLINodeRange(latest, registry)}
+      return {
+        latest,
+        currentMajor,
+        latestNodeRange: getCachedCLINodeRange(latest, registry),
+        latestExcludesRunningNode: cachedCLIExcludesRunningNode(latest, registry),
+      }
     }
 
     const failure = cacheRetrieve(`${lookupKey}-lookup-failure`)
-    if (!refresh && failure && Date.now() - failure.timestamp < failureBackoffMs) return {}
+    if (!refresh && failure && isRecent(failure.timestamp, failureBackoffMs)) return {}
 
     const lookup = fetchAndCacheVersions(registry)
       .catch(() => ({}))
@@ -97,12 +119,18 @@ async function fetchAndCacheVersions(registry: string): Promise<CLIVersions> {
   const failureCacheKey = `${currentMajorCacheKey}-lookup-failure` as const
   try {
     const fetchFromRegistry = await cliRegistryFetch(registry)
-    const {latest, currentMajor, latestNodeRange} =
+    const versions =
       (await versionsFromLatestRelease(fetchFromRegistry)) ?? (await versionsFromPackageMetadata(fetchFromRegistry))
+    const {latest, currentMajor, latestNodeRange: declaredNodeRange} = versions
     cacheStore(latestCacheKey, latest)
-    cacheStore(getCLINodeRangeCacheKey(registry), cliNodeRangeCacheValue(latest, latestNodeRange))
+    cacheStore(getCLINodeRangeCacheKey(registry), cliNodeRangeCacheValue(latest, declaredNodeRange))
     cacheStore(currentMajorCacheKey, currentMajor)
-    return {latest, currentMajor, latestNodeRange}
+    return {
+      latest,
+      currentMajor,
+      latestNodeRange: validNodeRange(declaredNodeRange),
+      latestExcludesRunningNode: excludesRunningNode(declaredNodeRange),
+    }
     // eslint-disable-next-line no-catch-all/no-catch-all
   } catch {
     outputDebug('Skipping the CLI version lookup after a registry or cache failure.')

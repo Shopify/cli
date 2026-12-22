@@ -1,5 +1,5 @@
 import {autoUpgradeIfNeeded, hook} from './postrun.js'
-import {mockAndCaptureOutput} from '../testing/output.js'
+import {mockAndCaptureOutput, withCapturedStandardStreams} from '../testing/output.js'
 import {
   getOutputUpdateCLIReminder,
   hasBlockingAutoUpgradeNotification,
@@ -7,14 +7,23 @@ import {
   versionToAutoUpgrade,
   warnIfUpgradeAvailable,
 } from '../upgrade.js'
-import {isMajorVersionChange, availableHomebrewCLIVersion} from '../version.js'
+import {isMajorVersionChange, availableHomebrewCLIVersion, globalCLIVersion} from '../version.js'
 import {inferPackageManagerForGlobalCLI, getHomebrewCLIFormula, currentProcessIsGlobal} from '../is-global.js'
 import {addPublicMetadata} from '../metadata.js'
+import {ExternalError} from '../error.js'
 import {reportAnalyticsEvent} from '../analytics.js'
 import {sendErrorToBugsnag} from '../error-handler.js'
+import {inTemporaryDirectory} from '../fs.js'
+import {LocalStorage} from '../local-storage.js'
+import {exec} from '../system.js'
+import {outputResult, outputWarn, unstyled} from '../output.js'
+import {commandEventOutputSchema, runWithCommandEventsForCommand} from '../command-events.js'
 import {CLI_KIT_VERSION} from '../../common/version.js'
-import {runAtMinimumInterval} from '../../../private/node/conf-store.js'
+import {runAtMinimumInterval, type ConfSchema} from '../../../private/node/conf-store.js'
+import {autoUpgradeNoticeKey, upgradeNoticeInterval, upgradeNoticeKey} from '../../../private/node/constants.js'
 import {runsFromPackageRunner} from '../../../private/node/cli-install.js'
+import {AnonymousErrorReport} from '../../../private/node/analytics/anonymous-error-report.js'
+import {recordJsonOutputChoice} from '../../../private/node/json-output-choice.js'
 import {SemVer} from 'semver'
 import {describe, expect, test, vi, beforeEach, afterEach} from 'vitest'
 
@@ -36,8 +45,14 @@ vi.mock('../version.js', async (importOriginal) => {
     ...actual,
     isMajorVersionChange: vi.fn(),
     availableHomebrewCLIVersion: vi.fn(),
+    globalCLIVersion: vi.fn(),
   }
 })
+
+vi.mock('../system.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../system.js')>()),
+  exec: vi.fn(),
+}))
 
 vi.mock('../is-global.js', async (importOriginal) => {
   const actual: any = await importOriginal()
@@ -86,11 +101,14 @@ vi.mock('../../../private/node/conf-store.js', async (importOriginal) => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllEnvs()
   mockAndCaptureOutput().clear()
   vi.mocked(addPublicMetadata).mockClear()
   vi.mocked(reportAnalyticsEvent).mockClear()
   vi.mocked(hasBlockingAutoUpgradeNotification).mockResolvedValue(false)
+  // A command's choice of JSON output holds for the rest of the process.
+  delete (globalThis as {[key: symbol]: unknown})[Symbol.for('shopify.cli.json-output')]
 })
 
 describe('postrun hook', () => {
@@ -178,7 +196,7 @@ describe('autoUpgradeIfNeeded', () => {
     expect(outputMock.warn()).toMatch(installReminder)
   })
 
-  test('reports a failed upgrade', async () => {
+  test('reports a failed upgrade anonymously, with the package manager', async () => {
     vi.mocked(versionToAutoUpgrade).mockReturnValue('3.91.0')
     vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
     vi.mocked(runCLIUpgrade).mockRejectedValue(new Error('upgrade failed'))
@@ -186,10 +204,115 @@ describe('autoUpgradeIfNeeded', () => {
 
     await autoUpgradeIfNeeded()
 
-    expect(sendErrorToBugsnag).toHaveBeenCalledWith(
-      expect.objectContaining({message: 'Auto-upgrade failed: Error: upgrade failed', packageManager: 'npm'}),
-      'unexpected_error',
-    )
+    expect(sendErrorToBugsnag).toHaveBeenCalledOnce()
+    const [reported, exitMode] = vi.mocked(sendErrorToBugsnag).mock.calls[0]!
+    expect(reported).toBeInstanceOf(AnonymousErrorReport)
+    expect(reported).toMatchObject({message: 'Auto-upgrade failed', details: {package_manager: 'npm'}})
+    expect(exitMode).toEqual('unexpected_error')
+  })
+
+  test('reports the code of a system error that failed the upgrade, without its message', async () => {
+    vi.mocked(versionToAutoUpgrade).mockReturnValue('3.91.0')
+    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+    const failure = Object.assign(new Error("EACCES: permission denied, mkdir '/home/someone/.npm-global/lib'"), {
+      code: 'EACCES',
+    })
+    vi.mocked(runCLIUpgrade).mockRejectedValue(failure)
+    vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('upgrade reminder')
+
+    await autoUpgradeIfNeeded()
+
+    const [reported] = vi.mocked(sendErrorToBugsnag).mock.calls[0]!
+    expect(reported).toMatchObject({
+      message: 'Auto-upgrade failed',
+      details: {package_manager: 'npm', error_code: 'EACCES'},
+    })
+  })
+
+  test('skips the fallback reminder when the command chose JSON output, and still reports the failure', async () => {
+    recordJsonOutputChoice()
+    vi.mocked(versionToAutoUpgrade).mockReturnValue('3.91.0')
+    vi.mocked(runCLIUpgrade).mockRejectedValue(new Error('upgrade failed'))
+    vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('upgrade reminder')
+
+    await autoUpgradeIfNeeded()
+
+    expect(mockAndCaptureOutput().warn()).toBe('')
+    expect(mockAndCaptureOutput().debug()).toContain('Auto-upgrade failed: Error: upgrade failed')
+    expect(sendErrorToBugsnag).toHaveBeenCalledOnce()
+  })
+
+  describe('a successful upgrade', () => {
+    /**
+     * Sets up the real upgrade to the next minor version, with a stand-in npm that prints its progress to stdout. The
+     * stand-in is a real process. Streams that the CLI lets it inherit are the CLI's own stdout and stderr, which the
+     * test captures.
+     *
+     * @returns The version that the upgrade installs.
+     */
+    async function setUpUpgrade(): Promise<string> {
+      const version = new SemVer(CLI_KIT_VERSION).inc('minor').version
+      const upgrade = await vi.importActual<typeof import('../upgrade.js')>('../upgrade.js')
+      const system = await vi.importActual<typeof import('../system.js')>('../system.js')
+      // Tests run with the variable that marks a development build, which doesn't upgrade itself.
+      vi.stubEnv('SHOPIFY_CLI_ENV', undefined)
+      vi.mocked(runCLIUpgrade).mockImplementation(upgrade.runCLIUpgrade)
+      vi.mocked(versionToAutoUpgrade).mockReturnValue(version)
+      vi.mocked(isMajorVersionChange).mockReturnValue(false)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+      vi.mocked(globalCLIVersion).mockResolvedValue(version)
+      vi.mocked(exec).mockImplementation(async (_command, _args, options) => {
+        const inherited = options?.stdio === 'inherit'
+        await system.exec(process.execPath, ['-e', "process.stdout.write('added 1 package\\n')"], {
+          stdout: inherited ? process.stdout : options?.stdout,
+          stderr: inherited ? process.stderr : options?.stderr,
+        })
+      })
+      return version
+    }
+
+    test('keeps the JSON result alone on stdout when the command chose JSON output', async () => {
+      const version = await setUpUpgrade()
+
+      await withCapturedStandardStreams(async ({stdout, stderr}) => {
+        // As in the CLI, the hook runs in the scope that the arguments select, which is text for `-o json`.
+        await runWithCommandEventsForCommand(['-o', 'json'], async () => {
+          recordJsonOutputChoice()
+          outputResult(JSON.stringify({valid: true}))
+          await autoUpgradeIfNeeded()
+        })
+
+        expect(JSON.parse(stdout())).toEqual({valid: true})
+        const events = stderr()
+          .trim()
+          .split('\n')
+          .map((line) => commandEventOutputSchema.validate(JSON.parse(line)))
+        expect(events).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              type: 'diagnostic',
+              message: expect.stringContaining(`(${CLI_KIT_VERSION} → ${version})`),
+            }),
+            expect.objectContaining({type: 'diagnostic', message: 'added 1 package\n'}),
+            expect.objectContaining({
+              type: 'diagnostic',
+              message: expect.stringContaining(`You're now on version ${version}.`),
+            }),
+          ]),
+        )
+      })
+    })
+
+    test('leaves the package manager on the terminal when the command chose text output', async () => {
+      const version = await setUpUpgrade()
+
+      await withCapturedStandardStreams(async ({stdout, stderr}) => {
+        await runWithCommandEventsForCommand(['-o', 'text'], () => autoUpgradeIfNeeded())
+
+        expect(stdout()).toBe('added 1 package\n')
+        expect(unstyled(stderr())).toContain(`You're now on version ${version}.`)
+      })
+    })
   })
 
   test("skips a project's local CLI without using up the daily upgrade attempt", async () => {
@@ -244,7 +367,7 @@ describe('autoUpgradeIfNeeded', () => {
     })
 
     test.each(['shopify-cli', `shopify-cli@${new SemVer(CLI_KIT_VERSION).major}`])(
-      'shows the new-major notice for the %s formula at most once a week',
+      "shows the new-major notice for the %s formula in the slot of the upgrade attempt's notices",
       async (formula) => {
         vi.mocked(getHomebrewCLIFormula).mockReturnValue(formula)
         vi.mocked(availableHomebrewCLIVersion).mockResolvedValue(new SemVer(CLI_KIT_VERSION).inc('major').version)
@@ -252,12 +375,54 @@ describe('autoUpgradeIfNeeded', () => {
 
         await autoUpgradeIfNeeded()
 
-        expect(runAtMinimumInterval).toHaveBeenCalledWith('homebrew-major-reminder', {days: 7}, expect.any(Function))
+        expect(runAtMinimumInterval).toHaveBeenCalledWith(
+          autoUpgradeNoticeKey,
+          upgradeNoticeInterval,
+          expect.any(Function),
+        )
         expect(mockAndCaptureOutput().warn()).not.toBe('')
       },
     )
 
-    test('skips the new-major notice while its weekly interval runs, and still skips the upgrade', async () => {
+    test('shows the new-major notice after the reminder on the same day, each at most once per interval', async () => {
+      await inTemporaryDirectory(async (directory) => {
+        const storage = new LocalStorage<ConfSchema>({cwd: directory})
+        const {runAtMinimumInterval: actualRunAtMinimumInterval, timeIntervalToMilliseconds} = await vi.importActual<
+          typeof import('../../../private/node/conf-store.js')
+        >('../../../private/node/conf-store.js')
+        vi.mocked(runAtMinimumInterval).mockImplementation((key, interval, task) =>
+          actualRunAtMinimumInterval(key, interval, task, storage),
+        )
+        vi.mocked(warnIfUpgradeAvailable).mockImplementation(async () => {
+          await runAtMinimumInterval(upgradeNoticeKey, upgradeNoticeInterval, async () =>
+            outputWarn('Release reminder'),
+          )
+        })
+        vi.mocked(availableHomebrewCLIVersion).mockResolvedValue(new SemVer(CLI_KIT_VERSION).inc('major').version)
+        // Every command attempts the upgrade, so only the notice's own slot can hold the notice back.
+        vi.stubEnv('SHOPIFY_CLI_FORCE_AUTO_UPGRADE', '1')
+        const interval = timeIntervalToMilliseconds(upgradeNoticeInterval)
+        const start = new Date('2026-01-01T00:00:00Z').getTime()
+        vi.useFakeTimers({toFake: ['Date']})
+        const warningsAt = async (time: number) => {
+          vi.setSystemTime(time)
+          mockAndCaptureOutput().clear()
+          await autoUpgradeIfNeeded()
+          return mockAndCaptureOutput().warn()
+        }
+        const reminderAndNotice = [
+          'Release reminder',
+          expect.stringContaining(`brew install shopify-cli@${new SemVer(CLI_KIT_VERSION).major}`),
+        ]
+
+        expect((await warningsAt(start)).split('\n')).toEqual(reminderAndNotice)
+        await expect(warningsAt(start + interval - 1)).resolves.toBe('')
+        expect((await warningsAt(start + interval)).split('\n')).toEqual(reminderAndNotice)
+        expect(runCLIUpgrade).not.toHaveBeenCalled()
+      })
+    })
+
+    test('skips the new-major notice while its interval runs, and still skips the upgrade', async () => {
       vi.mocked(availableHomebrewCLIVersion).mockResolvedValue(new SemVer(CLI_KIT_VERSION).inc('major').version)
       vi.mocked(runAtMinimumInterval).mockImplementation(async (key, _interval, task) => {
         if (key !== 'auto-upgrade') return false
@@ -281,14 +446,21 @@ describe('autoUpgradeIfNeeded', () => {
       await autoUpgradeIfNeeded()
 
       expect(mockAndCaptureOutput().warn()).toBe('')
-      expect(runAtMinimumInterval).not.toHaveBeenCalledWith(
-        'homebrew-major-reminder',
-        expect.anything(),
-        expect.anything(),
-      )
+      expect(runAtMinimumInterval).not.toHaveBeenCalledWith(autoUpgradeNoticeKey, expect.anything(), expect.anything())
       expect(runCLIUpgrade).not.toHaveBeenCalled()
       const calls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
       expect(calls).toContainEqual({env_auto_upgrade_skipped_reason: 'major_version'})
+    })
+
+    test('skips the new-major notice when the command chose JSON output without --json', async () => {
+      recordJsonOutputChoice()
+      vi.mocked(availableHomebrewCLIVersion).mockResolvedValue(new SemVer(CLI_KIT_VERSION).inc('major').version)
+      vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('Major version available')
+
+      await autoUpgradeIfNeeded()
+
+      expect(mockAndCaptureOutput().warn()).toBe('')
+      expect(runCLIUpgrade).not.toHaveBeenCalled()
     })
 
     test('rejects an unexpected major from a versioned formula', async () => {
@@ -325,6 +497,28 @@ describe('autoUpgradeIfNeeded', () => {
       await autoUpgradeIfNeeded()
 
       expect(getOutputUpdateCLIReminder).toHaveBeenCalledWith(availableVersion)
+    })
+
+    test('reports a failed upgrade without the command that failed, which can name a private tap', async () => {
+      const outputMock = mockAndCaptureOutput()
+      vi.mocked(availableHomebrewCLIVersion).mockResolvedValue(new SemVer(CLI_KIT_VERSION).inc('minor').version)
+      // The package manager's error names the command and its arguments, such as the formula of a private tap.
+      const formula = 'example-org/private-tap/shopify-cli'
+      vi.mocked(runCLIUpgrade).mockRejectedValue(
+        new ExternalError(`Command failed with exit code 1: brew upgrade ${formula}`, 'brew', ['upgrade', formula]),
+      )
+      vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('Upgrade reminder')
+
+      await autoUpgradeIfNeeded()
+
+      expect(sendErrorToBugsnag).toHaveBeenCalledOnce()
+      const [reported] = vi.mocked(sendErrorToBugsnag).mock.calls[0]!
+      expect(reported).toBeInstanceOf(AnonymousErrorReport)
+      const {message, details, stack} = reported as AnonymousErrorReport
+      expect(message).toEqual('Auto-upgrade failed')
+      expect(details).toEqual({package_manager: 'homebrew'})
+      expect(stack).not.toMatch(/example-org|private-tap/)
+      expect(outputMock.debug()).toContain(`brew upgrade ${formula}`)
     })
 
     test('skips the upgrade when the formula version is unavailable', async () => {
@@ -381,18 +575,18 @@ describe('autoUpgradeIfNeeded', () => {
     expect(outputMock.warn()).toMatch(installReminder)
   })
 
-  test('shows the major notice at most once a week', async () => {
+  test("shows the major notice in the slot of the upgrade attempt's notices", async () => {
     vi.mocked(versionToAutoUpgrade).mockReturnValue('4.0.0')
     vi.mocked(isMajorVersionChange).mockReturnValue(true)
     vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('Major version available')
 
     await autoUpgradeIfNeeded()
 
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('major-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(autoUpgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
     expect(mockAndCaptureOutput().warn()).toBe('Major version available')
   })
 
-  test('skips the major notice while its weekly interval runs', async () => {
+  test('skips the major notice while its interval runs', async () => {
     vi.mocked(versionToAutoUpgrade).mockReturnValue('4.0.0')
     vi.mocked(isMajorVersionChange).mockReturnValue(true)
     vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('Major version available')
@@ -417,14 +611,22 @@ describe('autoUpgradeIfNeeded', () => {
     await autoUpgradeIfNeeded()
 
     expect(mockAndCaptureOutput().warn()).toBe('')
-    expect(runAtMinimumInterval).not.toHaveBeenCalledWith(
-      'major-upgrade-reminder',
-      expect.anything(),
-      expect.anything(),
-    )
+    expect(runAtMinimumInterval).not.toHaveBeenCalledWith(autoUpgradeNoticeKey, expect.anything(), expect.anything())
     expect(runCLIUpgrade).not.toHaveBeenCalled()
     const calls = vi.mocked(addPublicMetadata).mock.calls.map((call) => call[0]())
     expect(calls).toContainEqual({env_auto_upgrade_skipped_reason: 'major_version'})
+  })
+
+  test('skips the major notice when the command chose JSON output without --json', async () => {
+    recordJsonOutputChoice()
+    vi.mocked(versionToAutoUpgrade).mockReturnValue('4.0.0')
+    vi.mocked(isMajorVersionChange).mockReturnValue(true)
+    vi.mocked(getOutputUpdateCLIReminder).mockReturnValue('Major version available')
+
+    await autoUpgradeIfNeeded()
+
+    expect(mockAndCaptureOutput().warn()).toBe('')
+    expect(runCLIUpgrade).not.toHaveBeenCalled()
   })
 
   test('records skipped_reason for major version bump', async () => {

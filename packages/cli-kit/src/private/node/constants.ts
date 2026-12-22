@@ -1,17 +1,27 @@
-import {basename, isAbsolutePath, joinPath} from '../../public/node/path.js'
+import {basename, joinPath} from '../../public/node/path.js'
 import envPaths from 'env-paths'
 import {homedir} from 'os'
+// eslint-disable-next-line no-restricted-imports -- Whether a path is absolute follows the system's own rules, under which `C:\cache` is relative on POSIX.
+import {posix, win32} from 'node:path'
 
 const identifier = 'shopify-cli'
 
-// XDG base directories must be absolute, and the CLI ignores a relative one: it would point into the folder that the
-// CLI runs in, where a checkout could supply the binaries that the CLI caches and runs.
-const cacheFolder = () => {
+/**
+ * The CLI's cache folder. XDG base directories must be absolute, and the CLI ignores a relative one: it would point
+ * into the folder that the CLI runs in, where a checkout could supply the binaries that the CLI caches and runs. Other
+ * programs keep their caches in XDG_CACHE_HOME too, so the CLI's cache is the folder that env-paths names for it there,
+ * as on Linux.
+ *
+ * @param platform - The operating system, whose rules decide whether a path is absolute.
+ * @returns The folder.
+ */
+export const cacheFolder = (platform: NodeJS.Platform = process.platform): string => {
+  const {isAbsolute} = platform === 'win32' ? win32 : posix
   const xdgCacheHome = process.env.XDG_CACHE_HOME
-  if (xdgCacheHome && isAbsolutePath(xdgCacheHome)) return xdgCacheHome
+  if (xdgCacheHome && isAbsolute(xdgCacheHome)) return joinPath(xdgCacheHome, `${identifier}-nodejs`)
   const cache = envPaths(identifier).cache
   // On Linux, env-paths builds the folder from XDG_CACHE_HOME too, so it's relative when that is.
-  return isAbsolutePath(cache) ? cache : joinPath(homedir(), '.cache', basename(cache))
+  return isAbsolute(cache) ? cache : joinPath(homedir(), '.cache', basename(cache))
 }
 
 export const logsFolder = () => {
@@ -92,6 +102,22 @@ export const sessionConstants = {
 export const bugsnagApiKey = '9e1e6889176fd0c795d5c659225e0fae'
 
 export const reportingRateLimit = {limit: 300, timeout: {days: 1}}
+
+/**
+ * The slot that upgrade notices and reminders share, so a user sees at most one of them per `upgradeNoticeInterval`.
+ * Earlier releases used this key for their notices too, so a notice that one of them showed still counts after an
+ * upgrade.
+ */
+export const upgradeNoticeKey = 'warn-on-available-upgrade'
+
+/**
+ * The notices that the automatic upgrade shows when it skips a new major, such as how to keep the current major with
+ * Homebrew, have a slot of their own, so the reminders shown before the attempt don't hide them.
+ */
+export const autoUpgradeNoticeKey = 'auto-upgrade-notice'
+
+/** The minimum time between two notices in the same slot. */
+export const upgradeNoticeInterval = {days: 1}
 
 export const themeKitAccessDomain =
   process.env[environmentVariables.themeKitAccessDomain] ?? defaultThemeKitAccessDomain

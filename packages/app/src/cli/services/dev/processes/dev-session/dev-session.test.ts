@@ -24,6 +24,7 @@ test('preserves the MFA error and its recovery guidance when preparing a dev ses
       storeFqdn: 'test.myshopify.com',
       apiKey: 'test-api-key',
       url: 'https://test.dev',
+      extensionServerKey: 'server-key',
       organizationId: 'org123',
       appId: 'app123',
       appPreviewURL: 'https://test.preview.url',

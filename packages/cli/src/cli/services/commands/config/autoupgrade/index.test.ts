@@ -6,25 +6,12 @@ import {
 } from './index.js'
 import * as upgrade from '@shopify/cli-kit/node/upgrade'
 import {LocalStorage} from '@shopify/cli-kit/node/local-storage'
-import {
-  chmod,
-  fileExists,
-  inTemporaryDirectory,
-  mkdir,
-  readFile,
-  removeFileSync,
-  writeFile,
-} from '@shopify/cli-kit/node/fs'
+import {chmod, fileExists, inTemporaryDirectory, mkdir, readFile, writeFile} from '@shopify/cli-kit/node/fs'
 import {joinPath} from '@shopify/cli-kit/node/path'
 import {AbortError} from '@shopify/cli-kit/node/error'
 import {mockAndCaptureOutput} from '@shopify/cli-kit/node/testing/output'
 import {afterEach, expect, test, vi} from 'vitest'
-import {symlinkSync} from 'node:fs'
-
-vi.mock('@shopify/cli-kit/node/fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@shopify/cli-kit/node/fs')>()
-  return {...actual, removeFileSync: vi.fn(actual.removeFileSync)}
-})
+import {statSync, symlinkSync} from 'node:fs'
 
 afterEach(() => {
   mockAndCaptureOutput().clear()
@@ -84,22 +71,67 @@ test("reports auto-upgrade off while the launcher's file turns it off", async ()
   })
 })
 
-test("keeps auto-upgrade off when the launcher's file can't be removed", async () => {
-  await inTemporaryDirectory(async (directory) => {
-    const storage = storePreferenceIn(directory)
-    const installsRoot = joinPath(directory, 'installs')
-    configureAutoUpgrade(false, installsRoot)
-    // For example, the folder of installed versions became read-only.
-    vi.mocked(removeFileSync).mockImplementation(() => {
-      throw Object.assign(new Error('EACCES: permission denied'), {code: 'EACCES'})
+// Windows doesn't make a folder read-only with its mode, and root writes to read-only folders.
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  "keeps auto-upgrade off, and says why, when the launcher's file can't be removed",
+  async () => {
+    await inTemporaryDirectory(async (directory) => {
+      const storage = storePreferenceIn(directory)
+      const installsRoot = joinPath(directory, 'installs')
+      configureAutoUpgrade(false, installsRoot)
+      // For example, the folder of installed versions became read-only.
+      await chmod(installsRoot, 0o500)
+      try {
+        const turnOn = () => configureAutoUpgrade(true, installsRoot)
+
+        // An AbortError, because a folder the user can't write to is a problem with the machine, not a bug.
+        expect(turnOn).toThrow(AbortError)
+        expect(turnOn).toThrow("Couldn't turn on auto-upgrade for the launcher: EACCES")
+        expect(getAutoUpgradeStatus(installsRoot)).toEqual({enabled: false})
+        expect(storage.get('autoUpgradeEnabled')).toBe(false)
+      } finally {
+        await chmod(installsRoot, 0o700)
+      }
     })
+  },
+)
 
-    expect(() => configureAutoUpgrade(true, installsRoot)).toThrow('EACCES')
+test.each([
+  ['the folder of installed versions', ['installs']],
+  ['a folder above it', ['cache', 'installs']],
+])(
+  "says why it couldn't turn auto-upgrade off when a file is where %s goes",
+  async (_where, [blockedFolder, ...insideIt]) => {
+    await inTemporaryDirectory(async (directory) => {
+      vi.spyOn(upgrade, 'setAutoUpgradeEnabled').mockImplementation(() => {})
+      await writeFile(joinPath(directory, blockedFolder!), '')
+      const installsRoot = joinPath(directory, blockedFolder!, ...insideIt)
 
-    expect(getAutoUpgradeStatus(installsRoot)).toEqual({enabled: false})
-    expect(storage.get('autoUpgradeEnabled')).toBe(false)
-  })
-})
+      const turnOff = () => configureAutoUpgrade(false, installsRoot)
+
+      expect(turnOff).toThrow(AbortError)
+      expect(turnOff).toThrow("Couldn't turn off auto-upgrade for the launcher: ")
+    })
+  },
+)
+
+// Windows doesn't keep these permissions in a folder's mode.
+test.skipIf(process.platform === 'win32')(
+  'creates the folders it needs so that only the user can open them, whatever the umask',
+  async () => {
+    await inTemporaryDirectory(async (directory) => {
+      vi.spyOn(upgrade, 'setAutoUpgradeEnabled').mockImplementation(() => {})
+      const cache = joinPath(directory, 'cache')
+      const installsRoot = joinPath(cache, 'shopify-cli-nodejs', 'installs')
+
+      configureAutoUpgrade(false, installsRoot)
+
+      for (const folder of [cache, joinPath(cache, 'shopify-cli-nodejs'), installsRoot]) {
+        expect({folder, otherUsers: statSync(folder).mode & 0o077}).toEqual({folder, otherUsers: 0})
+      }
+    })
+  },
+)
 
 test.skipIf(process.platform === 'win32')(
   "doesn't write through a link that someone else put where the auto-upgrade-off file goes",
@@ -121,20 +153,28 @@ test.skipIf(process.platform === 'win32')(
 
 // Windows doesn't make a folder read-only with its mode, and root writes to read-only folders.
 test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-  "says why it couldn't create the auto-upgrade-off file, instead of saying the path isn't a file",
+  "keeps auto-upgrade on, and says why, when the launcher's file can't be created",
   async () => {
     await inTemporaryDirectory(async (directory) => {
-      vi.spyOn(upgrade, 'setAutoUpgradeEnabled').mockImplementation(() => {})
+      const storage = storePreferenceIn(directory)
+      storage.set('autoUpgradeEnabled', true)
       const installsRoot = joinPath(directory, 'installs')
       await mkdir(installsRoot)
+      // For example, the folder of installed versions is read-only.
       await chmod(installsRoot, 0o500)
       try {
         const turnOff = () => configureAutoUpgrade(false, installsRoot)
+        const offFile = joinPath(installsRoot, 'auto-upgrade-off')
 
         // An AbortError, because a folder the user can't write to is a problem with the machine, not a bug.
         expect(turnOff).toThrow(AbortError)
-        expect(turnOff).toThrow(`EACCES: permission denied, open '${joinPath(installsRoot, 'auto-upgrade-off')}'`)
+        expect(turnOff).toThrow(
+          `Couldn't turn off auto-upgrade for the launcher: EACCES: permission denied, open '${offFile}'`,
+        )
         expect(turnOff).not.toThrow("isn't a file")
+        // Without the file, the launcher can still run newer copies, so `status` still says on.
+        expect(getAutoUpgradeStatus(installsRoot)).toEqual({enabled: true})
+        expect(storage.get('autoUpgradeEnabled')).toBe(true)
       } finally {
         await chmod(installsRoot, 0o700)
       }
@@ -142,13 +182,15 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
   },
 )
 
-test('propagates a configuration write failure', () => {
-  const error = new Error('Cannot save auto-upgrade preference.')
-  vi.spyOn(upgrade, 'setAutoUpgradeEnabled').mockImplementation(() => {
-    throw error
-  })
+test('propagates a configuration write failure', async () => {
+  await inTemporaryDirectory(async (directory) => {
+    const error = new Error('Cannot save auto-upgrade preference.')
+    vi.spyOn(upgrade, 'setAutoUpgradeEnabled').mockImplementation(() => {
+      throw error
+    })
 
-  expect(() => configureAutoUpgrade(false, '/unused/installs')).toThrow(error)
+    expect(() => configureAutoUpgrade(false, joinPath(directory, 'installs'))).toThrow(error)
+  })
 })
 
 test('propagates a configuration read failure', () => {
@@ -172,6 +214,26 @@ test("restores the launcher's file while auto-upgrade is off, when the launcher 
     expect(getAutoUpgradeStatus(installsRoot)).toEqual({enabled: false})
   })
 })
+
+// Windows doesn't keep these permissions in a folder's mode.
+test.skipIf(process.platform === 'win32')(
+  "creates the folders of the launcher's file so that only the user can open them when it restores the file",
+  async () => {
+    await inTemporaryDirectory(async (directory) => {
+      const storage = storePreferenceIn(directory)
+      storage.set('autoUpgradeEnabled', false)
+      const cache = joinPath(directory, 'cache')
+      const installsRoot = joinPath(cache, 'installs')
+
+      restoreAutoUpgradeOffFile(installsRoot)
+
+      await expect(fileExists(joinPath(installsRoot, 'auto-upgrade-off'))).resolves.toBe(true)
+      for (const folder of [cache, installsRoot]) {
+        expect({folder, otherUsers: statSync(folder).mode & 0o077}).toEqual({folder, otherUsers: 0})
+      }
+    })
+  },
+)
 
 test("leaves the launcher's folder alone while auto-upgrade is on", async () => {
   await inTemporaryDirectory(async (directory) => {

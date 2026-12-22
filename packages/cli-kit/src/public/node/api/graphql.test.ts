@@ -625,6 +625,16 @@ describe('sanitizeVariables', () => {
     expect(parsed.serialized_script).toBe('*****')
   })
 
+  test('masks the websocket URL of a dev session', () => {
+    const variables = {appId: '123', websocketUrl: 'wss://example.com/extensions/abc123'}
+
+    const result = debugRequest.sanitizeVariables(variables)
+    const parsed = JSON.parse(result)
+
+    expect(parsed.websocketUrl).toBe('*****')
+    expect(parsed.appId).toBe('123')
+  })
+
   test('masks sensitive data in deeply nested objects', () => {
     const variables = {
       level1: {

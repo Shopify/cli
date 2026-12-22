@@ -1,5 +1,12 @@
-import {recordMetrics} from './otel-metrics.js'
+import {CliOtelService, recordMetrics} from './otel-metrics.js'
 import {mockAndCaptureOutput} from '../../public/node/testing/output.js'
+import {
+  AggregationTemporality,
+  DataPointType,
+  InMemoryMetricExporter,
+  MeterProvider,
+  PeriodicExportingMetricReader,
+} from '@opentelemetry/sdk-metrics'
 import {describe, expect, test, vi} from 'vitest'
 
 describe('otel-metrics', () => {
@@ -91,5 +98,58 @@ describe('otel-metrics', () => {
     resolveFlush()
     await recording
     expect(metricsRecorded).toBe(true)
+  })
+
+  test('exports duration and elapsed metrics as exponential histograms', async () => {
+    const exporter = new InMemoryMetricExporter(AggregationTemporality.DELTA)
+    const meterProvider = new MeterProvider({
+      readers: [
+        new PeriodicExportingMetricReader({
+          exporter,
+          exportIntervalMillis: 60_000,
+        }),
+      ],
+    })
+
+    let otelService: CliOtelService | undefined
+    try {
+      await recordMetrics(
+        {
+          skipMetricAnalytics: false,
+          cliVersion: '4.6.0',
+          owningPlugin: '@shopify/app',
+          command: 'app dev',
+          exitMode: 'ok',
+        },
+        {active: 120, network: 45, prompt: 15},
+        (options) => {
+          otelService = new CliOtelService({
+            ...options.otelOptions,
+            env: 'production',
+            otelEndpoint: 'http://localhost/v1/metrics',
+            meterProvider,
+          })
+          return {
+            type: 'otel',
+            otel: otelService,
+          }
+        },
+      )
+
+      const exportedMetrics = exporter
+        .getMetrics()
+        .flatMap((resourceMetrics) => resourceMetrics.scopeMetrics)
+        .flatMap((scopeMetrics) => scopeMetrics.metrics)
+
+      const durationMetric = exportedMetrics.find((metric) => metric.descriptor.name === 'cli_commands_duration_ms')
+      const elapsedMetric = exportedMetrics.find(
+        (metric) => metric.descriptor.name === 'cli_commands_wall_clock_elapsed_ms',
+      )
+
+      expect(durationMetric?.dataPointType).toBe(DataPointType.EXPONENTIAL_HISTOGRAM)
+      expect(elapsedMetric?.dataPointType).toBe(DataPointType.EXPONENTIAL_HISTOGRAM)
+    } finally {
+      await (otelService ? otelService.shutdown() : meterProvider.shutdown())
+    }
   })
 })

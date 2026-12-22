@@ -130,6 +130,7 @@
     "smol-toml": "1.9.0",
     "parse5": "8.1.1",
     "shell-quote": "1.11.0",
+    "http-cache-semantics": "4.3.0",
     "@aws-sdk/core": "3.974.6",
     "@aws-sdk/credential-provider-env": "3.972.32",
     "@aws-sdk/credential-provider-http": "3.972.34",

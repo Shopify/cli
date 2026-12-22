@@ -1,4 +1,4 @@
-import {cacheRetrieve, cacheStore, PackageVersionKey} from './conf-store.js'
+import {cacheRetrieve, cacheStore, isRecent, PackageVersionKey} from './conf-store.js'
 import {getCachedCLIVersion, resolveCLIRegistry} from './cli-version-cache.js'
 import {cliRegistryFetch} from './cli-registry-fetch.js'
 import {CLI_KIT_VERSION} from '../../public/common/version.js'
@@ -28,7 +28,7 @@ export async function checkInstalledVersionStatus(): Promise<void> {
     const failureCacheKey = `${cacheKey}-lookup-failure` as const
     if (cachedStatus(cacheKey) !== undefined) return
     const failure = cacheRetrieve(failureCacheKey)
-    if (failure && Date.now() - failure.timestamp < failureBackoffMs) return
+    if (failure && isRecent(failure.timestamp, failureBackoffMs)) return
     if (!mayHaveNewerReleaseInCurrentMajor(registry)) return
 
     try {
@@ -56,7 +56,7 @@ export function getCachedInstalledVersionDeprecated(): boolean | undefined {
 
 function cachedStatus(cacheKey: PackageVersionKey): boolean | undefined {
   const cached = cacheRetrieve(cacheKey)
-  if (!cached || Date.now() - cached.timestamp >= cacheExpiryMs) return undefined
+  if (!cached || !isRecent(cached.timestamp, cacheExpiryMs)) return undefined
   return cached.value === '1'
 }
 

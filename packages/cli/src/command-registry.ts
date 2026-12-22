@@ -93,7 +93,9 @@ function entryPointForCommand(id: string): string {
   return entryPointOverrides[id] ?? `dist/cli/commands/${id.replace(/:/g, '/')}.js`
 }
 
-const packagesWithPerFileLoading = new Set(['@shopify/cli', '@shopify/app', '@shopify/theme'])
+const packagesWithPerFileLoading = new Set(['@shopify/cli', '@shopify/app', '@shopify/store', '@shopify/theme'])
+
+const cliRoot = joinPath(moduleDirectory(import.meta.url), '..')
 
 /**
  * Load a command class by its ID.
@@ -101,9 +103,13 @@ const packagesWithPerFileLoading = new Set(['@shopify/cli', '@shopify/app', '@sh
  * Looks up the command in the oclif manifest to find the owning package,
  * derives the file path from the command ID, and imports only that file.
  * Falls back to importing the full package for external plugins.
+ *
+ * @param id - The command's ID.
+ * @param root - The folder of the CLI's package, whose bundle holds the files of the commands that load per file.
+ * @returns The command class, or undefined for oclif to load the command from the CLI's command index.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export async function loadCommand(id: string): Promise<any | undefined> {
+export async function loadCommand(id: string, root = cliRoot): Promise<any | undefined> {
   return loadPartOfCLI(async () => {
     const entry = getManifestCommands()[id]
     if (!entry) return undefined
@@ -112,14 +118,18 @@ export async function loadCommand(id: string): Promise<any | undefined> {
     if (!packageName) return undefined
 
     if (packagesWithPerFileLoading.has(packageName)) {
-      return loadCommandPerFile(id, packageName)
+      const command = await loadCommandPerFile(id, packageName, root)
+      // The command index names the package that owns each command, which analytics reports; a command loaded from its
+      // own file gets the same name from the manifest.
+      if (command && entry.customPluginName && !Object.prototype.hasOwnProperty.call(command, 'customPluginName')) {
+        command.customPluginName = entry.customPluginName
+      }
+      return command
     }
 
     return loadCommandFromPackage(id, packageName)
   })
 }
-
-const cliRoot = joinPath(moduleDirectory(import.meta.url), '..')
 
 /**
  * Resolve the package directory that contains the command file.
@@ -127,18 +137,18 @@ const cliRoot = joinPath(moduleDirectory(import.meta.url), '..')
  * so we check there first. In development the file only exists in the owning
  * package's dist/, so we fall through to resolvePackageDir.
  */
-function resolveCommandRoot(id: string, packageName: string): string {
+function resolveCommandRoot(id: string, packageName: string, root: string): string {
   const entryPoint = entryPointForCommand(id)
-  const localPath = joinPath(cliRoot, entryPoint)
-  if (existsSync(localPath)) return cliRoot
+  const localPath = joinPath(root, entryPoint)
+  if (existsSync(localPath)) return root
   return resolvePackageDir(packageName)
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function loadCommandPerFile(id: string, packageName: string): Promise<any | undefined> {
+async function loadCommandPerFile(id: string, packageName: string, root: string): Promise<any | undefined> {
   const entryPoint = entryPointForCommand(id)
-  const root = resolveCommandRoot(id, packageName)
-  const modulePath = pathToFileURL(joinPath(root, entryPoint)).href
+  const commandRoot = resolveCommandRoot(id, packageName, root)
+  const modulePath = pathToFileURL(joinPath(commandRoot, entryPoint)).href
   const module = await import(modulePath)
   return module.default
 }

@@ -48,9 +48,9 @@ const hookEntryPoints = glob.sync('./src/hooks/*.ts', {
   ignore: ['**/*.test.ts', '**/*.d.ts'],
 })
 
-// Build esbuild entry points for app/theme commands so they get bundled into
+// Build esbuild entry points for app, store and theme commands so they get bundled into
 // the CLI's own dist/ with all imports resolved. These entrypoints use the
-// app/theme dist outputs so package imports and per-command imports share the
+// packages' dist outputs so package imports and per-command imports share the
 // same module graph.
 const manifest = JSON.parse(readFileSync(joinPath(process.cwd(), 'oclif.manifest.json'), 'utf8'))
 const commandEntryPointOverrides = {
@@ -59,7 +59,11 @@ const commandEntryPointOverrides = {
   'doctor-release': 'cli/commands/doctor-release/doctor-release',
   'doctor-release:theme': 'cli/commands/doctor-release/theme/index',
 }
-const externalPackageDirs = {'@shopify/app': '../app/dist/', '@shopify/theme': '../theme/dist/'}
+const externalPackageDirs = {
+  '@shopify/app': '../app/dist/',
+  '@shopify/store': '../store/dist/',
+  '@shopify/theme': '../theme/dist/',
+}
 
 const externalCommandEntryPoints = Object.entries(manifest.commands)
   .filter(([, cmd]) => externalPackageDirs[cmd.customPluginName])

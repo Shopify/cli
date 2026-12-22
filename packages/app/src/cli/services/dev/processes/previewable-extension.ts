@@ -17,6 +17,7 @@ interface PreviewableExtensionOptions {
   cartUrl?: string
   subscriptionProductUrl?: string
   proxyUrl: string
+  extensionServerKey: string
   appName: string
   appDotEnvFile?: DotEnvFile
   appDirectory: string
@@ -40,6 +41,7 @@ export const launchPreviewableExtensionProcess: DevProcessFunction<PreviewableEx
     port,
     cartUrl,
     proxyUrl,
+    extensionServerKey,
     appName,
     appDotEnvFile,
     appId,
@@ -59,6 +61,7 @@ export const launchPreviewableExtensionProcess: DevProcessFunction<PreviewableEx
     stderr,
     signal: abortSignal,
     url: proxyUrl,
+    extensionServerKey,
     port,
     storeFqdn: normalizeStoreFqdn(storeFqdn),
     storeId,

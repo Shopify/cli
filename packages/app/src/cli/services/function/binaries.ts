@@ -1,9 +1,16 @@
 import {extractFileFromPackageTarball} from './npm-package-tarball.js'
-import {joinPath, dirname} from '@shopify/cli-kit/node/path'
-import {chmod, createFileWriteStream, fileExists, mkdir, removeFile, renameFile} from '@shopify/cli-kit/node/fs'
-import {randomUUID} from '@shopify/cli-kit/node/crypto'
+import {packageBinDirectory} from './package-bin-directory.js'
+import {basename, joinPath, dirname} from '@shopify/cli-kit/node/path'
+import {chmod, createFileWriteStream, removeFile, renameFile} from '@shopify/cli-kit/node/fs'
 import {outputDebug} from '@shopify/cli-kit/node/output'
 import {cacheVendorBinariesDirectory} from '@shopify/cli-kit/node/context/local'
+import {
+  DownloadedBinaryKind,
+  isUsableDownloadedBinary,
+  prepareDownloadedBinariesDirectory,
+  removeInterruptedDownloads,
+  temporaryDownloadPath,
+} from '@shopify/cli-kit/node/downloaded-binaries'
 import {performActionWithRetryAfterRecovery} from '@shopify/cli-kit/common/retry'
 import {fetch} from '@shopify/cli-kit/node/http'
 import {versionSatisfies} from '@shopify/cli-kit/node/node-package-manager'
@@ -38,9 +45,11 @@ export const V1_TRAMPOLINE_VERSION = '1.0.2'
 export const V2_TRAMPOLINE_VERSION = '2.0.1'
 
 interface DownloadableBinary {
+  // Where the binary is downloaded to and runs from. `downloadBinary` can move it to another folder, so read it after.
   path: string
   name: string
   version: string
+  kind: DownloadedBinaryKind
 
   downloadUrl(processPlatform: string, processArch: string): string
   // Where to download the binary from when `downloadUrl` fails.
@@ -80,7 +89,8 @@ export function deriveJavaScriptBinaryDependencies(version: string): BinaryDepen
 class Executable implements DownloadableBinary {
   readonly name: string
   readonly version: string
-  readonly path: string
+  readonly kind = 'executable'
+  path: string
   readonly release: string
   private readonly gitHubRepo: string
   private readonly supportsWindowsOnArm: boolean
@@ -156,7 +166,8 @@ class Executable implements DownloadableBinary {
 class JavyPlugin implements DownloadableBinary {
   readonly name: string
   readonly version: string
-  readonly path: string
+  readonly kind = 'wasm'
+  path: string
 
   constructor(version: string) {
     this.name = `shopify_functions_javy_v${version}`
@@ -177,7 +188,8 @@ class JavyPlugin implements DownloadableBinary {
 class WasmOptExecutable implements DownloadableBinary {
   readonly name: string
   readonly version: string
-  readonly path: string
+  readonly kind = 'script'
+  path: string
   private readonly tarballIntegrity: string
 
   constructor(name: string, version: string, tarballIntegrity: string) {
@@ -273,11 +285,18 @@ export function trampolineBinary(version: string) {
 const downloadsInProgress = new Map<string, Promise<void>>()
 
 export async function downloadBinary(bin: DownloadableBinary) {
+  // The CLI runs the binary, so it keeps it only in a folder that no other user can change, or in its own package.
+  const directory = await prepareDownloadedBinariesDirectory(dirname(bin.path), {
+    packageDirectory: packageBinDirectory(),
+  })
+  bin.path = joinPath(directory, basename(bin.path))
+
   // If the file exists but its download is still in progress, the file cannot be used yet and we
-  // must wait for the download process to finish first.
+  // must wait for the download process to finish first. A file that isn't a complete binary, such as
+  // an empty file, or that other users could change, is downloaded again, and the download replaces it.
   // The `downloadsInProgress` check must happen after the async operation so the next `get` check
   // runs in the same microtask.
-  const isDownloaded = (await fileExists(bin.path)) && !downloadsInProgress.has(bin.path)
+  const isDownloaded = (await isUsableDownloadedBinary(bin.path, bin.kind)) && !downloadsInProgress.has(bin.path)
   if (isDownloaded) {
     return
   }
@@ -316,10 +335,8 @@ export async function downloadBinary(bin: DownloadableBinary) {
 }
 
 async function performDownload(bin: DownloadableBinary) {
-  const dir = dirname(bin.path)
-  if (!(await fileExists(dir))) {
-    await mkdir(dir)
-  }
+  // The binary's folder is the one that downloadBinary prepared for downloaded binaries.
+  await removeInterruptedDownloads(dirname(bin.path))
   const url = bin.downloadUrl(process.platform, process.arch)
   const fallbackUrl = bin.fallbackDownloadUrl?.()
   try {
@@ -358,11 +375,16 @@ async function downloadFromUrl(bin: DownloadableBinary, url: string) {
         // Download next to the binary and rename the file into place only after it's fully processed. The rename
         // is atomic because both paths are on the same file system, so no CLI process can see or execute a
         // binary that is still open for writing, which fails with ETXTBSY on Linux.
-        const tmpFile = `${bin.path}.${randomUUID()}.download`
+        const tmpFile = temporaryDownloadPath(bin.path)
         try {
-          const outputStream = createFileWriteStream(tmpFile)
+          // Only the user can open the download until it's complete, whatever the umask.
+          const outputStream = createFileWriteStream(tmpFile, {mode: 0o600})
           await bin.processResponse(restartOnEachChunk(responseStream, idleTimeout), outputStream)
-          await chmod(tmpFile, 0o775)
+          // Other users can run the binary, but only the user can change it, as isUsableDownloadedBinary requires.
+          await chmod(tmpFile, 0o755)
+          if (!(await isUsableDownloadedBinary(tmpFile, bin.kind))) {
+            throw new Error(`Downloading ${bin.name} failed because the server didn't send a complete binary`)
+          }
           await moveIntoPlace(bin, tmpFile)
         } finally {
           await removeFile(tmpFile)
@@ -409,7 +431,7 @@ async function moveIntoPlace(bin: DownloadableBinary, tmpFile: string) {
   } catch (error) {
     // Windows refuses to replace a binary that another CLI process is running. Downloads rename only complete
     // binaries into place, so the existing one can be used.
-    if (await fileExists(bin.path)) {
+    if (await isUsableDownloadedBinary(bin.path, bin.kind)) {
       outputDebug(`Using the ${bin.name} binary that another process downloaded to ${bin.path}`)
       return
     }

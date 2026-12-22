@@ -13,7 +13,7 @@ import {
   opentelemetryDomain,
 } from './local.js'
 import {fileExists} from '../fs.js'
-import {isAbsolutePath, isSubpath, joinPath, relativePath, resolvePath} from '../path.js'
+import {isAbsolutePath, isSubpath, joinPath, resolvePath} from '../path.js'
 import {exec} from '../system.js'
 import {afterEach, expect, describe, vi, test} from 'vitest'
 import * as os from 'os'
@@ -93,7 +93,7 @@ describe('isTerminalInteractive', () => {
 describe('cacheVendorBinariesDirectory', () => {
   afterEach(() => vi.unstubAllEnvs())
 
-  test('returns a directory inside XDG_CACHE_HOME when it is set', () => {
+  test("returns a directory in the CLI's own folder inside XDG_CACHE_HOME when it is set", () => {
     // Given
     const cacheHome = joinPath(os.tmpdir(), 'xdg-cache-home')
     vi.stubEnv('XDG_CACHE_HOME', cacheHome)
@@ -102,9 +102,8 @@ describe('cacheVendorBinariesDirectory', () => {
     const got = cacheVendorBinariesDirectory()
 
     // Then
-    const pathFromCacheHome = relativePath(cacheHome, got)
-    expect(pathFromCacheHome).not.toBe('')
-    expect(pathFromCacheHome.startsWith('..')).toBe(false)
+    // Other programs keep their caches in XDG_CACHE_HOME too, so the CLI uses the folder that env-paths names for it.
+    expect(got).toBe(joinPath(cacheHome, 'shopify-cli-nodejs', 'vendor', 'binaries'))
   })
 
   test('ignores a relative XDG_CACHE_HOME, so the folder the CLI runs in never supplies the binaries', () => {
@@ -118,6 +117,20 @@ describe('cacheVendorBinariesDirectory', () => {
     expect(isAbsolutePath(got)).toBe(true)
     expect(isSubpath(resolvePath('relative-cache-home'), got)).toBe(false)
   })
+
+  test.skipIf(process.platform === 'win32')(
+    'ignores an XDG_CACHE_HOME that only Windows counts as absolute, such as C:\\cache',
+    () => {
+      // Given
+      vi.stubEnv('XDG_CACHE_HOME', 'C:\\cache')
+
+      // When
+      const got = cacheVendorBinariesDirectory()
+
+      // Then
+      expect(got).toMatch(/^\//)
+    },
+  )
 })
 
 describe('isUnitTest', () => {

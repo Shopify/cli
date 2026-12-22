@@ -58,7 +58,7 @@ to ${sanitizeURL(url)}`)
 
 export function sanitizeVariables(variables: Variables): string {
   const result: Variables = {...variables}
-  const sensitiveKeys = ['apiKey', 'serialized_script', 'sharedSecret', 'shared_secret']
+  const sensitiveKeys = ['apiKey', 'serialized_script', 'sharedSecret', 'shared_secret', 'websocketUrl']
 
   const sanitizedResult = sanitizeDeepVariables(result, sensitiveKeys)
 

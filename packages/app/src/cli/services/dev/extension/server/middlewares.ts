@@ -3,7 +3,13 @@ import {GetExtensionsMiddlewareOptions} from './models.js'
 import {getExtensionBundleDirectory, getUIExtensionPayload, SOURCE_MAP_SUFFIX} from '../payload.js'
 import {getExtensionPointTargetSurface} from '../utilities.js'
 import {getHTML} from '../templates.js'
-import {getWebSocketUrl} from '../../extension.js'
+import {
+  getDevConsoleUrl,
+  getExtensionServerPath,
+  getExtensionServerUrl,
+  getWebSocketUrl,
+  redactExtensionServerKey,
+} from '../../extension.js'
 import {fileExists, fileRealPath, isDirectory, readFile} from '@shopify/cli-kit/node/fs'
 import {sendRedirect, defineEventHandler, getRequestHeader, getRouterParams, setResponseHeader} from 'h3'
 import {joinPath, resolvePath, isSubpath, extname} from '@shopify/cli-kit/node/path'
@@ -26,9 +32,11 @@ export const noCacheMiddleware = defineEventHandler((event) => {
   setResponseHeader(event, 'Cache-Control', 'no-cache')
 })
 
-export const redirectToExtensionsMiddleware = defineEventHandler(async (event) => {
-  return sendRedirect(event, '/extensions', 307)
-})
+export function getRedirectToExtensionsMiddleware({devOptions}: GetExtensionsMiddlewareOptions) {
+  return defineEventHandler(async (event) => {
+    return sendRedirect(event, getExtensionServerPath(devOptions.extensionServerKey), 307)
+  })
+}
 
 /**
  * Serves a file. `contentTypePath` names the file whose extension sets the Content-Type, when it
@@ -173,7 +181,8 @@ export function getExtensionsPayloadMiddleware({payloadStore}: GetExtensionsMidd
 
 export function getLogMiddleware({devOptions}: GetExtensionsMiddlewareOptions) {
   return defineEventHandler((event) => {
-    outputDebug(`UI extensions server received a ${event.method} request to URL ${event.path}`, devOptions.stdout)
+    const path = redactExtensionServerKey(event.path, devOptions.extensionServerKey)
+    outputDebug(`UI extensions server received a ${event.method} request to URL ${path}`, devOptions.stdout)
   })
 }
 
@@ -213,13 +222,13 @@ export function getExtensionPayloadMiddleware({devOptions, getExtensions}: GetEx
       },
       version: devOptions.manifestVersion,
       root: {
-        url: new URL('/extensions', devOptions.url).toString(),
+        url: getExtensionServerUrl(devOptions.url, devOptions.extensionServerKey),
       },
       socket: {
-        url: getWebSocketUrl(devOptions.url),
+        url: getWebSocketUrl(devOptions.url, devOptions.extensionServerKey),
       },
       devConsole: {
-        url: new URL('/extensions/dev-console', devOptions.url).toString(),
+        url: getDevConsoleUrl(devOptions.url, devOptions.extensionServerKey),
       },
       store: devOptions.storeFqdn,
       extension: await getUIExtensionPayload(extension, bundlePath, devOptions),
