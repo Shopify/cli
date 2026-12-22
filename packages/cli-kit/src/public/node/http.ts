@@ -98,6 +98,7 @@ interface FetchOptions {
   init?: RequestInit
   logRequest: boolean
   useHttpsAgent: boolean
+  hideUrlPathInDebugOutput: boolean
 }
 
 /**
@@ -118,9 +119,37 @@ export function abortSignalFromRequestBehaviour(behaviour: RequestBehaviour): Ab
   return signal
 }
 
-async function innerFetch({url, behaviour, init, logRequest, useHttpsAgent}: FetchOptions): Promise<Response> {
+const REDACTED_URL_LABEL = '<redacted>'
+
+function requestUrlString(url: RequestInfo): string {
+  if (typeof url === 'string') return url
+  return typeof url.url === 'string' ? url.url : String(url)
+}
+
+function redactUrlPathForDebugOutput(url: string): string {
+  try {
+    const parsedUrl = new URL(url)
+    return parsedUrl.origin === 'null' ? REDACTED_URL_LABEL : parsedUrl.origin
+    // eslint-disable-next-line no-catch-all/no-catch-all
+  } catch {
+    return REDACTED_URL_LABEL
+  }
+}
+
+async function innerFetch({
+  url,
+  behaviour,
+  init,
+  logRequest,
+  useHttpsAgent,
+  hideUrlPathInDebugOutput,
+}: FetchOptions): Promise<Response> {
+  const rawUrl = requestUrlString(url)
+  const urlForDebugOutput = hideUrlPathInDebugOutput ? redactUrlPathForDebugOutput(rawUrl) : rawUrl
+
   if (logRequest) {
-    outputDebug(outputContent`Sending ${init?.method ?? 'GET'} request to URL ${sanitizeURL(url.toString())}
+    const loggedUrl = hideUrlPathInDebugOutput ? urlForDebugOutput : sanitizeURL(rawUrl)
+    outputDebug(outputContent`Sending ${init?.method ?? 'GET'} request to URL ${loggedUrl}
 With request headers:
 ${sanitizedHeadersOutput((init?.headers ?? {}) as Record<string, string>)}
 `)
@@ -146,11 +175,24 @@ ${sanitizedHeadersOutput((init?.headers ?? {}) as Record<string, string>)}
 
   return runWithTimer('cmd_all_timing_network_ms')(async () => {
     return simpleRequestWithDebugLog({
-      url: url.toString(),
+      url: urlForDebugOutput,
+      hideUrlPathInDebugOutput,
       request,
       ...behaviour,
     })
   })
+}
+
+/**
+ * Options for the debug output of a request made with {@link fetch}.
+ */
+export interface FetchDebugOutputOptions {
+  /**
+   * Show only the origin of the URL in debug output, such as `https://registry.example.com` (or `<redacted>` for
+   * opaque-origin URLs), and omit raw transport errors from retry logs. Use it for a URL whose path can hold a
+   * credential, such as the URL of a package registry from the user's configuration.
+   */
+  hideUrlPathInDebugOutput?: boolean
 }
 
 /**
@@ -167,18 +209,21 @@ ${sanitizedHeadersOutput((init?.headers ?? {}) as Record<string, string>)}
  * @param url - This defines the resource that you wish to fetch.
  * @param init - An object containing any custom settings that you want to apply to the request.
  * @param preferredBehaviour - A request behaviour object that overrides the default behaviour.
+ * @param debugOutput - How the request shows in debug output.
  * @returns A promise that resolves with the response.
  */
 export async function fetch(
   url: RequestInfo,
   init?: RequestInit,
   preferredBehaviour?: RequestModeInput,
+  debugOutput?: FetchDebugOutputOptions,
 ): Promise<Response> {
   const options = {
     url,
     init,
     logRequest: false,
     useHttpsAgent: false,
+    hideUrlPathInDebugOutput: debugOutput?.hideUrlPathInDebugOutput ?? false,
     // all special behaviours are disabled by default
     behaviour: preferredBehaviour ? requestMode(preferredBehaviour) : requestMode('non-blocking'),
   } as const
@@ -208,6 +253,7 @@ export async function shopifyFetch(
     init,
     logRequest: true,
     useHttpsAgent: true,
+    hideUrlPathInDebugOutput: false,
     // special behaviours enabled by default
     behaviour: preferredBehaviour ? requestMode(preferredBehaviour) : requestMode(),
   }

@@ -22,6 +22,7 @@ import {
   writeFile,
 } from '@shopify/cli-kit/node/fs'
 import {basename, dirname, joinPath} from '@shopify/cli-kit/node/path'
+import {mockAndCaptureOutput} from '@shopify/cli-kit/node/testing/output'
 import {afterEach, describe, expect, test, vi} from 'vitest'
 import {PassThrough} from 'stream'
 import {pipeline} from 'stream/promises'
@@ -547,6 +548,34 @@ describe('wasm-opt', () => {
     await expect(fileExists(wasmOpt.path)).resolves.toBeFalsy()
     await expect(temporaryDownloads(wasmOpt)).resolves.toEqual([])
   })
+
+  test('shows only the origin of the npm registry in debug output, because its path can hold a token', async () => {
+    // Given
+    vi.stubEnv('npm_config_registry', 'https://registry.example.com/secret-token/npm/')
+    await removeFile(wasmOpt.path)
+    vi.mocked(fetch).mockImplementation(async () => new Response('', {status: 503}))
+    const output = mockAndCaptureOutput()
+    output.clear()
+
+    // When
+    const download = downloadBinary(wasmOpt)
+
+    // Then
+    await expect(download).rejects.toThrow()
+    expect(output.debug()).toContain(
+      `Downloading ${wasmOpt.name} ${wasmOpt.version} from https://registry.example.com to ${wasmOpt.path}`,
+    )
+    expect(output.debug()).toContain(
+      `Downloading ${wasmOpt.name} from https://registry.example.com failed, so trying https://registry.npmjs.org`,
+    )
+    expect(output.debug()).not.toContain('secret-token')
+    expect(fetch).toHaveBeenCalledWith(
+      `https://registry.example.com/secret-token/npm/binaryen/-/binaryen-${wasmOpt.version}.tgz`,
+      expect.anything(),
+      'slow-request',
+      {hideUrlPathInDebugOutput: true},
+    )
+  })
 })
 
 describe('downloadBinary with a fallback URL', () => {
@@ -603,7 +632,9 @@ describe('downloadBinary with a fallback URL', () => {
       // Then
       await vi.waitFor(async () => {
         await vi.advanceTimersByTimeAsync(30 * 1000)
-        expect(fetch).toHaveBeenLastCalledWith(fallbackUrl, expect.anything(), 'slow-request')
+        expect(fetch).toHaveBeenLastCalledWith(fallbackUrl, expect.anything(), 'slow-request', {
+          hideUrlPathInDebugOutput: true,
+        })
       })
       await download
       await expect(readFile(bin.path)).resolves.toBe('binary from the fallback URL')

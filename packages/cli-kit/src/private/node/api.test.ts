@@ -1,5 +1,13 @@
-import {retryAwareRequest, isNetworkError, isTransientNetworkError, isTransientServerError} from './api.js'
+import {
+  retryAwareRequest,
+  simpleRequestWithDebugLog,
+  isNetworkError,
+  isTransientNetworkError,
+  isTransientServerError,
+} from './api.js'
 import {recordRetry} from '../../public/node/analytics.js'
+import {mockAndCaptureOutput} from '../../public/node/testing/output.js'
+import {FetchError} from 'node-fetch'
 import {ClientError} from 'graphql-request'
 import {GraphQLError} from 'graphql'
 import {describe, test, vi, expect, beforeEach, afterEach} from 'vitest'
@@ -1204,6 +1212,74 @@ describe('retryAwareRequest with transient server errors', () => {
     await expect(result).rejects.toThrowError(ClientError)
     expect(mockRequestFn).toHaveBeenCalledTimes(4)
     expect(mockScheduleDelayFn.mock.calls.map(([, delay]) => delay)).toEqual([1000, 2000, 4000])
+  })
+})
+
+describe('simpleRequestWithDebugLog with hideUrlPathInDebugOutput', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(performance, 'now').mockImplementation(() => Date.now())
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  test('omits the raw transport error from retry debug output and retry analytics while keeping a safe error code', async () => {
+    const mockOutput = mockAndCaptureOutput()
+    mockOutput.clear()
+
+    const transientErrorWithCode = new FetchError(
+      'request to https://registry.example/secret-token/package.tgz failed, reason: socket hang up',
+      'system',
+      {code: 'ECONNRESET', errno: -104, syscall: 'read'},
+    )
+    const transientErrorWithoutCode = new FetchError(
+      'request to https://registry.example/secret-token/package.tgz failed, reason: socket hang up',
+      'system',
+    )
+
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(transientErrorWithCode)
+      .mockRejectedValueOnce(transientErrorWithoutCode)
+      .mockResolvedValueOnce({status: 200, headers: new Headers()})
+
+    const resultPromise = simpleRequestWithDebugLog({
+      request,
+      url: 'https://registry.example',
+      hideUrlPathInDebugOutput: true,
+      useNetworkLevelRetry: true,
+      maxRetryTimeMs: 10000,
+      recordCommandRetries: true,
+    })
+
+    await vi.runAllTimersAsync()
+    await expect(resultPromise).resolves.toEqual({status: 200, headers: expect.anything()})
+
+    expect(mockOutput.debug()).toContain(
+      'Retrying request to https://registry.example due to network error (code: ECONNRESET)',
+    )
+    expect(mockOutput.debug()).toContain('Retrying request to https://registry.example due to network error\n')
+    expect(mockOutput.debug()).toContain('Request to https://registry.example completed in ')
+    expect(mockOutput.debug()).not.toContain('secret-token')
+    expect(recordRetry).toHaveBeenNthCalledWith(1, 'https://registry.example', 'network-retry:ECONNRESET')
+    expect(recordRetry).toHaveBeenNthCalledWith(2, 'https://registry.example', 'network-retry:network-error')
+  })
+
+  test('logs non-URL display text without reparsing it through sanitizeURL', async () => {
+    const mockOutput = mockAndCaptureOutput()
+    mockOutput.clear()
+
+    const result = await simpleRequestWithDebugLog({
+      request: async () => ({status: 200, headers: new Headers()}),
+      url: '<redacted>',
+      hideUrlPathInDebugOutput: true,
+      useNetworkLevelRetry: false,
+    })
+
+    expect(result.status).toBe(200)
+    expect(mockOutput.debug()).toContain('Request to <redacted> completed in ')
   })
 })
 

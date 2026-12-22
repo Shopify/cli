@@ -49,6 +49,11 @@ export type NetworkRetryBehaviour =
 type RequestOptions<T> = {
   request: () => Promise<T>
   url: string
+  /**
+   * Treat `url` as pre-redacted display text instead of reparsing it with `sanitizeURL`, and omit
+   * raw transport error text from network retry logs and retry analytics.
+   */
+  hideUrlPathInDebugOutput?: boolean
 } & NetworkRetryBehaviour
 
 const interestingResponseHeaders = new Set([
@@ -185,6 +190,26 @@ export function isAbortedFetchError(error: unknown): boolean {
   return ABORTED_FETCH_MESSAGE_FRAGMENTS.some((fragment) => errorMessage.includes(fragment))
 }
 
+const SAFE_ERROR_CODE_PATTERN = /^[A-Za-z0-9_.-]+$/
+
+function safeErrorCodeValue(value: unknown): string | undefined {
+  return typeof value === 'string' && SAFE_ERROR_CODE_PATTERN.test(value) ? value : undefined
+}
+
+function safeNetworkErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const record = error as Record<string, unknown>
+  const directCode = safeErrorCodeValue(record.code) ?? safeErrorCodeValue(record.errno)
+  if (directCode) return directCode
+
+  if (typeof record.cause === 'object' && record.cause !== null) {
+    const cause = record.cause as Record<string, unknown>
+    return safeErrorCodeValue(cause.code) ?? safeErrorCodeValue(cause.errno)
+  }
+
+  return undefined
+}
+
 async function runRequestWithNetworkLevelRetry<T extends {headers: Headers; status: number}>(
   requestOptions: RequestOptions<T>,
 ): Promise<T> {
@@ -203,12 +228,25 @@ async function runRequestWithNetworkLevelRetry<T extends {headers: Headers; stat
         throw err
       }
 
+      const errorCode = requestOptions.hideUrlPathInDebugOutput ? safeNetworkErrorCode(err) : undefined
+
       // Record command retries
       if (requestOptions.recordCommandRetries) {
-        recordRetry(requestOptions.url, `network-retry:${(err as Error).message}`)
+        const retryReason = requestOptions.hideUrlPathInDebugOutput
+          ? (errorCode ?? 'network-error')
+          : (err as Error).message
+        recordRetry(requestOptions.url, `network-retry:${retryReason}`)
       }
 
-      outputDebug(`Retrying request to ${requestOptions.url} due to network error ${err}`)
+      if (requestOptions.hideUrlPathInDebugOutput) {
+        outputDebug(
+          errorCode
+            ? `Retrying request to ${requestOptions.url} due to network error (code: ${errorCode})`
+            : `Retrying request to ${requestOptions.url} due to network error`,
+        )
+      } else {
+        outputDebug(`Retrying request to ${requestOptions.url} due to network error ${err}`)
+      }
     }
   }
   throw lastSeenError
@@ -220,7 +258,7 @@ async function makeVerboseRequest<T extends {headers: Headers; status: number}>(
   const t0 = performance.now()
   let duration = 0
   const responseHeaders: Record<string, string> = {}
-  const sanitizedUrl = sanitizeURL(requestOptions.url)
+  const sanitizedUrl = requestOptions.hideUrlPathInDebugOutput ? requestOptions.url : sanitizeURL(requestOptions.url)
   let response: T = {} as T
   try {
     response = await runRequestWithNetworkLevelRetry(requestOptions)

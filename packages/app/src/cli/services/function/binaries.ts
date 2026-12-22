@@ -326,18 +326,26 @@ async function performDownload(bin: DownloadableBinary) {
     await downloadFromUrl(bin, url)
   } catch (error) {
     if (!fallbackUrl || fallbackUrl === url) throw error
-    outputDebug(`Downloading ${bin.name} from ${url} failed, so trying ${fallbackUrl}`)
+    outputDebug(
+      `Downloading ${bin.name} from ${originForDebugOutput(url)} failed, so trying ${originForDebugOutput(fallbackUrl)}`,
+    )
     await downloadFromUrl(bin, fallbackUrl)
   }
 }
 
+// An npm registry from the user's configuration can hold a token in the path of its URL, so debug output shows only
+// the origin of a download URL.
+function originForDebugOutput(url: string) {
+  return new URL(url).origin
+}
+
 async function downloadFromUrl(bin: DownloadableBinary, url: string) {
-  outputDebug(`Downloading ${bin.name} ${bin.version} from ${url} to ${bin.path}`)
+  outputDebug(`Downloading ${bin.name} ${bin.version} from ${originForDebugOutput(url)} to ${bin.path}`)
   await performActionWithRetryAfterRecovery(
     async () => {
       const idleTimeout = startIdleTimeout(DOWNLOAD_IDLE_TIMEOUT_MS)
       try {
-        const resp = await fetch(url, {signal: idleTimeout.signal}, 'slow-request')
+        const resp = await fetch(url, {signal: idleTimeout.signal}, 'slow-request', {hideUrlPathInDebugOutput: true})
         if (resp.status !== 200) {
           throw new Error(`Downloading ${bin.name} failed with status code of ${resp.status}`)
         }
