@@ -4,6 +4,42 @@ import {stringifyMessage, outputContent, outputToken, outputDebug} from '../../.
 import {AbortError, MfaRequiredError} from '../../../public/node/error.js'
 
 import {ClientError, Variables} from 'graphql-request'
+import {AsyncLocalStorage} from 'node:async_hooks'
+
+type GraphQLRedirectPolicy = 'follow' | 'error' | 'manual'
+
+const graphqlRedirectPolicy = new AsyncLocalStorage<GraphQLRedirectPolicy>()
+
+/**
+ * Runs an async action with a specific Fetch redirect policy for GraphQLClient requests initiated
+ * within its async execution context, leaving unrelated callers on the default transport policy.
+ *
+ * @param policy - The Fetch redirect policy to apply to GraphQLClient requests.
+ * @param action - The async action to run with that redirect policy.
+ * @returns The result of the action.
+ */
+export function withGraphQLRedirectPolicy<T>(policy: GraphQLRedirectPolicy, action: () => Promise<T>): Promise<T> {
+  return graphqlRedirectPolicy.run(policy, action)
+}
+
+export function currentGraphQLRedirectPolicy(): GraphQLRedirectPolicy | undefined {
+  return graphqlRedirectPolicy.getStore()
+}
+
+export class UnexpectedRedirectError extends AbortError {
+  constructor(storeFqdn: string, status?: number) {
+    const httpStatus = status === undefined ? '' : ` (HTTP ${status})`
+    super(`The Admin API for ${storeFqdn} returned an unexpected redirect${httpStatus}.`)
+  }
+}
+
+export function isRedirectFetchError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const fetchErrorType = (error as {type?: unknown}).type
+  if (fetchErrorType === 'no-redirect' || fetchErrorType === 'invalid-redirect') return true
+  const cause = (error as {cause?: unknown}).cause
+  return error.name === 'TypeError' && cause instanceof Error && cause.message.toLowerCase().includes('redirect')
+}
 
 export function debugLogRequestInfo(
   api: string,

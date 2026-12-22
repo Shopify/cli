@@ -15,7 +15,12 @@ import {
   isThemeAccessSession,
 } from '../../../private/node/api/rest.js'
 import {isAbortedFetchError, isNetworkError} from '../../../private/node/api.js'
-import {isMfaRequiredError, requestIdFromClientError} from '../../../private/node/api/graphql.js'
+import {
+  isMfaRequiredError,
+  isRedirectFetchError,
+  requestIdFromClientError,
+  UnexpectedRedirectError,
+} from '../../../private/node/api/graphql.js'
 import {RequestModeInput, shopifyFetch} from '../http.js'
 import {PublicApiVersions} from '../../../cli/api/graphql/admin/generated/public_api_versions.js'
 import {themeKitAccessDomain} from '../../../private/node/constants.js'
@@ -267,6 +272,14 @@ export async function fetchApiVersions(
     // it never sees one we have already wrapped in a BugError.
     if (error instanceof ClientError && error.response.status >= 500) {
       throw new AdminServerError(session.storeFqdn, error.response.status, requestIdFromClientError(error))
+    }
+
+    if (isRedirectFetchError(error)) {
+      throw new UnexpectedRedirectError(session.storeFqdn)
+    }
+
+    if (error instanceof ClientError && error.response.status >= 300 && error.response.status < 400) {
+      throw new UnexpectedRedirectError(session.storeFqdn, error.response.status)
     }
 
     // A cancelled request is neither a store-state failure nor a CLI bug. Checked before

@@ -1,6 +1,7 @@
 import {graphqlRequest, graphqlRequestDoc} from './graphql.js'
 import * as api from '../../../private/node/api.js'
 import * as debugRequest from '../../../private/node/api/graphql.js'
+import {withGraphQLRedirectPolicy} from '../../../private/node/api/graphql.js'
 import {requestIdsCollection} from '../../../private/node/request-ids.js'
 import * as metadata from '../metadata.js'
 import * as confStore from '../../../private/node/conf-store.js'
@@ -1006,5 +1007,55 @@ describe('graphqlRequest with transient server errors', () => {
       }),
     ).rejects.toThrow()
     expect(attempts).toEqual(1)
+  })
+})
+
+describe('graphqlRequest redirect policy', () => {
+  test('applies a scoped redirect policy without changing default GraphQL requests', async () => {
+    const redirectUrl = 'https://shopify.example/graphql/legacy'
+    const redirectedUrl = 'https://shopify.example/graphql/current'
+    let originAttempts = 0
+    let redirectTargetHits = 0
+    server.use(
+      http.post(redirectUrl, () => {
+        originAttempts += 1
+        return new HttpResponse(null, {
+          status: 307,
+          headers: {Location: redirectedUrl},
+        })
+      }),
+      http.post(redirectedUrl, () => {
+        redirectTargetHits += 1
+        return HttpResponse.json({data: {QueryName: {example: 'redirected'}}})
+      }),
+    )
+
+    await expect(
+      withGraphQLRedirectPolicy('error', () =>
+        graphqlRequest({
+          query: 'query QueryName { example }',
+          api: 'mockApi',
+          url: redirectUrl,
+          token: mockToken,
+          preferredBehaviour: {useNetworkLevelRetry: true, maxRetryTimeMs: 5000, useAbortSignal: false},
+          responseOptions: {handleErrors: false},
+        }),
+      ),
+    ).rejects.toThrow(/redirect/i)
+
+    expect(originAttempts).toBe(1)
+    expect(redirectTargetHits).toBe(0)
+
+    const defaultResult = await graphqlRequest({
+      query: 'query QueryName { example }',
+      api: 'mockApi',
+      url: redirectUrl,
+      token: mockToken,
+      preferredBehaviour: 'non-blocking',
+      responseOptions: {handleErrors: false},
+    })
+
+    expect(defaultResult).toEqual({QueryName: {example: 'redirected'}})
+    expect(redirectTargetHits).toBe(1)
   })
 })

@@ -17,7 +17,7 @@ vi.mock('@shopify/cli-kit/node/graphiql/server', async (importOriginal) => {
   return {...original, setupGraphiQLServer: vi.fn(original.setupGraphiQLServer)}
 })
 
-test.each(['/graphiql?key=key', '/graphiql/status'])(
+test.each(['/graphiql?key=key', '/graphiql/status?key=key'])(
   'aborts pending API-version loading at %s when app dev stops',
   async (path) => {
     const controller = new AbortController()

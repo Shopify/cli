@@ -1,29 +1,28 @@
-import {defaultQuery, graphiqlTemplate} from './templates/graphiql.js'
-import {unauthorizedTemplate} from './templates/unauthorized.js'
 import {filterCustomHeaders} from './utilities.js'
-import {performActionWithRetryAfterRecovery} from '../../common/retry.js'
 import {CLI_KIT_VERSION} from '../../common/version.js'
 import {AbortError} from '../error.js'
 import {adminUrl, supportedApiVersions} from '../api/admin.js'
 import {fetch, requestMode} from '../http.js'
 import {maxRequestTimeForNetworkCallsMs} from '../environment.js'
-import {renderLiquidTemplate} from '../liquid.js'
 import {outputDebug} from '../output.js'
 import {containsMutation} from '../graphql.js'
+import {UnexpectedRedirectError, withGraphQLRedirectPolicy} from '../../../private/node/api/graphql.js'
+import {renderGraphiQLPage, renderUnauthorizedPage} from '../../../private/node/graphiql/templates.js'
+import {GraphQLError, parse} from 'graphql'
 import {
   createApp,
   createRouter,
   defineEventHandler,
   getQuery,
-  getRequestHeader,
   getRequestHeaders,
+  H3Event,
   readBody,
   sendError,
   setResponseHeader,
   setResponseStatus,
   toNodeListener,
 } from 'h3'
-import {createHmac, randomBytes} from 'crypto'
+import {createHash, createHmac, randomBytes, timingSafeEqual} from 'crypto'
 import {createServer, Server} from 'http'
 import {readFileSync} from 'fs'
 import {Writable} from 'stream'
@@ -57,23 +56,6 @@ export function resolveGraphiQLKey(providedKey: string | undefined, apiSecret: s
 }
 
 const require = createRequire(import.meta.url)
-
-/**
- * Serializes a value as JSON that is safe to place inside an inline `<script>` element.
- * `JSON.stringify` alone leaves `<`, `>` and `&` as-is, so a value could close the script element early. Escaping
- * them (and the U+2028/U+2029 line separators) as `\uXXXX` sequences keeps the JavaScript value identical.
- *
- * @param value - The value to serialize.
- * @returns A JSON string that can be interpolated into an inline script.
- */
-function serializeForInlineScript(value: unknown): string {
-  return JSON.stringify(value)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029')
-}
 
 class TokenRefreshError extends AbortError {
   constructor() {
@@ -137,6 +119,11 @@ export interface SetupGraphiQLServerOptions {
 
 export const MUTATIONS_BLOCKED_MESSAGE = 'Mutations are disabled. Re-run with --allow-mutations to enable mutations.'
 
+const MISSING_QUERY_MESSAGE =
+  'Mutations are disabled, and the request could not be checked because it has no GraphQL query string.'
+
+const INVALID_API_VERSION_MESSAGE = 'Invalid API version. Use unstable or a version in the YYYY-MM format.'
+
 /**
  * Starts a local HTTP server that hosts the GraphiQL UI and proxies requests to the
  * Admin API for the configured store. Authentication is delegated to the supplied
@@ -188,35 +175,34 @@ export function setupGraphiQLServer(options: SetupGraphiQLServerOptions): Server
   }
 
   async function fetchApiVersionsWithTokenRefresh(): Promise<string[]> {
-    return performActionWithRetryAfterRecovery(
-      async () =>
+    const loadApiVersions = async (): Promise<string[]> => {
+      const token = await currentToken()
+      return withGraphQLRedirectPolicy('error', () =>
         supportedApiVersions(
-          {storeFqdn, token: await currentToken()},
+          {storeFqdn, token},
           {
             ...requestMode(),
             useAbortSignal: requestSignal,
           },
         ),
-      refreshUpstreamToken,
-    )
+      )
+    }
+
+    try {
+      return await loadApiVersions()
+    } catch (error) {
+      if (error instanceof UnexpectedRedirectError) {
+        throw error
+      }
+      await refreshUpstreamToken()
+      return loadApiVersions()
+    }
   }
 
   const faviconPath = require.resolve('../../../../assets/graphiql/favicon.ico')
   const faviconContent = readFileSync(faviconPath)
   const stylePath = require.resolve('../../../../assets/graphiql/style.css')
   const styleContent = readFileSync(stylePath, 'utf8')
-
-  app.use(
-    defineEventHandler((event) => {
-      setResponseHeader(event, 'Access-Control-Allow-Origin', '*')
-      setResponseHeader(event, 'Access-Control-Allow-Methods', 'GET, OPTIONS')
-      setResponseHeader(
-        event,
-        'Access-Control-Allow-Headers',
-        'Accept, Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, ngrok-skip-browser-warning',
-      )
-    }),
-  )
 
   router.get(
     '/graphiql/ping',
@@ -241,13 +227,22 @@ export function setupGraphiQLServer(options: SetupGraphiQLServerOptions): Server
 
   router.get(
     '/graphiql/status',
-    defineEventHandler(async () => {
+    defineEventHandler(async (event) => {
+      const query = getQuery(event)
+      if (!isValidGraphiQLKey(query.key, key)) {
+        return rejectUnauthorizedKey(event)
+      }
+
       try {
         await fetchApiVersionsWithTokenRefresh()
         return {status: 'OK', storeFqdn, appName: appContext?.appName, appUrl: appContext?.appUrl}
         // eslint-disable-next-line no-catch-all/no-catch-all
-      } catch {
-        reportRequestError('GraphiQL could not authenticate with the Admin API.')
+      } catch (error) {
+        reportRequestError(
+          error instanceof UnexpectedRedirectError
+            ? error.message
+            : 'GraphiQL could not authenticate with the Admin API.',
+        )
         return {status: 'UNAUTHENTICATED'}
       }
     }),
@@ -260,15 +255,9 @@ export function setupGraphiQLServer(options: SetupGraphiQLServerOptions): Server
 
       const query = getQuery(event)
 
-      if (key && query.key !== key) {
-        setResponseStatus(event, 404)
-        return `Invalid path ${event.path}`
+      if (!isValidGraphiQLKey(query.key, key)) {
+        return rejectUnauthorizedKey(event)
       }
-
-      const forwardedProto = getRequestHeader(event, 'x-forwarded-proto')
-      const usesHttps = forwardedProto === 'https'
-      const host = getRequestHeader(event, 'host')
-      const url = `http${usesHttps ? 's' : ''}://${host}`
 
       let apiVersions: string[]
       try {
@@ -276,41 +265,40 @@ export function setupGraphiQLServer(options: SetupGraphiQLServerOptions): Server
       } catch (err) {
         if (err instanceof TokenRefreshError) {
           reportRequestError('GraphiQL could not load the Admin API versions.')
-          return renderLiquidTemplate(unauthorizedTemplate({hasAppContext: Boolean(appContext)}), {
-            previewUrl: appContext?.appUrl ?? '',
+          setResponseHeader(event, 'Content-Type', 'text/html; charset=utf-8')
+          return renderUnauthorizedPage({
+            hasAppContext: Boolean(appContext),
+            key,
+            previewUrl: appContext?.appUrl,
             storeFqdn,
-            url,
           })
+        }
+        if (err instanceof UnexpectedRedirectError) {
+          reportRequestError(err.message)
+          setResponseHeader(event, 'Content-Type', 'text/plain; charset=utf-8')
+          setResponseStatus(event, 502)
+          return err.message
         }
         throw err
       }
 
       const apiVersion = apiVersions.sort().reverse()[0]!
 
-      function decodeQueryString(input: string | undefined) {
-        return input ? decodeURIComponent(input).replace(/\n/g, '\\n') : undefined
-      }
+      const queryParam = nonEmptyQueryParam(query.query)
+      const variables = nonEmptyQueryParam(query.variables)
 
-      const queryParam = decodeQueryString(query.query as string | undefined)
-      const variables = decodeQueryString(query.variables as string | undefined)
-
-      return renderLiquidTemplate(
-        graphiqlTemplate({
-          apiVersion,
-          apiVersions: [...apiVersions, 'unstable'],
-          appName: appContext?.appName,
-          appUrl: appContext?.appUrl,
-          key,
-          storeFqdn,
-          protectMutations,
-        }),
-        {
-          url,
-          defaultQueries: [{query: defaultQuery}],
-          query: queryParam ? serializeForInlineScript(queryParam) : undefined,
-          variables: variables ? serializeForInlineScript(variables) : undefined,
-        },
-      )
+      setResponseHeader(event, 'Content-Type', 'text/html; charset=utf-8')
+      return renderGraphiQLPage({
+        apiVersion,
+        apiVersions: [...apiVersions, 'unstable'],
+        appName: appContext?.appName,
+        appUrl: appContext?.appUrl,
+        key,
+        storeFqdn,
+        protectMutations,
+        query: queryParam,
+        variables,
+      })
     }),
   )
 
@@ -321,19 +309,26 @@ export function setupGraphiQLServer(options: SetupGraphiQLServerOptions): Server
 
       const query = getQuery(event)
 
-      if (key && query.key !== key) {
-        setResponseStatus(event, 404)
-        return `Invalid path ${event.path}`
+      if (!isValidGraphiQLKey(query.key, key)) {
+        return rejectUnauthorizedKey(event)
       }
 
-      const graphqlUrl = adminUrl(storeFqdn, query.api_version as string)
+      const apiVersion = query.api_version
+      if (apiVersion !== undefined && !isApiVersionHandle(apiVersion)) {
+        reportRequestError(INVALID_API_VERSION_MESSAGE)
+        setResponseStatus(event, 400)
+        return {errors: [{message: INVALID_API_VERSION_MESSAGE}]}
+      }
+
+      const graphqlUrl = adminUrl(storeFqdn, apiVersion)
       try {
         const body = await readBody(event)
 
-        if (protectMutations && isMutationRequestBody(body)) {
-          reportRequestError(MUTATIONS_BLOCKED_MESSAGE)
+        const refusal = protectMutations ? mutationGuardRefusal(body) : undefined
+        if (refusal) {
+          reportRequestError(refusal)
           setResponseStatus(event, 400)
-          return {errors: [{message: MUTATIONS_BLOCKED_MESSAGE}]}
+          return {errors: [{message: refusal}]}
         }
 
         const reqBody = JSON.stringify(body)
@@ -354,6 +349,7 @@ export function setupGraphiQLServer(options: SetupGraphiQLServerOptions): Server
             method: 'POST',
             headers,
             body: reqBody,
+            redirect: 'manual',
             signal: requestSignal(),
           })
         }
@@ -362,6 +358,14 @@ export function setupGraphiQLServer(options: SetupGraphiQLServerOptions): Server
         if (result.status === 401) {
           debug('Token expired, fetching new token')
           result = await runRequest(await refreshUpstreamToken())
+        }
+
+        if (result.status >= 300 && result.status < 400) {
+          const message = `GraphiQL Admin API request received an unexpected redirect (HTTP ${result.status}).`
+          reportRequestError(message)
+          setResponseHeader(event, 'Content-Type', 'application/json')
+          setResponseStatus(event, 502)
+          return {errors: [{message}]}
         }
 
         setResponseHeader(event, 'Content-Type', 'application/json')
@@ -406,9 +410,44 @@ function resolveGraphiQLServerKey(
   return randomBytes(32).toString('hex')
 }
 
-function isMutationRequestBody(body: unknown): boolean {
-  if (typeof body !== 'object' || body === null) return false
+function isValidGraphiQLKey(providedKey: unknown, expectedKey: string): boolean {
+  if (typeof providedKey !== 'string') return false
+  const providedDigest = createHash('sha256').update(providedKey).digest()
+  const expectedDigest = createHash('sha256').update(expectedKey).digest()
+  return timingSafeEqual(providedDigest, expectedDigest)
+}
+
+function rejectUnauthorizedKey(event: H3Event): string {
+  setResponseHeader(event, 'Content-Type', 'text/plain; charset=utf-8')
+  setResponseStatus(event, 404)
+  return 'Invalid path'
+}
+
+function nonEmptyQueryParam(input: unknown): string | undefined {
+  return typeof input === 'string' && input.length > 0 ? input : undefined
+}
+
+// The value goes into the path of the Admin API URL, so only a version handle is accepted.
+function isApiVersionHandle(apiVersion: unknown): apiVersion is string {
+  return typeof apiVersion === 'string' && /^(?:\d{4}-\d{2}|unstable)$/.test(apiVersion)
+}
+
+// Returns why the request can't go to the Admin API while mutations are disabled, or undefined when it can. The guard
+// fails closed: it refuses a request that it can't check.
+function mutationGuardRefusal(body: unknown): string | undefined {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return MISSING_QUERY_MESSAGE
   const {query, operationName} = body as {query?: unknown; operationName?: unknown}
-  if (typeof query !== 'string') return false
-  return containsMutation(query, typeof operationName === 'string' ? operationName : undefined)
+  if (typeof query !== 'string') return MISSING_QUERY_MESSAGE
+
+  try {
+    parse(query)
+  } catch (error) {
+    if (error instanceof GraphQLError) {
+      return `Mutations are disabled, and the query could not be checked because it is not valid GraphQL: ${error.message}`
+    }
+    throw error
+  }
+
+  const mutation = containsMutation(query, typeof operationName === 'string' ? operationName : undefined)
+  return mutation ? MUTATIONS_BLOCKED_MESSAGE : undefined
 }

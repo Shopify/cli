@@ -1,5 +1,6 @@
 import {buildHeaders, httpsAgent} from '../../../private/node/api/headers.js'
 import {
+  currentGraphQLRedirectPolicy,
   debugLogRequestInfo,
   errorHandler,
   isMfaRequiredError,
@@ -120,7 +121,12 @@ async function createGraphQLClient({
     ...addedHeaders,
     ...buildHeaders(token),
   }
-  const clientOptions = {agent: await httpsAgent(), headers}
+  const redirect = currentGraphQLRedirectPolicy()
+  const clientOptions = {
+    agent: await httpsAgent(),
+    headers,
+    ...(redirect ? {redirect} : {}),
+  }
 
   return {
     client: new GraphQLClient(url, clientOptions),

@@ -211,7 +211,7 @@ describe('runGraphiQLSession', () => {
     })
   })
 
-  test.each(['/graphiql?key=key', '/graphiql/status'])(
+  test.each(['/graphiql?key=key', '/graphiql/status?key=key'])(
     'does not refresh credentials when shutdown aborts API-version loading at %s',
     async (path) => {
       const controller = new AbortController()
@@ -255,10 +255,10 @@ describe('runGraphiQLSession', () => {
 
   test.each([
     ['/graphiql?key=key', 'getToken'],
-    ['/graphiql/status', 'getToken'],
+    ['/graphiql/status?key=key', 'getToken'],
     ['/graphiql/graphql.json?key=key&api_version=2024-10', 'getToken'],
     ['/graphiql?key=key', 'refreshToken'],
-    ['/graphiql/status', 'refreshToken'],
+    ['/graphiql/status?key=key', 'refreshToken'],
     ['/graphiql/graphql.json?key=key&api_version=2024-10', 'refreshToken'],
   ] as const)('cancels requests to %s during %s on shutdown', async (path, operation) => {
     const controller = new AbortController()
