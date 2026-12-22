@@ -1,5 +1,5 @@
 import {TUNNEL_PROVIDER} from './provider.js'
-import install, {cloudflaredBinaryPath} from './install-cloudflared.js'
+import install, {installedCloudflaredPath} from './install-cloudflared.js'
 import {
   startTunnel,
   TunnelError,
@@ -51,8 +51,16 @@ class TunnelClientInstance implements TunnelClient {
 
   async startTunnel() {
     try {
-      await install()
-      this.tunnel()
+      // Where cloudflared was installed, which can be a temporary folder instead of the binary cache. With
+      // SHOPIFY_CLI_IGNORE_CLOUDFLARED, nothing is installed, and cloudflared runs from where it would have been, when
+      // it can run there.
+      const binaryPath = (await install()) ?? (await installedCloudflaredPath())
+      if (binaryPath === undefined) {
+        // It fails as a missing cloudflared does, without being run.
+        this.currentStatus = couldNotStartStatus()
+        return
+      }
+      this.tunnel(binaryPath)
       // eslint-disable-next-line no-catch-all/no-catch-all, @typescript-eslint/no-explicit-any
     } catch (error: any) {
       this.currentStatus = {status: 'error', message: error.message, tryMessage: whatToTry()}
@@ -67,18 +75,14 @@ class TunnelClientInstance implements TunnelClient {
     this.abortController?.abort()
   }
 
-  tunnel(retries = 0) {
+  tunnel(binaryPath: string, retries = 0) {
     const abortController = new AbortController()
     this.abortController = abortController
     let resolved = false
 
     if (retries >= MAX_RETRIES) {
       resolved = true
-      this.currentStatus = {
-        status: 'error',
-        message: 'Could not start Cloudflare tunnel: max retries reached.',
-        tryMessage: whatToTry(),
-      }
+      this.currentStatus = couldNotStartStatus()
       return
     }
 
@@ -136,7 +140,7 @@ class TunnelClientInstance implements TunnelClient {
     })
 
     // eslint-disable-next-line @typescript-eslint/no-floating-promises
-    exec(cloudflaredBinaryPath(), args, {
+    exec(binaryPath, args, {
       stdout: customStdout,
       stderr: customStdout,
       signal: abortController.signal,
@@ -159,7 +163,7 @@ class TunnelClientInstance implements TunnelClient {
 
         // wait 1 second before restarting the tunnel, to avoid rate limiting
         if (!isUnitTest()) await sleep(1)
-        this.tunnel(retries + 1)
+        this.tunnel(binaryPath, retries + 1)
       },
     })
   }
@@ -177,6 +181,11 @@ function postQuantumArgs(env = process.env): string[] {
   const falsyValues = ['0', 'false', 'FALSE', 'no', 'NO']
   const enforcePostQuantum = !falsyValues.includes(env.SHOPIFY_CLI_CLOUDFLARED_ENFORCE_POST_QUANTUM ?? '')
   return enforcePostQuantum ? ['--post-quantum'] : []
+}
+
+// The status when cloudflared can't start: it failed each time it ran, or it can't be run at all, as when it's missing.
+function couldNotStartStatus(): TunnelStatusType {
+  return {status: 'error', message: 'Could not start Cloudflare tunnel: max retries reached.', tryMessage: whatToTry()}
 }
 
 function whatToTry() {

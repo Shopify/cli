@@ -1,6 +1,6 @@
-import {cacheRetrieve, PackageVersionKey} from './conf-store.js'
+import {cacheRetrieve, isRecent, PackageVersionKey} from './conf-store.js'
 import {hashString} from '../../public/node/crypto.js'
-import {satisfies, valid} from 'semver'
+import {satisfies, valid, validRange} from 'semver'
 
 const cacheExpiryMs = 24 * 60 * 60 * 1000
 // Prerun resolves the source. Postrun must not read npm configuration or start a lookup.
@@ -57,7 +57,7 @@ export function getCachedCLIVersion(versionRange?: string, registry = currentReg
     cached &&
     valid(cached.value) &&
     (!versionRange || satisfies(cached.value, versionRange)) &&
-    Date.now() - cached.timestamp < cacheExpiryMs
+    isRecent(cached.timestamp, cacheExpiryMs)
   ) {
     return cached.value
   }
@@ -65,8 +65,23 @@ export function getCachedCLIVersion(versionRange?: string, registry = currentReg
 }
 
 /**
+ * The latest release, when a lookup cached it at or after a time, such as the start of a lookup that the caller just
+ * made. Unlike an entry cached before, it's what the registry answered then.
+ *
+ * @param since - The time, in milliseconds since the epoch.
+ * @param registry - The registry, which defaults to the one that the last version lookup resolved.
+ * @returns The version, or undefined when no lookup cached it since then.
+ */
+export function getCLIVersionCachedSince(since: number, registry = currentRegistry): string | undefined {
+  if (!registry) return undefined
+  const cached = cacheRetrieve(getCLIVersionCacheKey(registry))
+  return cached && valid(cached.value) && cached.timestamp >= since ? cached.value : undefined
+}
+
+/**
  * The cache entry for the Node range in a release's `engines`. It names the release, because other lookups refresh
- * the latest version on their own and must not inherit another release's range.
+ * the latest version on their own and must not inherit another release's range. It holds the range as declared, valid
+ * or not, so that a cached lookup decides whether the release supports the running Node as a fresh one does.
  *
  * @param version - The release the range belongs to.
  * @param nodeRange - Its `engines.node`, if it declares one.
@@ -78,11 +93,22 @@ export function cliNodeRangeCacheValue(version: string, nodeRange: string | unde
 
 /**
  * The Node range in the `engines` of `version`, from a fresh entry the version lookup cached for that release.
- * Undefined when the release declares none, or when nothing fresh is cached for it.
+ * Undefined when the release declares none, when it declares a range that isn't valid, or when nothing fresh is cached
+ * for it.
  */
 export function getCachedCLINodeRange(version: string, registry = currentRegistry): string | undefined {
   const nodeRange = cachedCLINodeRangeEntry(version, registry)
-  return nodeRange === '' ? undefined : nodeRange
+  return nodeRange === '' ? undefined : validNodeRange(nodeRange)
+}
+
+/**
+ * Whether `version` excludes the running Node, from a fresh entry the version lookup cached for that release, as
+ * {@link excludesRunningNode} decides. Undefined when the release declares no Node range, or when nothing fresh is
+ * cached for it.
+ */
+export function cachedCLIExcludesRunningNode(version: string, registry = currentRegistry): boolean | undefined {
+  const nodeRange = cachedCLINodeRangeEntry(version, registry)
+  return excludesRunningNode(nodeRange === '' ? undefined : nodeRange)
 }
 
 /**
@@ -96,7 +122,7 @@ export function hasCachedCLINodeRange(version: string, registry = currentRegistr
 function cachedCLINodeRangeEntry(version: string, registry: string | undefined): string | undefined {
   if (!registry) return undefined
   const cached = cacheRetrieve(getCLINodeRangeCacheKey(registry))
-  if (!cached || Date.now() - cached.timestamp >= cacheExpiryMs) return undefined
+  if (!cached || !isRecent(cached.timestamp, cacheExpiryMs)) return undefined
   const separator = cached.value.indexOf(' ')
   if (separator === -1 || cached.value.slice(0, separator) !== version) return undefined
   return cached.value.slice(separator + 1)
@@ -108,4 +134,29 @@ function cachedCLINodeRangeEntry(version: string, registry: string | undefined):
  */
 export function supportsRunningNode(nodeRange: string | undefined): boolean {
   return nodeRange === undefined || satisfies(process.version, nodeRange, {includePrerelease: true})
+}
+
+/**
+ * Whether a release whose `engines.node` is `nodeRange` excludes the running Node. Like the choice of upgrade target,
+ * it goes by the range as declared, even one that isn't valid to print: semver satisfies no Node with a range it can't
+ * parse.
+ *
+ * @param nodeRange - A release's `engines.node`, as the registry served it.
+ * @returns Whether it excludes the running Node, or undefined when the release declares no range.
+ */
+export function excludesRunningNode(nodeRange: string | undefined): boolean | undefined {
+  return nodeRange === undefined ? undefined : !supportsRunningNode(nodeRange)
+}
+
+/**
+ * The Node range in a release's `engines`, if it's a valid semver range. Notices print the range, and the registry can
+ * serve any text in its place, so a range with control characters or line or paragraph separators, which semver reads
+ * as spaces, isn't valid either.
+ *
+ * @param nodeRange - A release's `engines.node`, as the registry served it.
+ * @returns The range, or undefined when it isn't valid, to leave it out of what's printed.
+ */
+export function validNodeRange(nodeRange: unknown): string | undefined {
+  if (typeof nodeRange !== 'string' || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(nodeRange)) return undefined
+  return validRange(nodeRange) === null ? undefined : nodeRange
 }

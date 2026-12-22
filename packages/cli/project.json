@@ -26,6 +26,7 @@
         "build",
         "cli-kit:generate-version",
         "app:build",
+        "store:build",
         "theme:build"
       ],
       "options": {

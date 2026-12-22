@@ -1,4 +1,6 @@
 import {isDevelopment, isUnitTest} from './context/local.js'
+import BaseCommand from './base-command.js'
+import {jsonFlag} from './cli.js'
 import {
   currentProcessIsGlobal,
   inferPackageManagerForGlobalCLI,
@@ -14,7 +16,7 @@ import {
   packageManagerFromUserAgent,
   PackageManager,
 } from './node-package-manager.js'
-import {exec} from './system.js'
+import {captureOutput, exec} from './system.js'
 import {
   cliInstallCommand,
   getOutputUpdateCLIReminder,
@@ -28,27 +30,26 @@ import {Notification, fetchNotifications} from './notifications-system.js'
 import {globalCLIVersion, isPreReleaseVersion, availableHomebrewCLIVersion} from './version.js'
 import {mockAndCaptureOutput} from './testing/output.js'
 import {unstyled} from './output.js'
+import {AbortError} from './error.js'
 import {inTemporaryDirectory, mkdir, writeFile} from './fs.js'
-import {joinPath} from './path.js'
+import {cwd, dirname, joinPath} from './path.js'
 import {LocalStorage} from './local-storage.js'
 import {runsUnattended} from '../../private/node/context/unattended.js'
 import {getAutoUpgradeEnabled, runAtMinimumInterval, type ConfSchema} from '../../private/node/conf-store.js'
+import {upgradeNoticeInterval, upgradeNoticeKey} from '../../private/node/constants.js'
 import {
+  cachedLatestCLIExcludesRunningNode,
   checkForCLIVersions,
   getCachedCurrentMajorCLIVersion,
   getCachedLatestCLINodeRange,
   hasCachedLatestCLINodeRange,
 } from '../../private/node/cli-version-check.js'
-import {dependencyProjectDirectory} from '../../private/node/cli-install.js'
+import {getCLIVersionCachedSince} from '../../private/node/cli-version-cache.js'
 import {getCachedInstalledVersionDeprecated} from '../../private/node/installed-version-status.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
+import {Config, Flags} from '@oclif/core'
 import {SemVer} from 'semver'
-import {vi, describe, test, expect, beforeEach, afterEach} from 'vitest'
-
-vi.mock('../../private/node/cli-install.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../private/node/cli-install.js')>()),
-  dependencyProjectDirectory: vi.fn(),
-}))
+import {vi, describe, test, expect, beforeEach, afterEach, onTestFinished} from 'vitest'
 
 vi.mock('./notifications-system.js', async (importOriginal) => {
   const actual: any = await importOriginal()
@@ -71,6 +72,10 @@ vi.mock('./node-package-manager.js', async (importOriginal) => ({
 vi.mock('./system.js')
 vi.mock('../../private/node/conf-store.js')
 vi.mock('../../private/node/cli-version-check.js')
+vi.mock('../../private/node/cli-version-cache.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../private/node/cli-version-cache.js')>()),
+  getCLIVersionCachedSince: vi.fn(),
+}))
 vi.mock('../../private/node/installed-version-status.js')
 vi.mock('../../private/node/context/unattended.js')
 vi.mock('./version.js', async (importOriginal) => {
@@ -84,6 +89,58 @@ vi.mock('./version.js', async (importOriginal) => {
 })
 
 beforeEach(() => vi.mocked(getHomebrewCLIFormula).mockReturnValue('shopify-cli'))
+
+/**
+ * Records the version that the package manager installed, as a launcher does, until the test finishes.
+ *
+ * @param version - The version that the package manager installed.
+ */
+function launchFromPackageManagerVersion(version: string): void {
+  const launchContextKey = Symbol.for('shopify.cli.launch-context')
+  ;(globalThis as {[key: symbol]: unknown})[launchContextKey] = {
+    schema: 1,
+    installed: {version, directory: '/usr/local/lib/node_modules/@shopify/cli'},
+    selected: {version: CLI_KIT_VERSION, directory: '/home/user/.cache/copy', source: 'copy'},
+  }
+  onTestFinished(() => {
+    delete (globalThis as {[key: symbol]: unknown})[launchContextKey]
+  })
+}
+
+/**
+ * What `npm config get` prints for npm's minimum release age and the packages exempt from it.
+ *
+ * @param minimumReleaseAge - The value of `min-release-age`.
+ * @param exclusions - The entries of `min-release-age-exclude`, joined by commas.
+ * @returns The output.
+ */
+function npmReleaseAgeConfig(minimumReleaseAge: string, exclusions = ''): string {
+  return `min-release-age=${minimumReleaseAge}\nmin-release-age-exclude=${exclusions}`
+}
+
+/**
+ * Runs a callback with the CLI's script, folder and INIT_CWD as a package manager gives them.
+ *
+ * @param launch - The path of the CLI's script, the process's folder, and the folder that the package manager started
+ * from, or undefined when it names none.
+ * @param callback - The callback.
+ * @returns What the callback returns.
+ */
+async function launchedFrom<T>(
+  launch: {scriptPath: string; workingDirectory: string; initialDirectory?: string},
+  callback: () => Promise<T>,
+): Promise<T> {
+  const argv = process.argv
+  process.argv = ['node', launch.scriptPath]
+  const processCwd = vi.spyOn(process, 'cwd').mockReturnValue(launch.workingDirectory)
+  vi.stubEnv('INIT_CWD', launch.initialDirectory)
+  try {
+    return await callback()
+  } finally {
+    process.argv = argv
+    processCwd.mockRestore()
+  }
+}
 
 describe('cliInstallCommand', () => {
   beforeEach(() => {
@@ -360,15 +417,122 @@ describe('runCLIUpgrade', () => {
     expect(outputMock.info()).toContain(`You're on version ${CLI_KIT_VERSION}.`)
   })
 
-  test('installs exactly the requested version, not latest, when the auto-upgrade hook passes one', async () => {
-    // Given: the cache already knows about a newer major, but the hook vetted a minor.
-    // Derived from CLI_KIT_VERSION so the test keeps working after release bumps.
+  test.each<[PackageManager, string[]]>([
+    ['npm', ['install', '-g']],
+    ['yarn', ['global', 'add']],
+    ['bun', ['install', '-g']],
+  ])(
+    'installs exactly the requested version with %s, not latest, when the auto-upgrade hook passes one',
+    async (packageManager, installArgs) => {
+      // Given: the cache already knows about a newer major, but the hook vetted a minor.
+      // Derived from CLI_KIT_VERSION so the test keeps working after release bumps.
+      const vettedVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+      const nextMajorVersion = new SemVer(CLI_KIT_VERSION).inc('major').version
+      // The launcher recorded the installed version, where pnpm would get a range.
+      launchFromPackageManagerVersion('3.59.0')
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue(packageManager)
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(checkForNewVersion).mockResolvedValue(nextMajorVersion)
+      vi.mocked(globalCLIVersion).mockResolvedValue(vettedVersion)
+      const outputMock = mockAndCaptureOutput()
+      outputMock.clear()
+
+      // When
+      await runCLIUpgrade({autoupgrade: true, version: vettedVersion})
+
+      // Then
+      expect(exec).toHaveBeenCalledWith(packageManager, [...installArgs, `@shopify/cli@${vettedVersion}`], {
+        stdio: 'inherit',
+      })
+      expect(outputMock.info()).toContain(`(${CLI_KIT_VERSION} → ${vettedVersion})`)
+      expect(outputMock.info()).not.toContain(nextMajorVersion)
+      expect(checkForNewVersion).not.toHaveBeenCalled()
+      expect(outputMock.info()).toContain(`You're now on version ${vettedVersion}`)
+    },
+  )
+
+  test.each([
+    {newestRelease: 'supports the running Node', nodeRange: `>=${process.versions.node}`},
+    {newestRelease: 'needs a newer Node', nodeRange: `>${process.versions.node}`},
+    {newestRelease: "doesn't say which Node it needs", nodeRange: undefined},
+  ])(
+    'asks pnpm for a release from the installed version to the requested one when the newest release $newestRelease',
+    async ({nodeRange}) => {
+      // Given: the launcher runs a newer copy than the version that pnpm installed.
+      const packageManagerVersion = '3.59.0'
+      const vettedVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+      const range = `>=${packageManagerVersion} <=${vettedVersion}`
+      launchFromPackageManagerVersion(packageManagerVersion)
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('pnpm')
+      vi.mocked(hasCachedLatestCLINodeRange).mockReturnValue(nodeRange !== undefined)
+      vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(nodeRange)
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(globalCLIVersion).mockResolvedValue(vettedVersion)
+      const outputMock = mockAndCaptureOutput()
+      outputMock.clear()
+
+      // When
+      await runCLIUpgrade({autoupgrade: true, version: vettedVersion})
+
+      // Then: pnpm gets the range as one argument, and the command shown quotes it, so that it works when pasted.
+      expect(exec).toHaveBeenCalledWith('pnpm', ['add', '-g', `@shopify/cli@${range}`], {stdio: 'inherit'})
+      expect(outputMock.info()).toContain(`(${CLI_KIT_VERSION} → ${vettedVersion})`)
+      expect(outputMock.info()).toContain(`Now upgrading by running: \`pnpm add -g "@shopify/cli@${range}"\``)
+      expect(outputMock.info()).toContain(`You're now on version ${vettedVersion}`)
+    },
+  )
+
+  test.each([
+    {
+      target: 'latest',
+      latestNodeRange: `>=${process.versions.node}`,
+      latestExcludesRunningNode: false,
+      targetVersion: new SemVer(CLI_KIT_VERSION).inc('minor').version,
+    },
+    {
+      target: 'the newest release that supports the running Node',
+      latestNodeRange: `>${process.versions.node}`,
+      latestExcludesRunningNode: true,
+      targetVersion: new SemVer(CLI_KIT_VERSION).inc('patch').version,
+    },
+  ])(
+    'asks pnpm for a release from the installed version to $target when the upgrade runs by hand',
+    async ({latestNodeRange, latestExcludesRunningNode, targetVersion}) => {
+      // Given
+      const packageManagerVersion = '3.59.0'
+      const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+      const range = `>=${packageManagerVersion} <=${targetVersion}`
+      launchFromPackageManagerVersion(packageManagerVersion)
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('pnpm')
+      vi.mocked(checkForCLIVersions).mockResolvedValue({
+        latest,
+        currentMajor: targetVersion,
+        latestNodeRange,
+        latestExcludesRunningNode,
+      })
+      vi.mocked(checkForNewVersion).mockResolvedValue(latest)
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(globalCLIVersion).mockResolvedValue(targetVersion)
+
+      // When
+      await runCLIUpgrade()
+
+      // Then
+      expect(exec).toHaveBeenCalledWith('pnpm', ['add', '-g', `@shopify/cli@${range}`], {stdio: 'inherit'})
+    },
+  )
+
+  test("asks pnpm for exactly the requested version when the launcher didn't record the version that pnpm installed", async () => {
+    // Given: the newest release supports the running Node, which doesn't change the request.
     const vettedVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
-    const nextMajorVersion = new SemVer(CLI_KIT_VERSION).inc('major').version
     vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
     vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('pnpm')
+    vi.mocked(hasCachedLatestCLINodeRange).mockReturnValue(true)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(`>=${process.versions.node}`)
     vi.mocked(exec).mockResolvedValue()
-    vi.mocked(checkForNewVersion).mockResolvedValue(nextMajorVersion)
     vi.mocked(globalCLIVersion).mockResolvedValue(vettedVersion)
     const outputMock = mockAndCaptureOutput()
     outputMock.clear()
@@ -378,11 +542,404 @@ describe('runCLIUpgrade', () => {
 
     // Then
     expect(exec).toHaveBeenCalledWith('pnpm', ['add', '-g', `@shopify/cli@${vettedVersion}`], {stdio: 'inherit'})
-    expect(outputMock.info()).toContain(`(${CLI_KIT_VERSION} → ${vettedVersion})`)
-    expect(outputMock.info()).not.toContain(nextMajorVersion)
-    expect(checkForNewVersion).not.toHaveBeenCalled()
+    expect(outputMock.info()).toContain(`Now upgrading by running: \`pnpm add -g @shopify/cli@${vettedVersion}\``)
     expect(outputMock.info()).toContain(`You're now on version ${vettedVersion}`)
   })
+
+  test.each([
+    {
+      installs: 'a release older than the requested one',
+      installedVersion: new SemVer(CLI_KIT_VERSION).inc('patch').version,
+      changed: true,
+    },
+    {installs: 'the version it replaced', installedVersion: CLI_KIT_VERSION, changed: false},
+  ])(
+    'counts it as a success when pnpm installs $installs from the range it was asked for, and says that its minimum release age may have held the requested one back',
+    async ({installedVersion, changed}) => {
+      // Given
+      const vettedVersion = new SemVer(CLI_KIT_VERSION).inc('patch').inc('patch').version
+      launchFromPackageManagerVersion(CLI_KIT_VERSION)
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('pnpm')
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(globalCLIVersion).mockResolvedValue(installedVersion)
+      const outputMock = mockAndCaptureOutput()
+      outputMock.clear()
+
+      // When
+      const result = await upgradeCLI({autoupgrade: true, version: vettedVersion})
+
+      // Then
+      expect(exec).toHaveBeenCalledWith('pnpm', ['add', '-g', `@shopify/cli@>=${CLI_KIT_VERSION} <=${vettedVersion}`], {
+        stdio: 'inherit',
+      })
+      expect(result).toEqual({
+        status: 'success',
+        changed,
+        scope: 'global',
+        previousVersion: CLI_KIT_VERSION,
+        version: installedVersion,
+        packageManager: 'pnpm',
+      })
+      expect(outputMock.info()).toContain(
+        `${vettedVersion} is newer, but pnpm's minimum release age (a day by default) may have held it back. Run \`shopify upgrade\` again later.`,
+      )
+    },
+  )
+
+  test.each<[PackageManager, string[]]>([
+    ['pnpm', ['add', '-g']],
+    ['npm', ['install', '-g']],
+  ])(
+    "fails when %s with a minimum release age doesn't install the exact version it was asked for",
+    async (packageManager, installArgs) => {
+      // Given: the launcher didn't record the version that the package manager installed, so it gets the exact
+      // version, which a minimum release age can't swap for an older release.
+      const vettedVersion = new SemVer(CLI_KIT_VERSION).inc('patch').version
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue(packageManager)
+      vi.mocked(captureOutput).mockResolvedValue(npmReleaseAgeConfig('3'))
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(globalCLIVersion).mockResolvedValue(CLI_KIT_VERSION)
+      const outputMock = mockAndCaptureOutput()
+      outputMock.clear()
+
+      // When/Then
+      await expect(upgradeCLI({autoupgrade: true, version: vettedVersion})).rejects.toThrow(
+        `Expected to be on version ${vettedVersion}, but version ${CLI_KIT_VERSION} is now installed`,
+      )
+      expect(exec).toHaveBeenCalledWith(packageManager, [...installArgs, `@shopify/cli@${vettedVersion}`], {
+        stdio: 'inherit',
+      })
+      expect(outputMock.info()).not.toContain('may have held it back')
+    },
+  )
+
+  test('fails when pnpm installs an older version than the one it replaced', async () => {
+    // Given
+    const vettedVersion = new SemVer(CLI_KIT_VERSION).inc('patch').version
+    launchFromPackageManagerVersion(CLI_KIT_VERSION)
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('pnpm')
+    vi.mocked(exec).mockResolvedValue()
+    vi.mocked(globalCLIVersion).mockResolvedValue('3.94.3')
+
+    // When/Then
+    await expect(upgradeCLI({autoupgrade: true, version: vettedVersion})).rejects.toThrow(
+      `Expected to be on version ${CLI_KIT_VERSION}, but version 3.94.3 is now installed`,
+    )
+  })
+
+  test.each([
+    {upgrade: 'the automatic upgrade', automatic: true},
+    {upgrade: '`shopify upgrade`', automatic: false},
+  ])(
+    'asks npm for a release from the installed version to the target in $upgrade when its minimum release age is set',
+    async ({automatic}) => {
+      // Given
+      const packageManagerVersion = '3.59.0'
+      const targetVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+      const range = `>=${packageManagerVersion} <=${targetVersion}`
+      launchFromPackageManagerVersion(packageManagerVersion)
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+      vi.mocked(captureOutput).mockResolvedValue(npmReleaseAgeConfig('3'))
+      vi.mocked(checkForNewVersion).mockResolvedValue(targetVersion)
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(globalCLIVersion).mockResolvedValue(targetVersion)
+
+      // When
+      await upgradeCLI(automatic ? {autoupgrade: true, version: targetVersion} : {})
+
+      // Then: npm reads its settings as its global install does, and gets the range as one argument.
+      expect(captureOutput).toHaveBeenCalledWith('npm', [
+        'config',
+        'get',
+        'min-release-age',
+        'min-release-age-exclude',
+        '--global',
+      ])
+      expect(exec).toHaveBeenCalledWith('npm', ['install', '-g', `@shopify/cli@${range}`], {stdio: 'inherit'})
+    },
+  )
+
+  test.each([
+    {setting: '3', releaseAge: '3 days'},
+    {setting: '1', releaseAge: '1 day'},
+  ])(
+    'counts it as a success when npm installs an older release than the target, and says that a minimum release age of $releaseAge may have held the target back',
+    async ({setting, releaseAge}) => {
+      // Given
+      const packageManagerVersion = '3.59.0'
+      const installedVersion = new SemVer(CLI_KIT_VERSION).inc('patch').version
+      const targetVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+      launchFromPackageManagerVersion(packageManagerVersion)
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+      vi.mocked(captureOutput).mockResolvedValue(npmReleaseAgeConfig(setting))
+      vi.mocked(checkForNewVersion).mockResolvedValue(targetVersion)
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(globalCLIVersion).mockResolvedValue(installedVersion)
+      const outputMock = mockAndCaptureOutput()
+      outputMock.clear()
+
+      // When
+      const result = await upgradeCLI()
+
+      // Then
+      expect(result).toEqual({
+        status: 'success',
+        changed: true,
+        scope: 'global',
+        previousVersion: packageManagerVersion,
+        version: installedVersion,
+        packageManager: 'npm',
+      })
+      expect(outputMock.info()).toContain(
+        `${targetVersion} is newer, but npm's minimum release age (\`min-release-age\`, ${releaseAge}) may have held it back. Run \`shopify upgrade\` again later.`,
+      )
+    },
+  )
+
+  test('fails when npm with a minimum release age installs an older version than the one it replaced', async () => {
+    // Given
+    const packageManagerVersion = new SemVer(CLI_KIT_VERSION).inc('patch').version
+    const targetVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    launchFromPackageManagerVersion(packageManagerVersion)
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+    vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+    vi.mocked(captureOutput).mockResolvedValue(npmReleaseAgeConfig('3'))
+    vi.mocked(exec).mockResolvedValue()
+    vi.mocked(globalCLIVersion).mockResolvedValue(CLI_KIT_VERSION)
+
+    // When/Then
+    await expect(upgradeCLI({autoupgrade: true, version: targetVersion})).rejects.toThrow(
+      `Expected to be on version ${packageManagerVersion}, but version ${CLI_KIT_VERSION} is now installed`,
+    )
+  })
+
+  test.each([
+    {setting: "isn't set", npmConfig: npmReleaseAgeConfig('null')},
+    {setting: 'is 0', npmConfig: npmReleaseAgeConfig('0')},
+    {setting: "isn't readable", npmConfig: 'unexpected output'},
+    {setting: "can't be read", npmConfig: new Error('npm failed')},
+    {setting: 'exempts @shopify/cli', npmConfig: npmReleaseAgeConfig('3', 'other-package,@shopify/cli')},
+    {setting: 'exempts @shopify/cli with a pattern', npmConfig: npmReleaseAgeConfig('3', '@shopify/*')},
+  ])(
+    'asks npm for exactly the requested version, and expects it, when its minimum release age $setting',
+    async ({npmConfig}) => {
+      // Given
+      const targetVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+      launchFromPackageManagerVersion('3.59.0')
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
+      if (npmConfig instanceof Error) vi.mocked(captureOutput).mockRejectedValue(npmConfig)
+      else vi.mocked(captureOutput).mockResolvedValue(npmConfig)
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(globalCLIVersion).mockResolvedValue(CLI_KIT_VERSION)
+
+      // When/Then
+      await expect(upgradeCLI({autoupgrade: true, version: targetVersion})).rejects.toThrow(
+        `Expected to be on version ${targetVersion}, but version ${CLI_KIT_VERSION} is now installed`,
+      )
+      expect(captureOutput).toHaveBeenCalledOnce()
+      expect(exec).toHaveBeenCalledWith('npm', ['install', '-g', `@shopify/cli@${targetVersion}`], {stdio: 'inherit'})
+    },
+  )
+
+  test.each<PackageManager>(['pnpm', 'yarn', 'bun', 'homebrew'])(
+    "doesn't read npm's settings when the CLI was installed with %s",
+    async (packageManager) => {
+      // Given
+      const vettedVersion = new SemVer(CLI_KIT_VERSION).inc('patch').version
+      launchFromPackageManagerVersion('3.59.0')
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue(packageManager)
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(globalCLIVersion).mockResolvedValue(vettedVersion)
+
+      // When
+      await upgradeCLI({autoupgrade: true, version: vettedVersion})
+
+      // Then
+      expect(captureOutput).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each<{
+    packageManager: PackageManager
+    installArgs: string[]
+    lookup: string
+    request: string
+    newerVersion?: string
+    versionRange: string
+  }>([
+    {
+      packageManager: 'pnpm',
+      installArgs: ['add', '-g'],
+      lookup: 'fails',
+      request: 'a range with no end',
+      versionRange: `>=${CLI_KIT_VERSION}`,
+    },
+    {
+      packageManager: 'npm',
+      installArgs: ['install', '-g'],
+      lookup: 'fails',
+      request: 'a range with no end',
+      versionRange: `>=${CLI_KIT_VERSION}`,
+    },
+    {
+      packageManager: 'pnpm',
+      installArgs: ['add', '-g'],
+      lookup: 'finds the target',
+      request: 'a range that ends at the target',
+      newerVersion: new SemVer(CLI_KIT_VERSION).inc('minor').version,
+      versionRange: `>=${CLI_KIT_VERSION} <=${new SemVer(CLI_KIT_VERSION).inc('minor').version}`,
+    },
+    {
+      packageManager: 'npm',
+      installArgs: ['install', '-g'],
+      lookup: 'finds the target',
+      request: 'a range that ends at the target',
+      newerVersion: new SemVer(CLI_KIT_VERSION).inc('minor').version,
+      versionRange: `>=${CLI_KIT_VERSION} <=${new SemVer(CLI_KIT_VERSION).inc('minor').version}`,
+    },
+  ])(
+    'asks $packageManager with a minimum release age for $request when the release lookup of `shopify upgrade` $lookup',
+    async ({packageManager, installArgs, newerVersion, versionRange}) => {
+      // Given: the package manager finds a newer release than the installed one. A failed lookup finds no newer
+      // version, and caches no latest release, so none was cached since the lookup started.
+      const installedVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
+      launchFromPackageManagerVersion(CLI_KIT_VERSION)
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue(packageManager)
+      vi.mocked(captureOutput).mockResolvedValue(npmReleaseAgeConfig('3'))
+      vi.mocked(checkForNewVersion).mockResolvedValue(newerVersion)
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(globalCLIVersion).mockResolvedValue(installedVersion)
+      const outputMock = mockAndCaptureOutput()
+      outputMock.clear()
+
+      // When
+      const result = await upgradeCLI()
+
+      // Then: the range is one argument, and the command shown quotes it.
+      expect(exec).toHaveBeenCalledWith(packageManager, [...installArgs, `@shopify/cli@${versionRange}`], {
+        stdio: 'inherit',
+      })
+      expect(outputMock.info()).toContain(
+        `\`${[packageManager, ...installArgs].join(' ')} "@shopify/cli@${versionRange}"\``,
+      )
+      expect(result).toMatchObject({status: 'success', changed: true, version: installedVersion})
+      expect(outputMock.info()).not.toContain('may have held it back')
+    },
+  )
+
+  test.each<{
+    packageManager: PackageManager
+    installArgs: string[]
+    latest: string
+    requests: string
+    packageManagerVersion: string
+    latestVersion: string
+    request: string
+    changed: boolean
+  }>([
+    {
+      packageManager: 'npm',
+      installArgs: ['install', '-g'],
+      latest: 'is the installed version',
+      requests: 'exactly the installed version',
+      packageManagerVersion: CLI_KIT_VERSION,
+      latestVersion: CLI_KIT_VERSION,
+      request: CLI_KIT_VERSION,
+      changed: false,
+    },
+    {
+      packageManager: 'pnpm',
+      installArgs: ['add', '-g'],
+      latest: 'is the installed version',
+      requests: 'exactly the installed version',
+      packageManagerVersion: CLI_KIT_VERSION,
+      latestVersion: CLI_KIT_VERSION,
+      request: CLI_KIT_VERSION,
+      changed: false,
+    },
+    {
+      packageManager: 'npm',
+      installArgs: ['install', '-g'],
+      latest: 'is older than the installed version',
+      requests: 'exactly the installed version',
+      packageManagerVersion: CLI_KIT_VERSION,
+      latestVersion: '3.59.0',
+      request: CLI_KIT_VERSION,
+      changed: false,
+    },
+    {
+      packageManager: 'npm',
+      installArgs: ['install', '-g'],
+      latest: 'is newer than the installed version, and the launcher runs it',
+      requests: 'a range that ends at the latest release',
+      packageManagerVersion: '3.59.0',
+      latestVersion: CLI_KIT_VERSION,
+      request: `>=3.59.0 <=${CLI_KIT_VERSION}`,
+      changed: true,
+    },
+  ])(
+    'asks $packageManager with a minimum release age for $requests when the registry says that the latest release $latest',
+    async ({packageManager, installArgs, packageManagerVersion, latestVersion, request, changed}) => {
+      // Given: the registry answered, so the release lookup of `shopify upgrade` found no version newer than the running
+      // one, and cached the latest release while it ran.
+      let lookedUpAt = 0
+      launchFromPackageManagerVersion(packageManagerVersion)
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue(packageManager)
+      vi.mocked(captureOutput).mockResolvedValue(npmReleaseAgeConfig('3'))
+      vi.mocked(checkForNewVersion).mockImplementation(async () => {
+        lookedUpAt = Date.now()
+        return undefined
+      })
+      vi.mocked(getCLIVersionCachedSince).mockImplementation((since) =>
+        since <= lookedUpAt ? latestVersion : undefined,
+      )
+      vi.mocked(exec).mockResolvedValue()
+      vi.mocked(globalCLIVersion).mockResolvedValue(CLI_KIT_VERSION)
+      const outputMock = mockAndCaptureOutput()
+      outputMock.clear()
+
+      // When
+      const result = await upgradeCLI()
+
+      // Then: the lookup asked the registry instead of reading a cached answer, and only what it cached ends the range.
+      expect(checkForNewVersion).toHaveBeenCalledWith('@shopify/cli', CLI_KIT_VERSION, {cacheExpiryInHours: 0})
+      expect(exec).toHaveBeenCalledWith(packageManager, [...installArgs, `@shopify/cli@${request}`], {stdio: 'inherit'})
+      expect(result).toMatchObject({status: 'success', changed, version: CLI_KIT_VERSION})
+      expect(outputMock.info()).not.toContain('may have held it back')
+    },
+  )
+
+  test.each<[PackageManager, string[]]>([
+    ['npm', ['install', '-g']],
+    ['yarn', ['global', 'add']],
+    ['bun', ['install', '-g']],
+  ])(
+    'asks %s without a minimum release age for latest when the release lookup finds no newer version',
+    async (packageManager, installArgs) => {
+      // Given
+      launchFromPackageManagerVersion(CLI_KIT_VERSION)
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue(packageManager)
+      vi.mocked(captureOutput).mockResolvedValue(npmReleaseAgeConfig('null'))
+      vi.mocked(checkForNewVersion).mockResolvedValue(undefined)
+      vi.mocked(exec).mockResolvedValue()
+
+      // When
+      await upgradeCLI()
+
+      // Then
+      expect(exec).toHaveBeenCalledWith(packageManager, [...installArgs, '@shopify/cli@latest'], {stdio: 'inherit'})
+    },
+  )
 
   test('throws an error when cliInstallCommand returns undefined', async () => {
     // Given
@@ -496,6 +1053,7 @@ describe('runCLIUpgrade', () => {
       latest,
       currentMajor: supportedVersion,
       latestNodeRange: `>${process.versions.node}`,
+      latestExcludesRunningNode: true,
     })
     vi.mocked(globalCLIVersion).mockResolvedValue(supportedVersion)
     const outputMock = mockAndCaptureOutput()
@@ -529,6 +1087,7 @@ describe('runCLIUpgrade', () => {
         latest,
         currentMajor: CLI_KIT_VERSION,
         latestNodeRange: `>${process.versions.node}`,
+        latestExcludesRunningNode: true,
       })
       vi.mocked(globalCLIVersion).mockResolvedValue(CLI_KIT_VERSION)
 
@@ -553,6 +1112,7 @@ describe('runCLIUpgrade', () => {
       latest,
       currentMajor: CLI_KIT_VERSION,
       latestNodeRange: `>${process.versions.node}`,
+      latestExcludesRunningNode: true,
     })
 
     // When/Then
@@ -572,6 +1132,7 @@ describe('runCLIUpgrade', () => {
       latest,
       currentMajor: latest,
       latestNodeRange: `>=${process.versions.node}`,
+      latestExcludesRunningNode: false,
     })
     vi.mocked(checkForNewVersion).mockResolvedValue(latest)
     vi.mocked(globalCLIVersion).mockResolvedValue(latest)
@@ -606,7 +1167,12 @@ describe('runCLIUpgrade', () => {
     vi.mocked(exec).mockResolvedValue()
     vi.mocked(checkForCLIVersions)
       .mockResolvedValueOnce({})
-      .mockResolvedValueOnce({latest, currentMajor: supportedVersion, latestNodeRange: `>${process.versions.node}`})
+      .mockResolvedValueOnce({
+        latest,
+        currentMajor: supportedVersion,
+        latestNodeRange: `>${process.versions.node}`,
+        latestExcludesRunningNode: true,
+      })
     vi.mocked(globalCLIVersion).mockResolvedValue(supportedVersion)
 
     // When
@@ -625,7 +1191,7 @@ describe('runCLIUpgrade', () => {
     vi.mocked(inferPackageManagerForGlobalCLI).mockReturnValue('npm')
     vi.mocked(checkForCLIVersions)
       .mockResolvedValueOnce({})
-      .mockResolvedValueOnce({latest, latestNodeRange: `>${process.versions.node}`})
+      .mockResolvedValueOnce({latest, latestNodeRange: `>${process.versions.node}`, latestExcludesRunningNode: true})
 
     // When/Then
     await expect(runCLIUpgrade()).rejects.toThrow(
@@ -731,6 +1297,10 @@ describe('warnIfUpgradeAvailable', () => {
   beforeEach(() => {
     mockAndCaptureOutput().clear()
     vi.stubEnv('SHOPIFY_FLAG_JSON', undefined)
+    // The package manager started from the current folder. The local reminder names the project when that folder is
+    // outside the project or unknown.
+    vi.stubEnv('INIT_CWD', cwd())
+    vi.stubEnv('SHOPIFY_FLAG_PATH', undefined)
     vi.mocked(isUnitTest).mockReturnValue(true)
     vi.mocked(runsUnattended).mockReturnValue(false)
     vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
@@ -750,14 +1320,14 @@ describe('warnIfUpgradeAvailable', () => {
     mockAndCaptureOutput().clear()
   })
 
-  test.each([true, false])('shows a weekly major notice with auto-upgrade enabled: %s', async (enabled) => {
+  test.each([true, false])('shows a major notice with auto-upgrade enabled: %s', async (enabled) => {
     vi.mocked(getAutoUpgradeEnabled).mockReturnValue(enabled)
     vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
 
     await warnIfUpgradeAvailable()
 
     expect(runAtMinimumInterval).toHaveBeenCalledOnce()
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('major-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
     const warning = mockAndCaptureOutput().warn()
     expect(warning).toBe(unstyled(getOutputUpdateCLIReminder(nextMajor, true)))
     expect(warning).toContain(`npm install -g @shopify/cli@${nextMajor}`)
@@ -778,7 +1348,7 @@ describe('warnIfUpgradeAvailable', () => {
     ['unknown', undefined],
     ['not deprecated', false],
   ])(
-    'reminds weekly about a same-major release when auto-upgrade is disabled and the installed version is %s',
+    'reminds about a same-major release when auto-upgrade is disabled and the installed version is %s',
     async (_status, deprecated) => {
       vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
       vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
@@ -787,14 +1357,14 @@ describe('warnIfUpgradeAvailable', () => {
       await warnIfUpgradeAvailable()
 
       expect(runAtMinimumInterval).toHaveBeenCalledOnce()
-      expect(runAtMinimumInterval).toHaveBeenCalledWith('upgrade-reminder', {days: 7}, expect.any(Function))
+      expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
       expect(mockAndCaptureOutput().warn()).toBe(
         `You're on Shopify CLI ${CLI_KIT_VERSION}, and ${nextPatch} is available. Run \`shopify upgrade\` to upgrade.`,
       )
     },
   )
 
-  test('reminds weekly about a same-major release when the installed version is deprecated', async () => {
+  test('reminds about a same-major release when the installed version is deprecated', async () => {
     vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
     vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
     vi.mocked(getCachedInstalledVersionDeprecated).mockReturnValue(true)
@@ -802,7 +1372,7 @@ describe('warnIfUpgradeAvailable', () => {
     await warnIfUpgradeAvailable()
 
     expect(runAtMinimumInterval).toHaveBeenCalledOnce()
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('upgrade-reminder-deprecated', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
     expect(mockAndCaptureOutput().warn()).toBe(
       `Shopify CLI ${CLI_KIT_VERSION} is deprecated, and ${nextPatch} is available. Run \`shopify upgrade\` to upgrade.`,
     )
@@ -831,7 +1401,7 @@ describe('warnIfUpgradeAvailable', () => {
     },
   )
 
-  test('says weekly that auto-upgrade waits for a newer Node when auto-upgrade is enabled', async () => {
+  test('says that auto-upgrade waits for a newer Node when auto-upgrade is enabled', async () => {
     vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMinor)
     vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(newerNodeRange)
     vi.mocked(getCachedCurrentMajorCLIVersion).mockReturnValue(nextPatch)
@@ -839,13 +1409,13 @@ describe('warnIfUpgradeAvailable', () => {
     await warnIfUpgradeAvailable()
 
     expect(runAtMinimumInterval).toHaveBeenCalledOnce()
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('node-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
     expect(mockAndCaptureOutput().warn()).toBe(
       `Shopify CLI ${nextMinor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node to keep getting automatic upgrades.`,
     )
   })
 
-  test('says weekly which Node a new major needs, without offering what auto-upgrade installs anyway', async () => {
+  test('says which Node a new major needs, without offering what auto-upgrade installs anyway', async () => {
     vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
     vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(newerNodeRange)
     vi.mocked(getCachedCurrentMajorCLIVersion).mockReturnValue(nextPatch)
@@ -853,7 +1423,7 @@ describe('warnIfUpgradeAvailable', () => {
     await warnIfUpgradeAvailable()
 
     expect(runAtMinimumInterval).toHaveBeenCalledOnce()
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('node-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
     expect(mockAndCaptureOutput().warn()).toBe(
       `Shopify CLI ${nextMajor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node to use it.`,
     )
@@ -868,7 +1438,7 @@ describe('warnIfUpgradeAvailable', () => {
     await warnIfUpgradeAvailable()
 
     expect(runAtMinimumInterval).toHaveBeenCalledOnce()
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('node-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
     expect(mockAndCaptureOutput().warn()).toBe(
       `${unstyled(getOutputUpdateCLIReminder(nextPatch))}\nShopify CLI ${nextMinor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node to use it.`,
     )
@@ -882,13 +1452,13 @@ describe('warnIfUpgradeAvailable', () => {
 
     await warnIfUpgradeAvailable()
 
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('node-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
     expect(mockAndCaptureOutput().warn()).toBe(
       `Shopify CLI ${nextMinor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node to use it.`,
     )
   })
 
-  test("reminds a project's local CLI weekly about a same-major release, and only with the local reminder", async () => {
+  test("reminds a project's local CLI about a same-major release, and only with the local reminder", async () => {
     vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
     vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
     vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
@@ -897,14 +1467,14 @@ describe('warnIfUpgradeAvailable', () => {
     await warnIfUpgradeAvailable()
 
     expect(runAtMinimumInterval).toHaveBeenCalledOnce()
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('local-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
     expect(mockAndCaptureOutput().warn()).toBe(
       `Your project uses Shopify CLI ${CLI_KIT_VERSION}, and ${nextPatch} is available. Run \`npx shopify upgrade\` to upgrade it.`,
     )
   })
 
   test.each([true, false])(
-    "warns a project's local CLI weekly about a new major and its breaking changes, auto-upgrade enabled: %s",
+    "warns a project's local CLI about a new major and its breaking changes, auto-upgrade enabled: %s",
     async (enabled) => {
       vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
       vi.mocked(getAutoUpgradeEnabled).mockReturnValue(enabled)
@@ -914,7 +1484,7 @@ describe('warnIfUpgradeAvailable', () => {
       await warnIfUpgradeAvailable()
 
       expect(runAtMinimumInterval).toHaveBeenCalledOnce()
-      expect(runAtMinimumInterval).toHaveBeenCalledWith('local-major-upgrade-reminder', {days: 7}, expect.any(Function))
+      expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
       expect(mockAndCaptureOutput().warn()).toBe(
         [
           `Your project uses Shopify CLI ${CLI_KIT_VERSION}, and ${nextMajor} is available. Run \`pnpm shopify upgrade\` to upgrade it.`,
@@ -929,12 +1499,13 @@ describe('warnIfUpgradeAvailable', () => {
   test("warns a project's local CLI about a new major's breaking changes when it also needs a newer Node", async () => {
     vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
     vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMajor)
+    vi.mocked(cachedLatestCLIExcludesRunningNode).mockReturnValue(true)
     vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(newerNodeRange)
 
     await warnIfUpgradeAvailable()
 
     expect(runAtMinimumInterval).toHaveBeenCalledOnce()
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('local-major-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
     expect(mockAndCaptureOutput().warn()).toBe(
       [
         `Your project uses Shopify CLI ${CLI_KIT_VERSION}. Shopify CLI ${nextMajor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node, then run \`npx shopify upgrade\` to upgrade it.`,
@@ -966,17 +1537,104 @@ describe('warnIfUpgradeAvailable', () => {
     },
   )
 
+  test("names the workspace member to upgrade in when the package manager ran the member's CLI from the workspace root", async () => {
+    await inTemporaryDirectory(async (workspace) => {
+      const member = joinPath(workspace, 'packages', 'theme')
+      await mkdir(member)
+      // In the unbundled source, the upgrade service belongs to cli-kit.
+      await writeFile(
+        joinPath(member, 'package.json'),
+        JSON.stringify({devDependencies: {'@shopify/cli-kit': '^4.0.0'}}),
+      )
+      const scriptPath = joinPath(member, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(packageManagerFromUserAgent).mockReturnValue('pnpm')
+      vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+      const reminder = (where: string) =>
+        `Your project uses Shopify CLI ${CLI_KIT_VERSION}, and ${nextPatch} is available. Run \`pnpm shopify upgrade\`${where} to upgrade it.`
+
+      // pnpm --filter theme runs the member's script in the member's folder, and names the root in INIT_CWD.
+      await launchedFrom({scriptPath, workingDirectory: member, initialDirectory: workspace}, warnIfUpgradeAvailable)
+      expect(mockAndCaptureOutput().warn()).toBe(reminder(' in packages/theme'))
+
+      // pnpm --filter theme exec runs the member's CLI in the member's folder too, but sets no INIT_CWD.
+      mockAndCaptureOutput().clear()
+      await launchedFrom({scriptPath, workingDirectory: member}, warnIfUpgradeAvailable)
+      expect(mockAndCaptureOutput().warn()).toBe(reminder(` in ${member}`))
+
+      mockAndCaptureOutput().clear()
+      await launchedFrom({scriptPath, workingDirectory: member, initialDirectory: member}, warnIfUpgradeAvailable)
+      expect(mockAndCaptureOutput().warn()).toBe(reminder(''))
+    })
+  })
+
+  test("reminds without the member's folder when its package.json doesn't parse, as while the user edits it", async () => {
+    await inTemporaryDirectory(async (workspace) => {
+      const member = joinPath(workspace, 'packages', 'theme')
+      await mkdir(member)
+      await writeFile(joinPath(member, 'package.json'), '{"devDependencies": {"@shopify/cli-kit": ')
+      const scriptPath = joinPath(member, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(packageManagerFromUserAgent).mockReturnValue('pnpm')
+      vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+
+      await launchedFrom({scriptPath, workingDirectory: member, initialDirectory: workspace}, warnIfUpgradeAvailable)
+
+      expect(mockAndCaptureOutput().warn()).toBe(
+        `Your project uses Shopify CLI ${CLI_KIT_VERSION}, and ${nextPatch} is available. Run \`pnpm shopify upgrade\` to upgrade it.`,
+      )
+    })
+  })
+
+  test('reminds to upgrade in the workspace member that the user works in, not in one that SHOPIFY_FLAG_PATH names', async () => {
+    await inTemporaryDirectory(async (workspace) => {
+      const themeA = joinPath(workspace, 'packages', 'theme-a')
+      const themeB = joinPath(workspace, 'packages', 'theme-b')
+      const declaresCLI = JSON.stringify({devDependencies: {'@shopify/cli-kit': '^4.0.0'}})
+      await mkdir(themeA)
+      await mkdir(themeB)
+      await writeFile(joinPath(themeA, 'package.json'), declaresCLI)
+      await writeFile(joinPath(themeB, 'package.json'), declaresCLI)
+      const scriptPath = joinPath(workspace, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+      vi.stubEnv('SHOPIFY_FLAG_PATH', themeB)
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(packageManagerFromUserAgent).mockReturnValue('npm')
+      vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+
+      await launchedFrom({scriptPath, workingDirectory: themeA, initialDirectory: themeA}, warnIfUpgradeAvailable)
+
+      // `npx shopify upgrade` in theme-a upgrades theme-a.
+      expect(mockAndCaptureOutput().warn()).toBe(
+        `Your project uses Shopify CLI ${CLI_KIT_VERSION}, and ${nextPatch} is available. Run \`npx shopify upgrade\` to upgrade it.`,
+      )
+    })
+  })
+
   test("tells a project's local CLI to upgrade Node first when the latest release needs a newer one", async () => {
     vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
     vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMinor)
+    vi.mocked(cachedLatestCLIExcludesRunningNode).mockReturnValue(true)
     vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(newerNodeRange)
 
     await warnIfUpgradeAvailable()
 
     expect(runAtMinimumInterval).toHaveBeenCalledOnce()
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('local-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
     expect(mockAndCaptureOutput().warn()).toBe(
       `Your project uses Shopify CLI ${CLI_KIT_VERSION}. Shopify CLI ${nextMinor} needs Node ${newerNodeRange}, and this is Node ${runningNode}. Upgrade Node, then run \`npx shopify upgrade\` to upgrade it.`,
+    )
+  })
+
+  test("tells a project's local CLI to upgrade Node first when the latest release excludes it with a range that can't be printed", async () => {
+    vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+    vi.mocked(checkForCachedNewVersion).mockReturnValue(nextMinor)
+    vi.mocked(cachedLatestCLIExcludesRunningNode).mockReturnValue(true)
+    vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(undefined)
+
+    await warnIfUpgradeAvailable()
+
+    expect(mockAndCaptureOutput().warn()).toBe(
+      `Your project uses Shopify CLI ${CLI_KIT_VERSION}. Shopify CLI ${nextMinor} doesn't support Node ${runningNode}. Upgrade Node, then run \`npx shopify upgrade\` to upgrade it.`,
     )
   })
 
@@ -998,7 +1656,7 @@ describe('warnIfUpgradeAvailable', () => {
 
     await warnIfUpgradeAvailable()
 
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('local-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
   })
 
   test.each([true, false])(
@@ -1022,7 +1680,7 @@ describe('warnIfUpgradeAvailable', () => {
 
     await warnIfUpgradeAvailable()
 
-    expect(runAtMinimumInterval).toHaveBeenCalledWith('major-upgrade-reminder', {days: 7}, expect.any(Function))
+    expect(runAtMinimumInterval).toHaveBeenCalledWith(upgradeNoticeKey, upgradeNoticeInterval, expect.any(Function))
     const warning = mockAndCaptureOutput().warn()
     expect(warning).toContain(`Version ${nextMajor} available!`)
     expect(warning).not.toContain('needs Node')
@@ -1063,34 +1721,147 @@ describe('warnIfUpgradeAvailable', () => {
     expect(mockAndCaptureOutput().warn()).toContain(nextMajor)
   })
 
-  test('shows each kind of notice on its own timer, so one never silences another', async () => {
+  test('shows at most one notice of any kind per interval', async () => {
     await inTemporaryDirectory(async (directory) => {
       const storage = new LocalStorage<ConfSchema>({cwd: directory})
-      const {runAtMinimumInterval: actualRunAtMinimumInterval} = await vi.importActual<
+      const {runAtMinimumInterval: actualRunAtMinimumInterval, timeIntervalToMilliseconds} = await vi.importActual<
         typeof import('../../private/node/conf-store.js')
       >('../../private/node/conf-store.js')
       vi.mocked(runAtMinimumInterval).mockImplementation((key, timeout, task) =>
         actualRunAtMinimumInterval(key, timeout, task, storage),
       )
+      const interval = timeIntervalToMilliseconds(upgradeNoticeInterval)
+      const start = new Date('2026-01-01T00:00:00Z').getTime()
       vi.useFakeTimers({toFake: ['Date']})
-      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+      vi.setSystemTime(start)
+      // The automatic upgrade attempt has a slot of its own, which doesn't hold back notices.
       await actualRunAtMinimumInterval('auto-upgrade', {days: 1}, async () => {}, storage)
-      await actualRunAtMinimumInterval('warn-on-available-upgrade', {days: 1}, async () => {}, storage)
       vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
-      const warningAt = async (time: string, latest: string) => {
-        vi.setSystemTime(new Date(time))
+      const warningAt = async (time: number, latest: string, options: {local?: boolean; nodeRange?: string} = {}) => {
+        vi.setSystemTime(time)
+        vi.mocked(currentProcessIsGlobal).mockReturnValue(!options.local)
         vi.mocked(checkForCachedNewVersion).mockReturnValue(latest)
+        vi.mocked(getCachedLatestCLINodeRange).mockReturnValue(options.nodeRange)
         mockAndCaptureOutput().clear()
         await warnIfUpgradeAvailable()
         return mockAndCaptureOutput().warn()
       }
 
-      await expect(warningAt('2026-01-01T00:00:00Z', nextPatch)).resolves.toContain(`${nextPatch} is available`)
-      await expect(warningAt('2026-01-04T00:00:00Z', nextMajor)).resolves.toContain(`Version ${nextMajor} available!`)
-      await expect(warningAt('2026-01-07T23:59:59.999Z', nextPatch)).resolves.toBe('')
-      await expect(warningAt('2026-01-08T00:00:00Z', nextPatch)).resolves.toContain(`${nextPatch} is available`)
-      await expect(warningAt('2026-01-10T23:59:59.999Z', nextMajor)).resolves.toBe('')
-      await expect(warningAt('2026-01-11T00:00:00Z', nextMajor)).resolves.toContain(`Version ${nextMajor} available!`)
+      await expect(warningAt(start, nextPatch)).resolves.toContain(`${nextPatch} is available`)
+      await expect(warningAt(start, nextMajor)).resolves.toBe('')
+      await expect(warningAt(start + interval - 1, nextMinor, {nodeRange: newerNodeRange})).resolves.toBe('')
+      await expect(warningAt(start + interval - 1, nextPatch, {local: true})).resolves.toBe('')
+      await expect(warningAt(start + interval, nextMajor)).resolves.toContain(`Version ${nextMajor} available!`)
+      await expect(warningAt(start + 2 * interval - 1, nextPatch)).resolves.toBe('')
+      await expect(warningAt(start + 2 * interval, nextPatch, {local: true})).resolves.toContain(
+        `Your project uses Shopify CLI ${CLI_KIT_VERSION}, and ${nextPatch} is available.`,
+      )
+    })
+  })
+
+  test('waits a whole interval after a reminder that was shown before, such as by the version that the upgrade replaced', async () => {
+    await inTemporaryDirectory(async (directory) => {
+      const storage = new LocalStorage<ConfSchema>({cwd: directory})
+      const {runAtMinimumInterval: actualRunAtMinimumInterval, timeIntervalToMilliseconds} = await vi.importActual<
+        typeof import('../../private/node/conf-store.js')
+      >('../../private/node/conf-store.js')
+      vi.mocked(runAtMinimumInterval).mockImplementation((key, timeout, task) =>
+        actualRunAtMinimumInterval(key, timeout, task, storage),
+      )
+      const interval = timeIntervalToMilliseconds(upgradeNoticeInterval)
+      const shownAt = new Date('2026-01-01T00:00:00Z').getTime()
+      vi.useFakeTimers({toFake: ['Date']})
+      vi.setSystemTime(shownAt)
+      // A reminder shown earlier under the key that the reminders share.
+      await actualRunAtMinimumInterval(upgradeNoticeKey, upgradeNoticeInterval, async () => {}, storage)
+      vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(true)
+      vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+
+      vi.setSystemTime(shownAt + interval - 1)
+      await warnIfUpgradeAvailable()
+      expect(mockAndCaptureOutput().warn()).toBe('')
+
+      vi.setSystemTime(shownAt + interval)
+      await warnIfUpgradeAvailable()
+      expect(mockAndCaptureOutput().warn()).toContain(`${nextPatch} is available`)
+    })
+  })
+
+  describe('after a command', () => {
+    beforeEach(() => {
+      vi.mocked(getAutoUpgradeEnabled).mockReturnValue(false)
+      vi.mocked(checkForCachedNewVersion).mockReturnValue(nextPatch)
+    })
+
+    // A command's choice of JSON output holds for the rest of the process.
+    afterEach(() => {
+      delete (globalThis as {[key: symbol]: unknown})[Symbol.for('shopify.cli.json-output')]
+    })
+
+    class ReportCommand extends BaseCommand {
+      static flags = {
+        ...jsonFlag,
+        output: Flags.string({
+          char: 'o',
+          description: 'The output format.',
+          env: 'SHOPIFY_FLAG_OUTPUT',
+          options: ['text', 'json'],
+          default: 'text',
+        }),
+        path: Flags.string({description: 'The project directory.', env: 'SHOPIFY_FLAG_PATH'}),
+        environment: Flags.string({
+          description: 'The environment to apply.',
+          env: 'SHOPIFY_FLAG_ENVIRONMENT',
+          multiple: true,
+        }),
+      }
+
+      environmentsFilename(): string {
+        return 'shopify.environments.toml'
+      }
+
+      async run(): Promise<void> {
+        await this.parse(ReportCommand)
+      }
+    }
+
+    // Parses the command's flags as the CLI does, then shows the notices that its postrun hook shows.
+    async function noticesAfterCommand(argv: string[], environmentsFile?: string): Promise<string> {
+      await inTemporaryDirectory(async (directory) => {
+        if (environmentsFile) await writeFile(joinPath(directory, 'shopify.environments.toml'), environmentsFile)
+        const config = new Config({root: __dirname})
+        await config.load()
+        await new ReportCommand(['--path', directory, ...argv], config).run()
+      })
+      mockAndCaptureOutput().clear()
+      await warnIfUpgradeAvailable()
+      return mockAndCaptureOutput().warn()
+    }
+
+    test.each([
+      {way: '-o json', argv: ['-o', 'json']},
+      {way: '--output json', argv: ['--output', 'json']},
+      {way: 'SHOPIFY_FLAG_OUTPUT=json', argv: [], outputVariable: 'json'},
+      {way: 'json = true in an environment file', argv: [], environmentsFile: '[environments.default]\njson = true\n'},
+      {
+        way: 'output = "json" in an environment file',
+        argv: [],
+        environmentsFile: '[environments.default]\noutput = "json"\n',
+      },
+    ])(
+      'skips notices after a command chose JSON output with $way',
+      async ({argv, outputVariable, environmentsFile}) => {
+        if (outputVariable) vi.stubEnv('SHOPIFY_FLAG_OUTPUT', outputVariable)
+
+        await expect(noticesAfterCommand(argv, environmentsFile)).resolves.toBe('')
+      },
+    )
+
+    test('shows notices after a command chose text output', async () => {
+      await expect(noticesAfterCommand(['-o', 'text'])).resolves.toBe(
+        `You're on Shopify CLI ${CLI_KIT_VERSION}, and ${nextPatch} is available. Run \`shopify upgrade\` to upgrade.`,
+      )
     })
   })
 })
@@ -1229,8 +2000,9 @@ describe('upgradeCLI result', () => {
         vi.mocked(checkForNewVersion).mockResolvedValue(availableVersion)
         vi.mocked(getPackageManager).mockResolvedValue('npm')
         vi.mocked(usesWorkspaces).mockResolvedValue(false)
+        const launch = {scriptPath: joinPath(directory, 'node_modules', '.bin', 'shopify'), workingDirectory: directory}
 
-        await expect(upgradeCLI()).resolves.toEqual({
+        await expect(launchedFrom(launch, upgradeCLI)).resolves.toEqual({
           status: 'success',
           changed: null,
           scope: 'local',
@@ -1252,23 +2024,272 @@ describe('upgradeCLI result', () => {
     },
   )
 
-  test('skips a local project without a CLI dependency', async () => {
+  test.each(['latest', 'next', '5.x', '^5.0.0', '>=5.0.0', '^4.0.0', '~4.0.0'])(
+    'compares a CLI dependency declared as %s with the running version, and upgrades it',
+    async (declared) => {
+      await inTemporaryDirectory(async (directory) => {
+        await writeFile(
+          joinPath(directory, 'package.json'),
+          JSON.stringify({dependencies: {'@shopify/cli-kit': declared}}),
+        )
+        vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+        vi.mocked(getProjectDir).mockReturnValue(directory)
+        const launch = {scriptPath: joinPath(directory, 'node_modules', '.bin', 'shopify'), workingDirectory: directory}
+        // Compares as the registry lookup does, which needs a version, not a range or a protocol.
+        vi.mocked(checkForNewVersion).mockImplementation(async (_dependency, currentVersion) =>
+          new SemVer(currentVersion).compare('999.0.0') < 0 ? '999.0.0' : undefined,
+        )
+        vi.mocked(getPackageManager).mockResolvedValue('pnpm')
+        vi.mocked(usesWorkspaces).mockResolvedValue(false)
+
+        await expect(launchedFrom(launch, upgradeCLI)).resolves.toMatchObject({
+          status: 'success',
+          scope: 'local',
+          previousVersion: CLI_KIT_VERSION,
+          availableVersion: '999.0.0',
+        })
+        expect(checkForNewVersion).toHaveBeenCalledWith('@shopify/cli-kit', CLI_KIT_VERSION)
+        expect(addNPMDependencies).toHaveBeenCalledExactlyOnceWith(
+          [{name: '@shopify/cli-kit', version: 'latest'}],
+          expect.objectContaining({directory, type: 'prod'}),
+        )
+      })
+    },
+  )
+
+  test.each([
+    'catalog:',
+    'workspace:*',
+    'npm:@shopify/cli@5.0.0',
+    'file:../shopify-cli',
+    'link:../shopify-cli',
+    'git+https://github.com/Shopify/cli.git',
+    'git://github.com/Shopify/cli.git',
+    'github:Shopify/cli',
+    'Shopify/cli#main',
+    'git@github.com:Shopify/cli.git',
+    'https://example.com/shopify-cli.tgz',
+    'http://example.com/shopify-cli.tgz',
+    '..\\shopify-cli',
+    '..',
+    'shopify-cli.tgz',
+    'cli.TAR.GZ',
+    'cli.tar',
+  ])('skips a CLI dependency that the project gets from %s, and says to upgrade it there', async (declared) => {
     await inTemporaryDirectory(async (directory) => {
-      await writeFile(joinPath(directory, 'package.json'), '{}')
+      await writeFile(
+        joinPath(directory, 'package.json'),
+        JSON.stringify({dependencies: {'@shopify/cli-kit': declared}}),
+      )
+      vi.mocked(isUnitTest).mockReturnValue(true)
       vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
       vi.mocked(getProjectDir).mockReturnValue(directory)
+      const launch = {scriptPath: joinPath(directory, 'node_modules', '.bin', 'shopify'), workingDirectory: directory}
+      mockAndCaptureOutput().clear()
 
-      await expect(upgradeCLI()).resolves.toEqual({status: 'skipped', reason: 'dependency-not-found', scope: 'local'})
+      await expect(launchedFrom(launch, upgradeCLI)).resolves.toEqual({
+        status: 'skipped',
+        reason: 'dependency-not-upgradable',
+        scope: 'local',
+      })
+      expect(mockAndCaptureOutput().info()).toBe(
+        `Your project gets Shopify CLI from \`${declared}\` in package.json, so upgrade it there.`,
+      )
       expect(addNPMDependencies).not.toHaveBeenCalled()
     })
   })
 
-  test('preserves the failure for a missing local project', async () => {
+  test.each([
+    {
+      declared: 'https://user:token@registry.example.com/cli.tgz?X-Amz-Signature=abc',
+      shown: 'https://registry.example.com/cli.tgz',
+    },
+    {declared: 'git+https://token@github.com/org/cli.git#v5.0.0', shown: 'git+https://github.com/org/cli.git#v5.0.0'},
+  ])(
+    'skips a CLI dependency that the project gets from a URL with credentials, and shows it as $shown',
+    async ({declared, shown}) => {
+      await inTemporaryDirectory(async (directory) => {
+        await writeFile(
+          joinPath(directory, 'package.json'),
+          JSON.stringify({dependencies: {'@shopify/cli-kit': declared}}),
+        )
+        vi.mocked(isUnitTest).mockReturnValue(true)
+        vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+        vi.mocked(getProjectDir).mockReturnValue(directory)
+        const launch = {scriptPath: joinPath(directory, 'node_modules', '.bin', 'shopify'), workingDirectory: directory}
+        mockAndCaptureOutput().clear()
+
+        await expect(launchedFrom(launch, upgradeCLI)).resolves.toEqual({
+          status: 'skipped',
+          reason: 'dependency-not-upgradable',
+          scope: 'local',
+        })
+        expect(mockAndCaptureOutput().info()).toBe(
+          `Your project gets Shopify CLI from \`${shown}\` in package.json, so upgrade it there.`,
+        )
+        expect(mockAndCaptureOutput().output()).not.toContain('token')
+        expect(addNPMDependencies).not.toHaveBeenCalled()
+      })
+    },
+  )
+
+  test('compares a CLI dependency pinned to a version with the latest release', async () => {
+    await inTemporaryDirectory(async (directory) => {
+      await writeFile(
+        joinPath(directory, 'package.json'),
+        JSON.stringify({dependencies: {'@shopify/cli-kit': '4.1.0'}}),
+      )
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(getProjectDir).mockReturnValue(directory)
+      const launch = {scriptPath: joinPath(directory, 'node_modules', '.bin', 'shopify'), workingDirectory: directory}
+      vi.mocked(checkForNewVersion).mockResolvedValue('999.0.0')
+      vi.mocked(getPackageManager).mockResolvedValue('npm')
+      vi.mocked(usesWorkspaces).mockResolvedValue(false)
+
+      await expect(launchedFrom(launch, upgradeCLI)).resolves.toMatchObject({
+        status: 'success',
+        scope: 'local',
+        previousVersion: '4.1.0',
+      })
+      expect(checkForNewVersion).toHaveBeenCalledWith('@shopify/cli-kit', '4.1.0')
+    })
+  })
+
+  test.each<[PackageManager, string]>([
+    ['npm', 'npx shopify upgrade'],
+    ['pnpm', 'pnpm shopify upgrade'],
+  ])(
+    'skips a local project without a CLI dependency, and says where to run the upgrade with %s',
+    async (packageManager, command) => {
+      await inTemporaryDirectory(async (directory) => {
+        await writeFile(joinPath(directory, 'package.json'), '{}')
+        vi.mocked(isUnitTest).mockReturnValue(true)
+        vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+        vi.mocked(getProjectDir).mockReturnValue(directory)
+        const launch = {scriptPath: joinPath(directory, 'node_modules', '.bin', 'shopify'), workingDirectory: directory}
+        vi.mocked(packageManagerFromUserAgent).mockReturnValue(packageManager)
+        mockAndCaptureOutput().clear()
+
+        await expect(launchedFrom(launch, upgradeCLI)).resolves.toEqual({
+          status: 'skipped',
+          reason: 'dependency-not-found',
+          scope: 'local',
+        })
+        expect(mockAndCaptureOutput().warn()).toBe(
+          `This folder's package.json doesn't list @shopify/cli, so nothing was upgraded. Run \`${command}\` in the folder of the package that does.`,
+        )
+        expect(addNPMDependencies).not.toHaveBeenCalled()
+      })
+    },
+  )
+
+  test.each([
+    ['in optionalDependencies', {optionalDependencies: {'@shopify/cli-kit': '^4.0.0'}}],
+    ['in peerDependencies', {peerDependencies: {'@shopify/cli-kit': '^4.0.0'}}],
+    ['with an empty spec', {dependencies: {'@shopify/cli-kit': ''}}],
+    [
+      'in dependencies as a range and in optionalDependencies as a path',
+      {dependencies: {'@shopify/cli-kit': '^4.0.0'}, optionalDependencies: {'@shopify/cli-kit': 'file:../shopify-cli'}},
+    ],
+    [
+      'in dependencies as a range and in optionalDependencies as a tarball',
+      {dependencies: {'@shopify/cli-kit': '^4.0.0'}, optionalDependencies: {'@shopify/cli-kit': 'shopify-cli.tgz'}},
+    ],
+    [
+      'in dependencies and in optionalDependencies as ranges',
+      {dependencies: {'@shopify/cli-kit': '^4.0.0'}, optionalDependencies: {'@shopify/cli-kit': '^4.0.0'}},
+    ],
+    [
+      'in devDependencies as a range and in optionalDependencies as a path',
+      {
+        devDependencies: {'@shopify/cli-kit': '^4.0.0'},
+        optionalDependencies: {'@shopify/cli-kit': 'file:../shopify-cli'},
+      },
+    ],
+  ])(
+    'skips a local project that lists the CLI %s, and says to update it in that package.json',
+    async (_declaration, packageJson) => {
+      await inTemporaryDirectory(async (directory) => {
+        await writeFile(joinPath(directory, 'package.json'), JSON.stringify(packageJson))
+        vi.mocked(isUnitTest).mockReturnValue(true)
+        vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+        vi.mocked(getProjectDir).mockReturnValue(directory)
+        const launch = {scriptPath: joinPath(directory, 'node_modules', '.bin', 'shopify'), workingDirectory: directory}
+        vi.mocked(packageManagerFromUserAgent).mockReturnValue('npm')
+        mockAndCaptureOutput().clear()
+
+        await expect(launchedFrom(launch, upgradeCLI)).resolves.toEqual({
+          status: 'skipped',
+          reason: 'dependency-not-upgradable',
+          scope: 'local',
+        })
+        expect(mockAndCaptureOutput().warn()).toBe(
+          "This folder's package.json lists @shopify/cli, but not in a way that `npx shopify upgrade` can update, so nothing was upgraded. Update its version in this package.json.",
+        )
+        expect(addNPMDependencies).not.toHaveBeenCalled()
+      })
+    },
+  )
+
+  test("fails for a missing local project, and says to run the project's CLI there", async () => {
     vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
     vi.mocked(getProjectDir).mockReturnValue(undefined)
-    vi.mocked(dependencyProjectDirectory).mockReturnValue(undefined)
+    vi.mocked(packageManagerFromUserAgent).mockReturnValue('pnpm')
+    const launch = {scriptPath: '/usr/local/bin/shopify', workingDirectory: '/Users/dev/projects/my-theme'}
 
-    await expect(upgradeCLI()).rejects.toThrow('Could not determine the local project directory')
+    const failure = launchedFrom(launch, upgradeCLI)
+
+    await expect(failure).rejects.toThrow(AbortError)
+    await expect(failure).rejects.toThrow('Could not determine the local project directory')
+    // A plain `shopify upgrade` there could run a global CLI.
+    await expect(failure).rejects.toMatchObject({
+      tryMessage: expect.stringContaining('pnpm shopify upgrade'),
+    })
+    await expect(failure).rejects.toMatchObject({
+      tryMessage: expect.stringContaining('in the folder of the project that uses this Shopify CLI'),
+    })
+  })
+
+  test("doesn't upgrade the app of the current folder when the CLI belongs to another project", async () => {
+    await inTemporaryDirectory(async (directory) => {
+      const app = joinPath(directory, 'app-a')
+      const otherProject = joinPath(directory, 'project-b')
+      await mkdir(app)
+      await writeFile(joinPath(app, 'package.json'), JSON.stringify({devDependencies: {'@shopify/cli-kit': '^4.0.0'}}))
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(getProjectDir).mockReturnValue(app)
+      const launch = {
+        scriptPath: joinPath(otherProject, 'node_modules', '.bin', 'shopify'),
+        workingDirectory: app,
+        initialDirectory: app,
+      }
+
+      await expect(launchedFrom(launch, upgradeCLI)).rejects.toThrow('Could not determine the local project directory')
+      expect(addNPMDependencies).not.toHaveBeenCalled()
+    })
+  })
+
+  test("doesn't upgrade the app of the current folder for the CLI of a project inside the app that SHOPIFY_FLAG_PATH names", async () => {
+    await inTemporaryDirectory(async (directory) => {
+      const app = joinPath(directory, 'app')
+      const theme = joinPath(app, 'examples', 'theme')
+      const scriptPath = joinPath(theme, 'node_modules', '.bin', 'shopify')
+      await mkdir(dirname(scriptPath))
+      await writeFile(scriptPath, '')
+      await writeFile(joinPath(app, 'package.json'), JSON.stringify({devDependencies: {'@shopify/cli-kit': '^4.0.0'}}))
+      await writeFile(
+        joinPath(theme, 'package.json'),
+        JSON.stringify({devDependencies: {'@shopify/cli-kit': '^4.0.0'}}),
+      )
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(getProjectDir).mockReturnValue(app)
+      vi.stubEnv('SHOPIFY_FLAG_PATH', theme)
+
+      await expect(
+        launchedFrom({scriptPath, workingDirectory: app, initialDirectory: app}, upgradeCLI),
+      ).rejects.toThrow('Could not determine the local project directory')
+      expect(addNPMDependencies).not.toHaveBeenCalled()
+    })
   })
 
   test('upgrades the dependency of a project without app or Hydrogen configuration, such as a theme', async () => {
@@ -1279,12 +2300,16 @@ describe('upgradeCLI result', () => {
       )
       vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
       vi.mocked(getProjectDir).mockReturnValue(undefined)
-      vi.mocked(dependencyProjectDirectory).mockReturnValue(directory)
       vi.mocked(checkForNewVersion).mockResolvedValue(undefined)
       vi.mocked(getPackageManager).mockResolvedValue('npm')
       vi.mocked(usesWorkspaces).mockResolvedValue(false)
+      const launch = {scriptPath: joinPath(directory, 'node_modules', '.bin', 'shopify'), workingDirectory: directory}
 
-      await expect(upgradeCLI()).resolves.toMatchObject({status: 'success', scope: 'local', directory})
+      await expect(launchedFrom(launch, upgradeCLI)).resolves.toMatchObject({
+        status: 'success',
+        scope: 'local',
+        directory,
+      })
       expect(addNPMDependencies).toHaveBeenCalledWith(
         [{name: '@shopify/cli-kit', version: 'latest'}],
         expect.objectContaining({directory, type: 'dev'}),
@@ -1301,15 +2326,16 @@ describe('upgradeCLI result', () => {
         JSON.stringify({workspaces: ['apps/*'], devDependencies: {'@shopify/cli-kit': '^4.0.0'}}),
       )
       await writeFile(joinPath(app, 'package.json'), JSON.stringify({dependencies: {react: '^18.0.0'}}))
-      vi.stubEnv('INIT_CWD', app)
       vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
       vi.mocked(getProjectDir).mockReturnValue(app)
-      vi.mocked(dependencyProjectDirectory).mockReturnValue(workspace)
       vi.mocked(checkForNewVersion).mockResolvedValue(undefined)
       vi.mocked(getPackageManager).mockResolvedValue('npm')
       vi.mocked(usesWorkspaces).mockResolvedValue(true)
+      const scriptPath = joinPath(workspace, 'node_modules', '.bin', 'shopify')
 
-      await expect(upgradeCLI()).resolves.toMatchObject({status: 'success', scope: 'local', directory: workspace})
+      await expect(
+        launchedFrom({scriptPath, workingDirectory: app, initialDirectory: app}, upgradeCLI),
+      ).resolves.toMatchObject({status: 'success', scope: 'local', directory: workspace})
       expect(addNPMDependencies).toHaveBeenCalledWith(
         [{name: '@shopify/cli-kit', version: 'latest'}],
         expect.objectContaining({directory: workspace, type: 'dev'}),
@@ -1326,18 +2352,145 @@ describe('upgradeCLI result', () => {
         joinPath(member, 'package.json'),
         JSON.stringify({devDependencies: {'@shopify/cli-kit': '^4.0.0'}}),
       )
-      vi.stubEnv('INIT_CWD', member)
       vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
       vi.mocked(getProjectDir).mockReturnValue(undefined)
-      vi.mocked(dependencyProjectDirectory).mockReturnValue(workspace)
       vi.mocked(checkForNewVersion).mockResolvedValue(undefined)
       vi.mocked(getPackageManager).mockResolvedValue('npm')
       vi.mocked(usesWorkspaces).mockResolvedValue(false)
+      const scriptPath = joinPath(workspace, 'node_modules', '.bin', 'shopify')
 
-      await expect(upgradeCLI()).resolves.toMatchObject({status: 'success', scope: 'local', directory: member})
+      await expect(
+        launchedFrom({scriptPath, workingDirectory: member, initialDirectory: member}, upgradeCLI),
+      ).resolves.toMatchObject({status: 'success', scope: 'local', directory: member})
       expect(addNPMDependencies).toHaveBeenCalledWith(
         [{name: '@shopify/cli-kit', version: 'latest'}],
         expect.objectContaining({directory: member, type: 'dev'}),
+      )
+    })
+  })
+
+  test.each([
+    ['npm -w or --prefix, from the hoisted node_modules', ['node_modules', '.bin', 'shopify']],
+    [
+      "Yarn, from the Plug'n'Play workspace's unplugged packages",
+      ['.yarn', 'unplugged', '@shopify-cli-npm-5.3.0-4a5b6c7d8e', 'node_modules', '@shopify', 'cli', 'bin', 'run.js'],
+    ],
+  ])(
+    'upgrades the workspace member that the package manager runs the CLI for from the workspace root: %s',
+    async (_case, scriptSegments) => {
+      await inTemporaryDirectory(async (workspace) => {
+        const member = joinPath(workspace, 'packages', 'my-theme')
+        await mkdir(member)
+        await writeFile(joinPath(workspace, 'package.json'), JSON.stringify({workspaces: ['packages/*']}))
+        await writeFile(
+          joinPath(member, 'package.json'),
+          JSON.stringify({devDependencies: {'@shopify/cli-kit': '^4.0.0'}}),
+        )
+        vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+        vi.mocked(getProjectDir).mockReturnValue(undefined)
+        vi.mocked(checkForNewVersion).mockResolvedValue(undefined)
+        vi.mocked(getPackageManager).mockResolvedValue('npm')
+        vi.mocked(usesWorkspaces).mockResolvedValue(false)
+        const scriptPath = joinPath(workspace, ...scriptSegments)
+
+        // The package manager runs the CLI in the member's folder, and names the root, where it started, in INIT_CWD.
+        await expect(
+          launchedFrom({scriptPath, workingDirectory: member, initialDirectory: workspace}, upgradeCLI),
+        ).resolves.toMatchObject({status: 'success', scope: 'local', directory: member})
+        expect(addNPMDependencies).toHaveBeenCalledWith(
+          [{name: '@shopify/cli-kit', version: 'latest'}],
+          expect.objectContaining({directory: member, type: 'dev'}),
+        )
+      })
+    },
+  )
+
+  test("fails with the parse error when the workspace member's package.json doesn't parse", async () => {
+    await inTemporaryDirectory(async (workspace) => {
+      const member = joinPath(workspace, 'packages', 'theme')
+      const packageJsonPath = joinPath(member, 'package.json')
+      await mkdir(member)
+      await writeFile(packageJsonPath, '{"devDependencies": {"@shopify/cli-kit": ')
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(getProjectDir).mockReturnValue(undefined)
+      const scriptPath = joinPath(member, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+
+      await expect(
+        launchedFrom({scriptPath, workingDirectory: member, initialDirectory: workspace}, upgradeCLI),
+      ).rejects.toThrow(`Failed to parse JSON from ${packageJsonPath}`)
+      expect(addNPMDependencies).not.toHaveBeenCalled()
+    })
+  })
+
+  test('upgrades the workspace member that it runs in, not another member that SHOPIFY_FLAG_PATH names', async () => {
+    await inTemporaryDirectory(async (workspace) => {
+      const themeA = joinPath(workspace, 'packages', 'theme-a')
+      const themeB = joinPath(workspace, 'packages', 'theme-b')
+      const declaresCLI = JSON.stringify({devDependencies: {'@shopify/cli-kit': '^4.0.0'}})
+      await writeFile(joinPath(workspace, 'package.json'), JSON.stringify({workspaces: ['packages/*']}))
+      await mkdir(themeA)
+      await mkdir(themeB)
+      await writeFile(joinPath(themeA, 'package.json'), declaresCLI)
+      await writeFile(joinPath(themeB, 'package.json'), declaresCLI)
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(getProjectDir).mockReturnValue(undefined)
+      vi.mocked(checkForNewVersion).mockResolvedValue(undefined)
+      vi.mocked(getPackageManager).mockResolvedValue('npm')
+      vi.mocked(usesWorkspaces).mockResolvedValue(false)
+      // The user set SHOPIFY_FLAG_PATH for theme commands. `shopify upgrade` has no --path flag.
+      vi.stubEnv('SHOPIFY_FLAG_PATH', themeB)
+      const scriptPath = joinPath(workspace, 'node_modules', '.bin', 'shopify')
+
+      await expect(
+        launchedFrom({scriptPath, workingDirectory: themeA, initialDirectory: themeA}, upgradeCLI),
+      ).resolves.toMatchObject({status: 'success', scope: 'local', directory: themeA})
+      expect(addNPMDependencies).toHaveBeenCalledWith(
+        [{name: '@shopify/cli-kit', version: 'latest'}],
+        expect.objectContaining({directory: themeA, type: 'dev'}),
+      )
+    })
+  })
+
+  test("upgrades a Yarn Plug'n'Play app that unplugs the CLI into a folder of its own, which the app's configuration finds", async () => {
+    await inTemporaryDirectory(async (app) => {
+      await writeFile(joinPath(app, 'package.json'), JSON.stringify({dependencies: {'@shopify/cli-kit': '^4.0.0'}}))
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(getProjectDir).mockImplementation((directory) => (directory === app ? app : undefined))
+      vi.mocked(checkForNewVersion).mockResolvedValue(undefined)
+      vi.mocked(getPackageManager).mockResolvedValue('yarn')
+      vi.mocked(usesWorkspaces).mockResolvedValue(false)
+      const unplugged = joinPath(app, 'vendor', 'unplugged', '@shopify-cli-npm-5.3.0-4a5b6c7d8e')
+      const scriptPath = joinPath(unplugged, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+
+      await expect(
+        launchedFrom({scriptPath, workingDirectory: app, initialDirectory: app}, upgradeCLI),
+      ).resolves.toMatchObject({status: 'success', scope: 'local', directory: app})
+    })
+  })
+
+  test("upgrades the app of a Yarn Plug'n'Play workspace that unplugs the CLI into a folder at its root, which the workspace's configuration names", async () => {
+    await inTemporaryDirectory(async (workspace) => {
+      const app = joinPath(workspace, 'apps', 'my-app')
+      await mkdir(app)
+      await writeFile(joinPath(workspace, 'package.json'), JSON.stringify({workspaces: ['apps/*']}))
+      await writeFile(joinPath(workspace, '.yarnrc.yml'), 'pnpUnpluggedFolder: ./vendor/unplugged\n')
+      await writeFile(joinPath(workspace, '.pnp.cjs'), '')
+      await writeFile(joinPath(app, 'package.json'), JSON.stringify({devDependencies: {'@shopify/cli-kit': '^4.0.0'}}))
+      vi.mocked(currentProcessIsGlobal).mockReturnValue(false)
+      vi.mocked(getProjectDir).mockReturnValue(app)
+      vi.mocked(checkForNewVersion).mockResolvedValue(undefined)
+      vi.mocked(getPackageManager).mockResolvedValue('yarn')
+      vi.mocked(usesWorkspaces).mockResolvedValue(false)
+      const unplugged = joinPath(workspace, 'vendor', 'unplugged', '@shopify-cli-npm-5.3.0-4a5b6c7d8e')
+      const scriptPath = joinPath(unplugged, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+
+      // Yarn runs the app's CLI from the workspace's unplugged folder in the app's folder, which it names in INIT_CWD.
+      await expect(
+        launchedFrom({scriptPath, workingDirectory: app, initialDirectory: app}, upgradeCLI),
+      ).resolves.toMatchObject({status: 'success', scope: 'local', directory: app})
+      expect(addNPMDependencies).toHaveBeenCalledWith(
+        [{name: '@shopify/cli-kit', version: 'latest'}],
+        expect.objectContaining({directory: app, type: 'dev'}),
       )
     })
   })

@@ -1,5 +1,6 @@
 import {
   createFileReadStream,
+  createFileWriteStream,
   copyFile,
   mkdir,
   fileHasExecutablePermissions,
@@ -26,6 +27,8 @@ import {
 import {joinPath, normalizePath} from './path.js'
 import * as array from '../common/array.js'
 import {describe, expect, test, vi} from 'vitest'
+import {statSync} from 'node:fs'
+import {finished} from 'node:stream/promises'
 
 describe('inTemporaryDirectory', () => {
   test('ties the lifecycle of the temporary directory to the lifecycle of the callback', async () => {
@@ -279,6 +282,24 @@ describe('createFileReadStream', () => {
       stream.on('end', () => {
         expect(data).toBe('est-con')
       })
+    })
+  })
+})
+
+describe('createFileWriteStream', () => {
+  test.skipIf(process.platform === 'win32')('creates the file with the mode that it is given', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      const filePath = joinPath(tmpDir, 'test-file')
+
+      // When
+      const stream = createFileWriteStream(filePath, {mode: 0o600})
+      stream.end('test-content')
+      await finished(stream)
+
+      // Then
+      expect((statSync(filePath).mode & 0o777).toString(8)).toBe('600')
+      await expect(readFile(filePath)).resolves.toBe('test-content')
     })
   })
 })

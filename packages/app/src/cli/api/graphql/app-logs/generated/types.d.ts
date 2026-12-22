@@ -16,7 +16,7 @@ export type Scalars = {
   /**
    * Represents an [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601)-encoded date and time string.
    * For example, 3:50 pm on September 7, 2019 in the time zone of UTC (Coordinated Universal Time) is
-   * represented as `"2019-09-07T15:50:00Z`".
+   * represented as `"2019-09-07T15:50:00Z"` or `"2019-09-07T15:50:00.123456789Z"`.
    */
   DateTime: { input: string; output: string; }
   /**

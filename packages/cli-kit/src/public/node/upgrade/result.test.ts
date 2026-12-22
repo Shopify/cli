@@ -39,6 +39,7 @@ describe('upgrade result contract', () => {
     {status: 'skipped', scope: 'global', reason: 'development'},
     {status: 'skipped', scope: 'local', reason: 'local-autoupgrade'},
     {status: 'skipped', scope: 'local', reason: 'dependency-not-found'},
+    {status: 'skipped', scope: 'local', reason: 'dependency-not-upgradable'},
   ])('encodes $status', (result) => {
     presentUpgradeResult(result, 'json')
     expect(JSON.parse(mockAndCaptureOutput().output())).toEqual(result)

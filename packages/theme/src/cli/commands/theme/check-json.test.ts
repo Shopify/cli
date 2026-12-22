@@ -2,7 +2,7 @@ import Check from './check.js'
 import {checkTheme, formatOffensesJson, sortOffenses} from '../../services/check.js'
 import {themeCheckJsonOutputSchema} from '../../services/check/types.js'
 import {encodeThemeCheckResult} from '../../services/check/result.js'
-import {expect, test, vi} from 'vitest'
+import {afterEach, expect, test, vi} from 'vitest'
 import {withCapturedStandardStreams} from '@shopify/cli-kit/node/testing/output'
 import {themeCheckRun, Severity, SourceCodeType, path as pathUtils} from '@shopify/theme-check-node'
 import {inTemporaryDirectory, writeFile, fileExists} from '@shopify/cli-kit/node/fs'
@@ -16,6 +16,14 @@ vi.mock('@shopify/theme-check-node', async (importOriginal) => ({
   themeCheckRun: vi.fn(),
 }))
 vi.mock('@shopify/cli-kit/node/environments')
+
+// Where a command records its choice of JSON output, so that every copy of cli-kit in the process reads it.
+const jsonOutputChoiceKey = Symbol.for('shopify.cli.json-output')
+
+afterEach(() => {
+  // A command's choice of JSON output holds for the rest of the process.
+  delete (globalThis as {[key: symbol]: unknown})[jsonOutputChoiceKey]
+})
 
 const offense = {
   type: SourceCodeType.LiquidHtml,
@@ -249,6 +257,46 @@ test.each(
       } finally {
         process.exitCode = previousExitCode
       }
+    })
+  },
+)
+
+test.each(['json = true', 'output = "json"'])(
+  'records the choice of JSON output when one environment of a batch selects it: %s',
+  async (setting) => {
+    await inTemporaryDirectory(async (directory) => {
+      await writeFile(
+        resolvePath(directory, 'shopify.theme.toml'),
+        [
+          '[environments.first]',
+          `path = ${JSON.stringify(directory)}`,
+          '[environments.second]',
+          `path = ${JSON.stringify(directory)}`,
+          setting,
+        ].join('\n'),
+      )
+      const {loadEnvironment} = await import('@shopify/cli-kit/node/environments')
+      const actual = await vi.importActual<typeof import('@shopify/cli-kit/node/environments')>(
+        '@shopify/cli-kit/node/environments',
+      )
+      vi.mocked(loadEnvironment).mockImplementation((environment, filename, options) =>
+        actual.loadEnvironment(environment, filename, {...options, from: directory}),
+      )
+      vi.mocked(themeCheckRun).mockResolvedValue({offenses: [], theme: [], config: {} as never})
+      const config = await configuration()
+
+      await withCapturedStandardStreams(async ({stdout}) => {
+        const argv = ['-e', 'first', '-e', 'second']
+        await runWithCommandEventsForCommand(argv, () => new Check(argv, config).run())
+        expect(JSON.parse(stdout())).toEqual({
+          environments: [
+            {environment: 'first', result: emptyResult},
+            {environment: 'second', result: emptyResult},
+          ],
+        })
+      })
+
+      expect((globalThis as {[key: symbol]: unknown})[jsonOutputChoiceKey]).toBe(true)
     })
   },
 )

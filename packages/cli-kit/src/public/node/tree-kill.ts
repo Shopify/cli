@@ -4,10 +4,73 @@
 
 import {outputDebug} from './output.js'
 import {spawn} from 'child_process'
+import {win32 as win32Path} from 'node:path'
+
+const DEFAULT_WINDOWS_SYSTEM_ROOT = 'C:\\Windows'
+const WINDOWS_DRIVE_ROOT_PATTERN = /^[a-zA-Z]:[\\/]/
+const POWERSHELL_SINGLE_QUOTES = /['\u2018\u2019\u201a\u201b]/g
+const MAX_WINDOWS_STDERR_LENGTH = 4096
 
 type ProcessTree = Record<string, string[]>
 
 type AfterKillCallback = (error?: Error) => void
+
+function findEnvValue(env: NodeJS.ProcessEnv, lowerKey: string): string | undefined {
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === lowerKey && value !== undefined) {
+      return value
+    }
+  }
+  return undefined
+}
+
+function hasUnsafeRootChar(value: string): boolean {
+  return value.includes('\0') || value.includes('\r') || value.includes('\n')
+}
+
+function resolveWindowsSystemRoot(env: NodeJS.ProcessEnv = process.env): string {
+  const candidates = [findEnvValue(env, 'systemroot'), findEnvValue(env, 'windir')]
+  for (const candidate of candidates) {
+    if (!candidate) continue
+    const trimmed = candidate.trim()
+    if (WINDOWS_DRIVE_ROOT_PATTERN.test(trimmed) && !hasUnsafeRootChar(trimmed)) {
+      return trimmed
+    }
+  }
+  return DEFAULT_WINDOWS_SYSTEM_ROOT
+}
+
+function windowsSystemPaths(env: NodeJS.ProcessEnv = process.env): {
+  system32: string
+  taskkill: string
+  powershell: string
+} {
+  const system32 = win32Path.join(resolveWindowsSystemRoot(env), 'System32')
+  return {
+    system32,
+    taskkill: win32Path.join(system32, 'taskkill.exe'),
+    powershell: win32Path.join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+  }
+}
+
+function escapePowerShellSingleQuoted(value: string): string {
+  return value.replace(POWERSHELL_SINGLE_QUOTES, '$&$&')
+}
+
+// The console host (conhost.exe) of a root that owns its console is a child of the root. Ending it breaks
+// the console for the root and for every program started in it, including taskkill, so it is left out.
+// taskkill exits with 128 when the process already exited, which is not a failure.
+function windowsKillChildrenCommand(rootPid: string, taskkill: string): string {
+  const escapedTaskkill = escapePowerShellSingleQuoted(taskkill)
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$procs = @(Get-CimInstance Win32_Process -Filter "ParentProcessId = ${rootPid} AND ProcessId <> $PID AND Name <> 'conhost.exe'")`,
+    "$ErrorActionPreference = 'Continue'",
+    '$exitCode = 0',
+    `foreach ($p in $procs) { & '${escapedTaskkill}' /pid $p.ProcessId /T /F | Out-Null; if ($exitCode -eq 0 -and $LASTEXITCODE -notin 0, 128) { $exitCode = $LASTEXITCODE } }`,
+    'exit $exitCode',
+  ].join('; ')
+}
 
 /**
  * Kills the process that calls the method and all its children.
@@ -69,23 +132,40 @@ function adaptedTreeKill(
   // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- default handles all Unix-like platforms
   switch (process.platform) {
     case 'win32': {
-      // Security: Use spawn instead of exec to avoid shell injection when killing processes on Windows
-      // Exclude the querying PowerShell process as well as the root when only children should stop.
-      const command = killRoot ? 'taskkill' : 'powershell.exe'
+      // Use absolute System32 paths, and System32 as cwd, to stop processes on Windows.
+      // When the root is kept, the PowerShell process that queries the children is left out as well as the root.
+      const {system32, taskkill, powershell} = windowsSystemPaths()
+      const command = killRoot ? taskkill : powershell
       const args = killRoot
         ? ['/pid', rootPid, '/T', '/F']
-        : [
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            `Get-CimInstance Win32_Process -Filter "ParentProcessId = ${rootPid} AND ProcessId <> $PID" -ErrorAction Stop | ForEach-Object { taskkill /pid $_.ProcessId /T /F | Out-Null }`,
-          ]
-      const taskkill = spawn(command, args)
-      taskkill.on('close', (code: number) => {
+        : ['-NoProfile', '-NonInteractive', '-Command', windowsKillChildrenCommand(rootPid, taskkill)]
+      const child = spawn(command, args, {cwd: system32})
+      let stderr = ''
+      child.stdout?.on('data', () => {})
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        if (stderr.length >= MAX_WINDOWS_STDERR_LENGTH) return
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+        stderr += text.slice(0, MAX_WINDOWS_STDERR_LENGTH - stderr.length)
+      })
+      let settled = false
+      const finish = (error?: Error) => {
+        if (settled) return
+        settled = true
+        callback(error)
+      }
+      child.on('error', (error: Error) => {
+        finish(error)
+      })
+      child.on('close', (code: number | null) => {
         if (code === 0) {
-          callback()
+          finish()
         } else {
-          callback(new Error(`${command} exited with code ${code}`))
+          const detail = stderr.trim()
+          finish(
+            new Error(
+              detail ? `${command} exited with code ${code}: ${detail}` : `${command} exited with code ${code}`,
+            ),
+          )
         }
       })
       break

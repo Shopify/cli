@@ -18,6 +18,7 @@ import {buildAppURLForAdmin} from '../../../utilities/app/app-url.js'
 import {ApplicationURLs} from '../urls.js'
 import {DeveloperPlatformClient} from '../../../utilities/developer-platform-client.js'
 import {AppEventWatcher} from '../app-events/app-event-watcher.js'
+import {generateExtensionServerKey, redactExtensionServerKey} from '../extension.js'
 import {reloadApp} from '../../../models/app/loader.js'
 import {resolveGraphiQLKey} from '@shopify/cli-kit/node/graphiql/server'
 import {getAvailableTCPPort} from '@shopify/cli-kit/node/tcp'
@@ -30,6 +31,7 @@ interface ProxyServerProcess extends BaseProcess<{
   port: number
   rules: {[key: string]: string}
   localhostCert?: LocalhostCert
+  extensionServerKey: string
 }> {
   type: 'proxy-server'
 }
@@ -120,6 +122,9 @@ export async function setupDevProcesses({
       ? `http://localhost:${graphiqlPort}/graphiql?key=${encodeURIComponent(resolvedGraphiqlKey)}`
       : undefined
 
+  // The UI extensions server and the dev session both name the server's URLs, so they share one key for the run.
+  const extensionServerKey = generateExtensionServerKey()
+
   const appEmbedded = reloadedApp.configuration.embedded
   const hasExtensions = reloadedApp.nonConfigExtensions.length > 0
   const devSessionStatusManager = new DevSessionStatusManager({
@@ -161,6 +166,7 @@ export async function setupDevProcesses({
       subscriptionProductUrl: commandOptions.subscriptionProductUrl,
       checkoutCartUrl: commandOptions.checkoutCartUrl,
       proxyUrl: network.proxyUrl,
+      extensionServerKey,
       appName: reloadedApp.name,
       appDotEnvFile: reloadedApp.dotenv,
       grantedScopes: remoteApp.grantedScopes,
@@ -173,6 +179,7 @@ export async function setupDevProcesses({
       apiKey,
       developerPlatformClient,
       url: network.proxyUrl,
+      extensionServerKey,
       appId: remoteApp.id,
       organizationId: remoteApp.organizationId,
       storeFqdn,
@@ -220,7 +227,12 @@ export async function setupDevProcesses({
   ].filter(stripUndefineds)
 
   // Add http server proxy & configure ports, for processes that need it
-  const processesWithProxy = await setPortsAndAddProxyProcess(processes, network.proxyPort, network.reverseProxyCert)
+  const processesWithProxy = await setPortsAndAddProxyProcess(
+    processes,
+    network.proxyPort,
+    extensionServerKey,
+    network.reverseProxyCert,
+  )
 
   return {
     processes: processesWithProxy,
@@ -237,6 +249,7 @@ const stripUndefineds = <T>(process: T | undefined | false): process is T => {
 async function setPortsAndAddProxyProcess(
   processes: DevProcesses,
   proxyPort: number,
+  extensionServerKey: string,
   reverseProxyCert?: LocalhostCert,
 ): Promise<DevProcesses> {
   // Convert processes that use proxying to have a port number and register their mapping rules
@@ -275,6 +288,7 @@ async function setPortsAndAddProxyProcess(
         port: proxyPort,
         rules: allRules,
         localhostCert: reverseProxyCert,
+        extensionServerKey,
       },
     })
   }
@@ -286,8 +300,12 @@ export const startProxyServer: DevProcessFunction<{
   port: number
   rules: {[key: string]: string}
   localhostCert?: LocalhostCert
-}> = async ({abortSignal, stdout}, {port, rules, localhostCert}) => {
-  const {server} = await getProxyingWebServer(rules, abortSignal, localhostCert, stdout)
+  extensionServerKey: string
+}> = async ({abortSignal, stdout}, {port, rules, localhostCert, extensionServerKey}) => {
+  // The UI extensions server's paths carry its key, so the proxy's warnings mask it.
+  const {server} = await getProxyingWebServer(rules, abortSignal, localhostCert, stdout, (path) =>
+    redactExtensionServerKey(path, extensionServerKey),
+  )
   outputInfo(
     `Proxy server started on port ${port} ${localhostCert ? `with certificate ${localhostCert.certPath}` : ''}`,
     stdout,

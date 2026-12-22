@@ -1,5 +1,6 @@
 import {getProxyingWebServer} from './http-reverse-proxy.js'
 import {AbortController} from '@shopify/cli-kit/node/abort'
+import {mockAndCaptureOutput} from '@shopify/cli-kit/node/testing/output'
 import {describe, test, expect} from 'vitest'
 import fetch from 'node-fetch'
 import WebSocket, {WebSocketServer} from 'ws'
@@ -99,6 +100,77 @@ describe.sequential.each(each)('http-reverse-proxy for %s', (protocol) => {
       .toBe('closed')
   })
 })
+
+describe('http-reverse-proxy warnings', () => {
+  // A fixture, not a real key: the proxy's caller passes the function that masks its own secrets.
+  const fixtureKey = 'fixture-key-0123456789'
+  const redactPath = (path: string) => path.split(fixtureKey).join('*****')
+
+  test('masks the path of a web request whose target is unreachable', async () => {
+    const output = mockAndCaptureOutput()
+    output.clear()
+    const proxy = await startProxyToUnreachableTarget(redactPath)
+    const abortController = new AbortController()
+
+    const request = fetch(`http://localhost:${proxy.port}/extensions/${fixtureKey}/payload`, {
+      signal: abortController.signal,
+    }).catch(() => undefined)
+
+    await expect.poll(() => output.warn()).toContain('Unreachable target')
+    abortController.abort()
+    await request
+    await proxy.close()
+
+    expect(output.warn()).toContain('Error forwarding web request')
+    expect(output.warn()).toContain('for path: "/extensions/*****/payload"')
+    expect(output.warn()).not.toContain(fixtureKey)
+  })
+
+  test('masks the path of a websocket request whose target is unreachable', async () => {
+    const output = mockAndCaptureOutput()
+    output.clear()
+    const proxy = await startProxyToUnreachableTarget(redactPath)
+
+    await new Promise<void>((resolve) => {
+      const ws = new WebSocket(`ws://localhost:${proxy.port}/extensions/${fixtureKey}`)
+      ws.on('error', () => resolve())
+      ws.on('close', () => resolve())
+    })
+    await expect.poll(() => output.warn()).toContain('Unreachable target')
+    await proxy.close()
+
+    expect(output.warn()).toContain('Error forwarding websocket request')
+    expect(output.warn()).toContain(`for path: "/extensions/*****"`)
+    expect(output.warn()).not.toContain(fixtureKey)
+  })
+})
+
+async function startProxyToUnreachableTarget(redactPath: (path: string) => string) {
+  // A port that nothing listens on: the server closes before the proxy forwards to it.
+  const closedServer = http.createServer()
+  await new Promise<void>((resolve) => closedServer.listen(0, 'localhost', resolve))
+  const closedPort = (closedServer.address() as net.AddressInfo).port
+  await new Promise<void>((resolve) => closedServer.close(() => resolve()))
+
+  const abortController = new AbortController()
+  const {server} = await getProxyingWebServer(
+    {'/extensions': `http://localhost:${closedPort}`},
+    abortController.signal,
+    undefined,
+    undefined,
+    redactPath,
+  )
+  await new Promise<void>((resolve) => server.listen(0, 'localhost', resolve))
+  const port = (server.address() as net.AddressInfo).port
+
+  return {
+    port,
+    close: async () => {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
 
 function getTestReverseProxy(protocol: 'http' | 'https') {
   return test.extend<{

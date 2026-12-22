@@ -13,11 +13,13 @@
  * ```
  */
 import {isReleaseVersion, VersionComparator} from './versions.js'
-import {isSubpath, joinPath} from '@shopify/cli-kit/node/path'
+import {isSubpath, joinPath, normalizePath} from '@shopify/cli-kit/node/path'
+// eslint-disable-next-line no-restricted-imports -- The trust checks run synchronously, and cli-kit's exec helpers are asynchronous and load more code before every command.
+import {spawnSync} from 'node:child_process'
 import {existsSync, lstatSync, readFileSync, realpathSync, writeFileSync} from 'node:fs'
 // eslint-disable-next-line no-restricted-imports -- The trust checks need the system's own path rules, under which a backslash is part of a POSIX folder name.
 import {posix, win32} from 'node:path'
-import {homedir} from 'node:os'
+import {homedir, userInfo} from 'node:os'
 
 /** Overrides the folder of installed versions, for example in tests. */
 const installsDirectoryEnvironmentVariable = 'SHOPIFY_CLI_INSTALLS_DIRECTORY'
@@ -85,10 +87,16 @@ export function autoUpgradeOffFile(root: string): string {
  *
  * On other systems, the folders from the root down to the real folder are checked:
  * - Each belongs to the user or to root.
- * - Other users can't replace any of them: neither the group nor others can write to a folder on the way, unless it
- *   has the sticky bit, as `/tmp` does, which stops them from renaming or removing what isn't theirs.
+ * - Neither the group nor others can write to any of them, so no other user can change what's on the way. A folder
+ *   with the sticky bit, such as `/tmp`, doesn't count as closed: others can't remove what isn't theirs there, but
+ *   they can still add files and folders.
  * - One of them belongs to the user and only the user can open it, such as `~/Library` on macOS, or the folder that
  *   the CLI installs into. Other users can't reach anything inside such a folder, whatever the permissions inside it.
+ * - On macOS, no folder on the path has an access control list that lets another account change it: such a list can
+ *   give rights that the folder's mode doesn't show. Entries for the user, and entries that only deny rights, such as
+ *   the one that macOS puts on the home folder and its standard folders, don't count. A folder whose list lets another
+ *   account search it doesn't count as one that only the user can open: that account can reach what's inside it. When
+ *   the lists can't be read, the folder isn't trusted. Access control lists on other systems aren't read.
  *
  * @param directory - The folder.
  * @param platform - The operating system.
@@ -109,21 +117,26 @@ export function privateRealPath(
     // A backslash is part of a folder's name here, but the paths of files inside the folder are joined as if it were
     // a separator, and would name files in another folder than the one checked.
     if (realDirectory.includes('\\')) return undefined
-    return onlyUserCanReach(realDirectory) ? realDirectory : undefined
+    // An entry that lets another account search a folder can only make the walk fail, so it's read only when the
+    // modes pass.
+    if (!onlyUserCanReach(realDirectory)) return undefined
+    if (platform !== 'darwin') return realDirectory
+    const searchableByOthers = foldersOthersCanSearch(foldersFromRoot(realDirectory))
+    return searchableByOthers && onlyUserCanReach(realDirectory, searchableByOthers) ? realDirectory : undefined
     // eslint-disable-next-line no-catch-all/no-catch-all
   } catch {
     return undefined
   }
 }
 
-function onlyUserCanReach(realDirectory: string): boolean {
+function onlyUserCanReach(realDirectory: string, searchableByOthers = new Set<string>()): boolean {
   const userId = process.getuid?.()
   if (userId === undefined) return false
   for (const folder of foldersFromRoot(realDirectory)) {
     const stats = lstatSync(folder)
     if (!stats.isDirectory() || (stats.uid !== userId && stats.uid !== 0)) return false
-    if (stats.uid === userId && (stats.mode & 0o077) === 0) return true
-    if ((stats.mode & 0o022) !== 0 && (stats.mode & 0o1000) === 0) return false
+    if (stats.uid === userId && (stats.mode & 0o077) === 0 && !searchableByOthers.has(folder)) return true
+    if ((stats.mode & 0o022) !== 0) return false
   }
   return false
 }
@@ -132,6 +145,72 @@ function foldersFromRoot(path: string): string[] {
   const folders = [path]
   for (let parent = posix.dirname(path); parent !== folders[0]; parent = posix.dirname(parent)) folders.unshift(parent)
   return folders
+}
+
+// The rights of an access control list entry that let an account change a folder: add, remove or rename what's in it,
+// remove the folder, or change its attributes, permissions or owner. For folders, `ls` names the rights to write and
+// to append `add_file` and `add_subdirectory`.
+const aclWriteRights = new Set([
+  'write',
+  'add_file',
+  'add_subdirectory',
+  'delete_child',
+  'append',
+  'writeattr',
+  'writeextattr',
+  'writesecurity',
+  'chown',
+  'delete',
+])
+
+/**
+ * The folders whose access control lists let another account than the user search them, as macOS's `ls -lde` lists
+ * them.
+ *
+ * @param folders - The real paths of the folders.
+ * @returns Those folders, or undefined when an entry lets another account change one of the folders, or when `ls` fails,
+ * times out or gives output that {@link aclAccounts} can't read.
+ */
+function foldersOthersCanSearch(folders: string[]): Set<string> | undefined {
+  // `ls` usually lists a few folders in milliseconds, but it names accounts through the directory service, which can
+  // wait on a network server. The check waits a second at most: enough for a busy machine, without hanging when the
+  // service doesn't answer. `ls` gets no environment variables, so none of them changes what it prints.
+  const listing = spawnSync('/bin/ls', ['-lde', ...folders], {encoding: 'utf8', env: {}, timeout: 1000})
+  const accounts = listing.status === 0 ? aclAccounts(listing.stdout, folders.length) : undefined
+  const isAnotherAccount = (account: string) => account !== `user:${userInfo().username}`
+  if (!accounts || accounts.some(({change}) => change.some(isAnotherAccount))) return undefined
+  return new Set(folders.filter((_folder, index) => accounts[index]?.search.some(isAnotherAccount)))
+}
+
+/**
+ * Reads the accounts that access control lists allow to change folders, and to search them, from the output of macOS's
+ * `ls -lde` for the folders: a line for each folder, followed by a line for each entry of its access control list, such
+ * as ` 0: group:everyone deny delete`. An entry names an account as `user:<name>` or `group:<name>`, or by its UUID when
+ * the account has no name, then says `inherited` when the folder inherited the entry, and whether it allows or denies
+ * the rights that follow, such as ` 1: group:staff inherited allow list,add_file,file_inherit`. Entries that deny
+ * rights only take them away.
+ *
+ * @param listing - The output of `ls -lde`.
+ * @param folderCount - The number of folders that `ls` listed.
+ * @returns For each folder, in order, the accounts that an entry allows a right to change it, and those that an entry
+ * allows to search it, as `ls` names them, or undefined when the output isn't a listing of that number of folders.
+ */
+export function aclAccounts(listing: string, folderCount: number): {change: string[]; search: string[]}[] | undefined {
+  const folders: {change: string[]; search: string[]}[] = []
+  for (const line of listing.split('\n')) {
+    if (/^d[-rwxsStT]{9}[ @+]/.test(line)) {
+      folders.push({change: [], search: []})
+    } else if (line !== '') {
+      const entry = /^ \d+: (.+?)(?: inherited)? (allow|deny) ([\w,]*)$/.exec(line)
+      const accounts = folders[folders.length - 1]
+      if (!entry || !accounts) return undefined
+      const [, account = '', type, rights = ''] = entry
+      const allowed = type === 'allow' ? rights.split(',') : []
+      if (allowed.some((right) => aclWriteRights.has(right))) accounts.change.push(account)
+      if (allowed.includes('search')) accounts.search.push(account)
+    }
+  }
+  return folders.length === folderCount ? folders : undefined
 }
 
 // A relative folder would depend on the current folder, which may be a project that someone else wrote, so it's
@@ -164,6 +243,36 @@ export function platformInstallsDirectory(
 }
 
 /**
+ * Says how the launcher treats an installation, from the real path of the package, which it resolves once:
+ * - `homebrew`: Homebrew upgrades it, checking the checksum that its formula pins. Its formula's wrapper sets
+ *   `SHOPIFY_HOMEBREW_FORMULA`, and it installs into its Cellar.
+ * - `package-store`: a package store that pins what each package holds, such as Nix's or Guix's, upgrades it.
+ * - `bun`: Bun applies its own settings to what it installs, such as a minimum release age. The package, or the link
+ *   that ran its script, such as `~/.bun/bin/shopify`, is in one of Bun's folders (see {@link isBunPath}).
+ * - `pnpm`: pnpm installed it, so the launcher keeps its copies apart, in their own folder.
+ *
+ * The launcher runs no copies for the first three.
+ *
+ * @param installedDirectory - The folder of the `@shopify/cli` package that the package manager installed.
+ * @param env - The environment variables.
+ * @param scriptPath - The path of the script that started the CLI, as it was run, `process.argv[1]`.
+ * @returns The kind of installation, or undefined for any other, such as npm's.
+ */
+export function installationKind(
+  installedDirectory: string,
+  env: NodeJS.ProcessEnv = process.env,
+  scriptPath?: string,
+): 'homebrew' | 'package-store' | 'bun' | 'pnpm' | undefined {
+  const realDirectory = realPathOf(installedDirectory)
+  if (env.SHOPIFY_HOMEBREW_FORMULA || isInHomebrewCellar(realDirectory)) return 'homebrew'
+  const normalizedDirectory = realDirectory === undefined ? undefined : normalizePath(realDirectory)
+  if (normalizedDirectory && /\/(?:nix|gnu)\/store\//.test(normalizedDirectory)) return 'package-store'
+  if ((scriptPath && isBunPath(scriptPath)) || (normalizedDirectory && isBunPath(normalizedDirectory))) return 'bun'
+  if (normalizedDirectory && isPnpmPath(normalizedDirectory)) return 'pnpm'
+  return undefined
+}
+
+/**
  * Whether Homebrew installed the CLI: the wrapper of its formula sets `SHOPIFY_HOMEBREW_FORMULA`, and it installs into
  * its Cellar.
  *
@@ -172,29 +281,66 @@ export function platformInstallsDirectory(
  * @returns True for a Homebrew installation.
  */
 export function isHomebrewInstallation(installedDirectory: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env.SHOPIFY_HOMEBREW_FORMULA) return true
-  try {
-    return realpathSync.native(installedDirectory).toLowerCase().includes('/cellar/')
-    // eslint-disable-next-line no-catch-all/no-catch-all
-  } catch {
-    return false
-  }
+  return Boolean(env.SHOPIFY_HOMEBREW_FORMULA) || isInHomebrewCellar(realPathOf(installedDirectory))
 }
 
 /**
- * Whether pnpm installed the CLI: the real path of a package that it installs runs through its `.pnpm` folder, or its
- * home folder, such as `~/Library/pnpm`. cli-kit recognizes pnpm by the same word.
+ * Whether pnpm installed the CLI: the real path of a package that it installs runs through its store, or its home
+ * folder, such as `~/Library/pnpm`.
  *
  * @param installedDirectory - The folder of the `@shopify/cli` package that the package manager installed.
  * @returns True for a pnpm installation.
  */
 export function isPnpmInstallation(installedDirectory: string): boolean {
+  const realDirectory = realPathOf(installedDirectory)
+  return realDirectory !== undefined && isPnpmPath(realDirectory)
+}
+
+// Compared in the real path as the system gives it, with its own separators: Homebrew doesn't run on Windows, where a
+// folder named Cellar would otherwise count.
+function isInHomebrewCellar(realDirectory: string | undefined): boolean {
+  return realDirectory?.toLowerCase().includes('/cellar/') ?? false
+}
+
+function realPathOf(directory: string): string | undefined {
   try {
-    return realpathSync.native(installedDirectory).toLowerCase().includes('pnpm')
+    return realpathSync.native(directory)
     // eslint-disable-next-line no-catch-all/no-catch-all
   } catch {
-    return false
+    return undefined
   }
+}
+
+// A folder named `.bun` or `bun`, or the layout of Bun's global folder, wherever Bun is installed.
+export const bunPathPattern = /(?:^|\/)\.?bun(?:\/|$)|\/install\/global\/node_modules(?:\/|$)/
+
+/**
+ * Whether a path runs through one of Bun's folders: one named `.bun` or `bun`, compared by whole folder names, so that a
+ * folder whose name only holds the word, such as `ubuntu`, doesn't count, or Bun's global folder,
+ * `<folder>/install/global/node_modules`, wherever Bun is installed.
+ *
+ * @param path - The path.
+ * @returns True when the path is in one of Bun's folders.
+ */
+export function isBunPath(path: string): boolean {
+  return bunPathPattern.test(normalizePath(path).toLowerCase())
+}
+
+// pnpm's home folder and the `.pnpm` folder of pnpm 10 and earlier, or the layout of the store of later versions.
+export const pnpmPathPattern =
+  /(?:^|\/)\.?pnpm(?:\/|$)|\/v\d+\/links\/@[^/]*\/[^/]+\/\d[^/]*\/[\da-f]+\/node_modules(?:\/|$)/
+
+/**
+ * Whether a path runs through one of pnpm's folders: its home folder, named `pnpm`, or the `.pnpm` folder of pnpm 10 and
+ * earlier, compared by whole folder names, so that a folder whose name only holds the word doesn't count. Or the layout
+ * of the store of pnpm 11 and later, `<store>/v<n>/links/@<scope>/<name>/<version>/<hash>/node_modules`, whatever the
+ * store's folder is called.
+ *
+ * @param path - The path.
+ * @returns True when the path is in one of pnpm's folders.
+ */
+export function isPnpmPath(path: string): boolean {
+  return pnpmPathPattern.test(normalizePath(path).toLowerCase())
 }
 
 export function pointerPath(platformDirectory: string, major: number): string {

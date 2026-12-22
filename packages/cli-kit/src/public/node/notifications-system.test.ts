@@ -7,17 +7,27 @@ import {
 } from './notifications-system.js'
 import {renderError, renderInfo, renderWarning} from './ui.js'
 import {fetch} from './http.js'
+import {inTemporaryDirectory} from './fs.js'
+import {LocalStorage} from './local-storage.js'
 import {sniffForJson} from './path.js'
 import {exec} from './system.js'
-import {cacheRetrieve, cacheStore} from '../../private/node/conf-store.js'
+import {getCurrentCommandId} from './global-context.js'
+import {cacheRetrieve, cacheStore, type ConfSchema} from '../../private/node/conf-store.js'
 import {runsUnattended} from '../../private/node/context/unattended.js'
+import {recordJsonOutputChoice} from '../../private/node/json-output-choice.js'
 import {afterEach, describe, expect, test, vi} from 'vitest'
 
 vi.mock('./ui.js')
-vi.mock('../../private/node/conf-store.js')
+vi.mock('../../private/node/conf-store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../private/node/conf-store.js')>()),
+  cacheRetrieve: vi.fn(),
+  cacheStore: vi.fn(),
+}))
 vi.mock('./path.js')
 vi.mock('./system.js')
 vi.mock('./http.js')
+vi.mock('./global-context.js', () => ({getCurrentCommandId: vi.fn(() => '')}))
+// Interactive by default, with the real rule for CI systems.
 vi.mock('../../private/node/context/unattended.js', () => ({runsUnattended: vi.fn(() => false)}))
 
 const betweenVersins1and2: Notification = {
@@ -270,7 +280,22 @@ const testCases: TestCase[] = [
 afterEach(() => {
   // Restore Date mock
   vi.useRealTimers()
+  // A command's choice of JSON output holds for the rest of the process.
+  delete (globalThis as {[key: symbol]: unknown})[Symbol.for('shopify.cli.json-output')]
 })
+
+// Runs `run` with the cache functions reading and writing a real cache in a temporary directory.
+async function withCache(run: () => void | Promise<void>) {
+  const actual = await vi.importActual<typeof import('../../private/node/conf-store.js')>(
+    '../../private/node/conf-store.js',
+  )
+  await inTemporaryDirectory(async (cwd) => {
+    const config = new LocalStorage<ConfSchema>({cwd})
+    vi.mocked(cacheRetrieve).mockImplementation((key) => actual.cacheRetrieve(key, config))
+    vi.mocked(cacheStore).mockImplementation((key, value) => actual.cacheStore(key, value, config))
+    await run()
+  })
+}
 
 describe('filterNotifications', () => {
   test.each(testCases)('Filter for %name', ({input, commandId, version, date, surfaces, output}) => {
@@ -339,9 +364,45 @@ describe('filterNotifications', () => {
     const result2 = filterNotifications([showOnceAWeek], 'version')
     expect(result2).toEqual([])
   })
+
+  test.each([showOnceADay, showOnceAWeek])(
+    'Filter for frequency $frequency shows a notification last shown in the future, as after the system clock moves back',
+    async (notification) => {
+      await withCache(async () => {
+        // Given
+        vi.setSystemTime(new Date('2020-01-22T08:00:00.000Z'))
+        cacheStore(`notification-${notification.id}`, Date.now().toString())
+        vi.setSystemTime(new Date('2020-01-15T08:00:00.000Z'))
+
+        // When
+        const result = filterNotifications([notification], 'version')
+
+        // Then
+        expect(result).toEqual([notification])
+      })
+    },
+  )
 })
 
 describe('showNotificationsIfNeeded', () => {
+  test('shows only the notifications that stop a command in a CI system that sets no CI variable, such as Jenkins', async () => {
+    // Given: such a system runs unattended
+    const notifications = [errorNotification, infoNotification]
+    vi.mocked(cacheRetrieve).mockReturnValue({value: JSON.stringify({notifications}), timestamp: 0})
+    vi.mocked(runsUnattended).mockReturnValue(true)
+
+    // When
+    const shown = showNotificationsIfNeeded(undefined, {
+      SHOPIFY_UNIT_TEST: 'false',
+      JENKINS_URL: 'https://ci.example.com/',
+    })
+
+    // Then
+    await expect(shown).rejects.toThrow()
+    expect(renderError).toHaveBeenCalled()
+    expect(renderInfo).not.toHaveBeenCalled()
+  })
+
   test('an info notification triggers a renderInfo call', async () => {
     // Given
     const notifications = [infoNotification]
@@ -364,6 +425,20 @@ describe('showNotificationsIfNeeded', () => {
 
     // Then
     expect(renderWarning).toHaveBeenCalled()
+  })
+
+  test('info and warning notifications show from the cache, without a fetch of the feed', async () => {
+    // Given
+    const notifications = [infoNotification, warningNotification]
+    vi.mocked(cacheRetrieve).mockReturnValue({value: JSON.stringify({notifications}), timestamp: 0})
+
+    // When
+    await showNotificationsIfNeeded(undefined, {SHOPIFY_UNIT_TEST: 'false'})
+
+    // Then
+    expect(renderInfo).toHaveBeenCalled()
+    expect(renderWarning).toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
   })
 
   test('an error notification triggers a renderError call and throws an error', async () => {
@@ -403,6 +478,48 @@ describe('showNotificationsIfNeeded', () => {
     expect(renderInfo).not.toHaveBeenCalled()
   })
 
+  test('an error notification still stops the command in unattended runs', async () => {
+    // Given
+    const notifications = [errorNotification]
+    vi.mocked(cacheRetrieve).mockReturnValue({value: JSON.stringify({notifications}), timestamp: 0})
+    vi.mocked(runsUnattended).mockReturnValue(true)
+
+    // When
+    await expect(showNotificationsIfNeeded(undefined, {SHOPIFY_UNIT_TEST: 'false'})).rejects.toThrowError()
+
+    // Then
+    expect(renderError).toHaveBeenCalled()
+  })
+
+  test('only error notifications show in unattended runs, and the others stay for an interactive run', async () => {
+    // Given
+    const notifications = [warningNotification, errorNotification]
+    vi.mocked(cacheRetrieve).mockReturnValue({value: JSON.stringify({notifications}), timestamp: 0})
+    vi.mocked(runsUnattended).mockReturnValue(true)
+
+    // When
+    await expect(showNotificationsIfNeeded(undefined, {SHOPIFY_UNIT_TEST: 'false'})).rejects.toThrowError()
+
+    // Then
+    expect(renderWarning).not.toHaveBeenCalled()
+    expect(renderError).toHaveBeenCalled()
+    expect(cacheStore).not.toHaveBeenCalledWith('notification-warningNotification', expect.anything())
+  })
+
+  test('error notifications are skipped on CI', async () => {
+    // Given
+    const notifications = [errorNotification]
+    vi.mocked(cacheRetrieve).mockReturnValue({value: JSON.stringify({notifications}), timestamp: 0})
+    vi.mocked(runsUnattended).mockReturnValue(true)
+
+    // When
+    await showNotificationsIfNeeded(undefined, {SHOPIFY_UNIT_TEST: 'false', CI: 'true'})
+
+    // Then
+    expect(renderError).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   test('notifications are skipped on tests', async () => {
     // Given
     const notifications = [infoNotification]
@@ -438,6 +555,104 @@ describe('showNotificationsIfNeeded', () => {
 
     // Then
     expect(renderInfo).not.toHaveBeenCalled()
+  })
+
+  test('notifications are skipped when the command chose JSON output without --json', async () => {
+    // Given
+    const notifications = [infoNotification]
+    vi.mocked(cacheRetrieve).mockReturnValue({value: JSON.stringify({notifications}), timestamp: 0})
+    recordJsonOutputChoice()
+
+    // When
+    await showNotificationsIfNeeded(undefined, {SHOPIFY_UNIT_TEST: 'false'})
+
+    // Then
+    expect(renderInfo).not.toHaveBeenCalled()
+  })
+
+  describe('when a cached error notification would stop the command', () => {
+    const notificationsKey = 'notifications-https://cdn.shopify.com/static/cli/notifications.json'
+    const extensionStop: Notification = {...errorNotification, surface: 'ui-extension'}
+    const feedResponse = (notifications: Notification[]) =>
+      ({status: 200, text: () => Promise.resolve(JSON.stringify({notifications}))}) as any
+
+    test('lets the command run if the fetched feed dropped a stop for an extension type, and caches that feed', async () => {
+      await withCache(async () => {
+        // Given
+        cacheStore(notificationsKey, JSON.stringify({notifications: [extensionStop]}))
+        vi.mocked(fetch).mockResolvedValue(feedResponse([]))
+
+        // When
+        await showNotificationsIfNeeded(['ui-extension'], {SHOPIFY_UNIT_TEST: 'false'})
+
+        // Then
+        expect(renderError).not.toHaveBeenCalled()
+        expect(cacheRetrieve(notificationsKey)?.value).toEqual(JSON.stringify({notifications: []}))
+      })
+    })
+
+    test('lets the command run if the fetched feed dropped a stop for the command', async () => {
+      await withCache(async () => {
+        // Given
+        vi.mocked(getCurrentCommandId).mockReturnValue('theme:list')
+        const commandStop: Notification = {...errorNotification, commands: ['theme:list']}
+        cacheStore(notificationsKey, JSON.stringify({notifications: [commandStop]}))
+        vi.mocked(fetch).mockResolvedValue(feedResponse([]))
+
+        // When
+        await showNotificationsIfNeeded(undefined, {SHOPIFY_UNIT_TEST: 'false'})
+
+        // Then
+        expect(renderError).not.toHaveBeenCalled()
+      })
+    })
+
+    test('stops the command if the fetched feed still has the stop, and shows the fetched one', async () => {
+      await withCache(async () => {
+        // Given
+        cacheStore(notificationsKey, JSON.stringify({notifications: [extensionStop]}))
+        vi.mocked(fetch).mockResolvedValue(feedResponse([{...extensionStop, message: 'message from the fetched feed'}]))
+
+        // When
+        const shown = showNotificationsIfNeeded(['ui-extension'], {SHOPIFY_UNIT_TEST: 'false'})
+
+        // Then
+        await expect(shown).rejects.toThrowError()
+        expect(renderError).toHaveBeenCalledOnce()
+        expect(renderError).toHaveBeenCalledWith(expect.objectContaining({body: 'message from the fetched feed'}))
+      })
+    })
+
+    test('stops the command when the matching stop comes after two other notifications', async () => {
+      await withCache(async () => {
+        // Given: two notifications to show come before the stop, and only two notifications show per command.
+        const notifications = [infoNotification, warningNotification, errorNotification]
+        cacheStore(notificationsKey, JSON.stringify({notifications}))
+        vi.mocked(fetch).mockResolvedValue(feedResponse(notifications))
+
+        // When
+        const shown = showNotificationsIfNeeded(undefined, {SHOPIFY_UNIT_TEST: 'false'})
+
+        // Then
+        await expect(shown).rejects.toThrowError()
+        expect(renderError).toHaveBeenCalledOnce()
+      })
+    })
+
+    test('stops the command if fetching the feed fails', async () => {
+      await withCache(async () => {
+        // Given
+        cacheStore(notificationsKey, JSON.stringify({notifications: [extensionStop]}))
+        vi.mocked(fetch).mockRejectedValue(new Error('The operation was aborted due to timeout'))
+
+        // When
+        const shown = showNotificationsIfNeeded(['ui-extension'], {SHOPIFY_UNIT_TEST: 'false'})
+
+        // Then
+        await expect(shown).rejects.toThrowError()
+        expect(renderError).toHaveBeenCalledOnce()
+      })
+    })
   })
 })
 
@@ -479,6 +694,20 @@ describe('fetchNotificationsInBackground rate limit', () => {
   const attemptKey = 'notifications-fetch-attempt-https://cdn.shopify.com/static/cli/notifications.json'
   const argv = ['/path/to/node', '/path/to/shopify', 'theme', 'list']
 
+  test('starts a fetch in a CI system that sets no CI variable, such as Jenkins, so that the notifications that stop a command reach it', async () => {
+    // Given
+    vi.mocked(cacheRetrieve).mockReturnValue(undefined)
+
+    // When
+    fetchNotificationsInBackground('theme:list', argv, {
+      SHOPIFY_UNIT_TEST: 'false',
+      JENKINS_URL: 'https://ci.example.com/',
+    })
+
+    // Then
+    expect(exec).toHaveBeenCalledOnce()
+  })
+
   test('starts no fetch within an hour of the last one, also when it failed', async () => {
     // Given
     vi.mocked(cacheRetrieve).mockImplementation((key) =>
@@ -508,12 +737,41 @@ describe('fetchNotificationsInBackground rate limit', () => {
     )
   })
 
-  test('starts no fetch in unattended runs', async () => {
+  test('starts a fetch when the last attempt is dated in the future, as after the system clock moves back', async () => {
+    await withCache(async () => {
+      // Given
+      vi.setSystemTime(vi.getRealSystemTime() + 24 * 60 * 60 * 1000)
+      fetchNotificationsInBackground('theme:list', argv, {SHOPIFY_UNIT_TEST: 'false'})
+      vi.setSystemTime(vi.getRealSystemTime())
+      vi.mocked(exec).mockClear()
+
+      // When
+      fetchNotificationsInBackground('theme:list', argv, {SHOPIFY_UNIT_TEST: 'false'})
+      fetchNotificationsInBackground('theme:list', argv, {SHOPIFY_UNIT_TEST: 'false'})
+
+      // Then
+      expect(exec).toHaveBeenCalledOnce()
+    })
+  })
+
+  test('starts a fetch in unattended runs, so that error notifications reach them', async () => {
     // Given
     vi.mocked(runsUnattended).mockReturnValue(true)
 
     // When
     fetchNotificationsInBackground('theme:list', argv, {SHOPIFY_UNIT_TEST: 'false'})
+
+    // Then
+    expect(cacheStore).toHaveBeenCalledWith(attemptKey, '')
+    expect(exec).toHaveBeenCalled()
+  })
+
+  test('starts no fetch on CI', async () => {
+    // Given
+    vi.mocked(runsUnattended).mockReturnValue(true)
+
+    // When
+    fetchNotificationsInBackground('theme:list', argv, {SHOPIFY_UNIT_TEST: 'false', CI: 'true'})
 
     // Then
     expect(exec).not.toHaveBeenCalled()

@@ -42,6 +42,13 @@ function regularFileChecksum(fileKey: string, fileContent: string) {
   return md5(content)
 }
 
+/**
+ * Normalizes `config/settings_data.json` to match Shopify's persisted minified,
+ * script-safe JSON format.
+ *
+ * Downloaded files return unescaped forward slashes, while persisted files strip
+ * insignificant whitespace and escape `/`, U+2028, and U+2029 inside JSON strings.
+ */
 function normalizeJson(jsonStr: string) {
   let inStr = false
   let wasBackslash = false
@@ -56,7 +63,16 @@ function normalizeJson(jsonStr: string) {
       continue
     }
 
-    formattedStr += char
+    if (inStr && char === '/' && !wasBackslash) {
+      formattedStr += '\\/'
+    } else if (inStr && char === '\u2028') {
+      formattedStr += '\\u2028'
+    } else if (inStr && char === '\u2029') {
+      formattedStr += '\\u2029'
+    } else {
+      formattedStr += char
+    }
+
     wasBackslash = char === '\\' && !wasBackslash
   }
 

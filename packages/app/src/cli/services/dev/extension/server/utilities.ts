@@ -2,6 +2,7 @@ import {ExtensionInstance} from '../../../../models/extensions/extension-instanc
 import {getUIExtensionResourceURL} from '../../../../utilities/extensions/configuration.js'
 import {getExtensionPointTargetSurface} from '../utilities.js'
 import {ExtensionsPayloadStoreOptions} from '../payload/store.js'
+import {getExtensionServerPath, getExtensionServerUrl} from '../../extension.js'
 import {createError, sendError as h3SendError} from 'h3'
 import type {H3Error, H3Event} from 'h3'
 
@@ -11,7 +12,7 @@ export function getRedirectUrl(extension: ExtensionInstance, options: Extensions
   if (extension.surface === 'checkout' && resourceUrl) {
     const rawUrl = new URL(`https://${options.storeFqdn}/`)
     rawUrl.pathname = resourceUrl
-    rawUrl.searchParams.append('dev', `${options.url}/extensions`)
+    rawUrl.searchParams.append('dev', getExtensionServerUrl(options.url, options.extensionServerKey))
 
     return rawUrl.toString()
   } else {
@@ -36,7 +37,7 @@ export function getExtensionPointRedirectUrl(
       // Dev builds the cart URL at startup, except for a service account's extension added while dev runs.
       if (!options.checkoutCartUrl) return undefined
       rawUrl.pathname = options.checkoutCartUrl
-      rawUrl.searchParams.append('dev', `${options.url}/extensions`)
+      rawUrl.searchParams.append('dev', getExtensionServerUrl(options.url, options.extensionServerKey))
       break
     case 'post_purchase':
       if (!options.checkoutCartUrl) return undefined
@@ -44,7 +45,7 @@ export function getExtensionPointRedirectUrl(
 
       rawUrl.searchParams.set(
         'script_url',
-        `${options.url}/extensions/${extension.devUUID}/assets/${extension.localIdentifier}.js`,
+        `${getExtensionServerUrl(options.url, options.extensionServerKey)}/${extension.devUUID}/assets/${extension.localIdentifier}.js`,
       )
 
       rawUrl.searchParams.set('post_purchase_dev_api_key', options.apiKey)
@@ -82,7 +83,7 @@ function getCustomerAccountsRedirectUrl(
   options: ExtensionsPayloadStoreOptions,
   requestedTarget = '',
 ): URL {
-  const origin = `${options.url}/extensions`
+  const origin = getExtensionServerUrl(options.url, options.extensionServerKey)
   const storeId = options.storeId
   const customerAccountHost = 'shopify.com'
   const rawUrl = new URL(`https://${customerAccountHost}/${storeId}/account/extensions-development`)
@@ -99,7 +100,7 @@ function getCustomerAccountsRedirectUrl(
 
 export function getExtensionUrl(extension: ExtensionInstance, options: ExtensionsPayloadStoreOptions): string {
   const extensionUrl = new URL(options.url)
-  extensionUrl.pathname = `/extensions/${extension.devUUID}`
+  extensionUrl.pathname = `${getExtensionServerPath(options.extensionServerKey)}/${extension.devUUID}`
   return extensionUrl.toString()
 }
 

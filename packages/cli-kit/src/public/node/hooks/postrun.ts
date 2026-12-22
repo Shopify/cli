@@ -94,8 +94,8 @@ export const hook: Hook.Postrun = async ({config, Command}) => {
 
 /**
  * Checks release notices and auto-upgrades the CLI after a command completes.
- * Each kind of notice has its own limit. Upgrade attempts run once per day unless forced
- * via SHOPIFY_CLI_FORCE_AUTO_UPGRADE.
+ * Release notices share one limit, and the notices of the upgrade attempt have another.
+ * Upgrade attempts run once per day unless forced via SHOPIFY_CLI_FORCE_AUTO_UPGRADE.
  *
  * @returns Resolves when the upgrade attempt (or fallback warning) is complete.
  */
@@ -155,8 +155,9 @@ async function checkAutoUpgrade(newerVersion: string): Promise<string | undefine
     metadata,
     {inferPackageManagerForGlobalCLI, getHomebrewCLIFormula},
     {lt: semverLt, SemVer},
-    {jsonOutputEnabled},
+    {commandChoseJsonOutput},
     {runAtMinimumInterval},
+    {autoUpgradeNoticeKey, upgradeNoticeInterval},
   ] = await Promise.all([
     import('../../common/version.js'),
     import('../version.js'),
@@ -165,19 +166,20 @@ async function checkAutoUpgrade(newerVersion: string): Promise<string | undefine
     import('../metadata.js'),
     import('../is-global.js'),
     import('semver'),
-    import('../environment.js'),
+    import('../../../private/node/json-output-choice.js'),
     import('../../../private/node/conf-store.js'),
+    import('../../../private/node/constants.js'),
   ])
-  // A notice about a new major shows at most once a week, and never with JSON output.
-  const warnAboutMajor = async (key: string, message: () => string) => {
-    if (jsonOutputEnabled()) return
-    await runAtMinimumInterval(key, {days: 7}, async () => {
+  // A notice about a new major has the slot of the upgrade attempt's notices, and never shows with JSON output.
+  const warnAboutMajor = async (message: () => string) => {
+    if (commandChoseJsonOutput()) return
+    await runAtMinimumInterval(autoUpgradeNoticeKey, upgradeNoticeInterval, async () => {
       outputWarn(message())
     })
   }
 
   if (isMajorVersionChange(CLI_KIT_VERSION, newerVersion)) {
-    await warnAboutMajor('major-upgrade-reminder', () => getOutputUpdateCLIReminder(newerVersion, true))
+    await warnAboutMajor(() => getOutputUpdateCLIReminder(newerVersion, true))
     await metadata.addPublicMetadata(() => ({
       env_auto_upgrade_skipped_reason: 'major_version',
     }))
@@ -193,7 +195,7 @@ async function checkAutoUpgrade(newerVersion: string): Promise<string | undefine
       return undefined
     }
     if (isMajorVersionChange(CLI_KIT_VERSION, availableVersion)) {
-      await warnAboutMajor('homebrew-major-reminder', () => {
+      await warnAboutMajor(() => {
         if (getHomebrewCLIFormula() !== 'shopify-cli') return getOutputUpdateCLIReminder(availableVersion, true)
         const major = new SemVer(CLI_KIT_VERSION).major
         return outputContent`To keep receiving Shopify CLI ${String(major)}.x updates with Homebrew, run ${outputToken.genericShellCommand(
@@ -230,36 +232,64 @@ async function installAutoUpgrade(versionToInstall: string): Promise<void> {
   // Load everything that runs after the upgrade before it starts, because the upgrade replaces
   // the files of the running CLI.
   const [
-    {CLI_KIT_VERSION},
     {outputWarn, outputDebug},
     {getOutputUpdateCLIReminder, runCLIUpgrade},
     {inferPackageManagerForGlobalCLI},
     {sendErrorToBugsnag},
+    {AnonymousErrorReport},
+    {commandChoseJsonOutput},
+    {renderCommandEventAsJson, runWithCommandEvents},
   ] = await Promise.all([
-    import('../../common/version.js'),
     import('../output.js'),
     import('../upgrade.js'),
     import('../is-global.js'),
     import('../error-handler.js'),
+    import('../../../private/node/analytics/anonymous-error-report.js'),
+    import('../../../private/node/json-output-choice.js'),
+    import('../command-events.js'),
   ])
 
   try {
-    // Install exactly the version that passed the gates above, not `latest`: the cached
-    // version can lag the registry, so `latest` may already be a new major version.
-    await runCLIUpgrade({autoupgrade: true, version: versionToInstall})
+    // Install the version that passed the gates above, not `latest`: the cached version can
+    // lag the registry, so `latest` may already be a new major version. pnpm, or npm with a
+    // minimum release age, may pick an older release that the age allows, but none older than
+    // the installed one.
+    const upgrade = () => runCLIUpgrade({autoupgrade: true, version: versionToInstall})
+    // A command can choose JSON output in a scope that has ended by now, as with `--output json`. In a JSON scope, the
+    // upgrade's messages and the package manager's output go to stderr as diagnostics, so stdout keeps only the
+    // command's result.
+    if (commandChoseJsonOutput()) {
+      await runWithCommandEvents({outputMode: 'json', sink: renderCommandEventAsJson}, upgrade)
+    } else {
+      await upgrade()
+    }
     // eslint-disable-next-line no-catch-all/no-catch-all
   } catch (error) {
     const errorMessage = `Auto-upgrade failed: ${error}`
     outputDebug(errorMessage)
-    outputWarn(getOutputUpdateCLIReminder(versionToInstall))
-    // Report the failure without showing anything extra to the user. An `expected_error` isn't sent.
-    const enrichedError = Object.assign(new Error(errorMessage), {
-      packageManager: inferPackageManagerForGlobalCLI(),
-      platform: process.platform,
-      cliVersion: CLI_KIT_VERSION,
+    if (!commandChoseJsonOutput()) outputWarn(getOutputUpdateCLIReminder(versionToInstall))
+    // Report the failure without showing anything extra to the user. The command itself succeeded, so the report
+    // carries nothing about it, the user or the machine. The error's message can hold the package manager's command
+    // and its arguments, such as a formula from a private tap, so only the debug output shows it. An `expected_error`
+    // isn't sent.
+    const errorCode = systemErrorCode(error)
+    const report = new AnonymousErrorReport('Auto-upgrade failed', {
+      package_manager: inferPackageManagerForGlobalCLI(),
+      ...(errorCode ? {error_code: errorCode} : {}),
     })
-    await sendErrorToBugsnag(enrichedError, 'unexpected_error')
+    await sendErrorToBugsnag(report, 'unexpected_error')
   }
+}
+
+/**
+ * The code of a system error, such as ENOENT or EACCES, which names the kind of failure but no path or command.
+ *
+ * @param error - The error that failed the upgrade.
+ * @returns The code, or undefined when the error has no code of that form.
+ */
+function systemErrorCode(error: unknown): string | undefined {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  return typeof code === 'string' && /^E[A-Z]+$/.test(code) ? code : undefined
 }
 
 /**

@@ -11,7 +11,7 @@ const context: LaunchContext = {
 
 /**
  * Loads a fresh copy of the launcher and the bootstrap with the given modules mocked. When `callback` is done, it
- * removes the mocks and the process listeners that the bootstrap adds.
+ * removes the mocks and the process listeners that the bootstrap adds, and puts back the globals that prepareCLI sets.
  */
 async function withFreshLauncher(
   mocks: {[path: string]: () => object},
@@ -20,6 +20,9 @@ async function withFreshLauncher(
   const processEvents: NodeJS.EventEmitter = process
   const events = ['uncaughtException', 'SIGINT', 'SIGTERM', 'SIGQUIT']
   const listenersBefore = events.map((event) => [event, processEvents.listeners(event)] as const)
+  const globalsBefore = ['require', '__filename', '__dirname'].map(
+    (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const,
+  )
   for (const [path, factory] of Object.entries(mocks)) vi.doMock(path, factory)
   vi.resetModules()
   try {
@@ -30,6 +33,10 @@ async function withFreshLauncher(
       for (const listener of processEvents.listeners(event)) {
         if (!before.includes(listener)) processEvents.removeListener(event, listener as (...args: unknown[]) => void)
       }
+    }
+    for (const [name, descriptor] of globalsBefore) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+      else Reflect.deleteProperty(globalThis, name)
     }
   }
 }

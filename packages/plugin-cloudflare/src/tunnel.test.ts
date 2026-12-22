@@ -1,13 +1,17 @@
 import {hookStart} from './tunnel.js'
-import install from './install-cloudflared.js'
-import {describe, vi, expect, test, beforeAll} from 'vitest'
+import install, {cloudflaredBinaryPath, cloudflaredPathToRun} from './install-cloudflared.js'
+import {packageBinDirectory} from './package-bin-directory.js'
+import {describe, vi, expect, test, beforeEach} from 'vitest'
 import {exec} from '@shopify/cli-kit/node/system'
 import {cacheVendorBinariesDirectory} from '@shopify/cli-kit/node/context/local'
+import {prepareDownloadedBinariesDirectory} from '@shopify/cli-kit/node/downloaded-binaries'
 import {inTemporaryDirectory} from '@shopify/cli-kit/node/fs'
-import {dirname} from '@shopify/cli-kit/node/path'
+import {basename, dirname, isSubpath, joinPath} from '@shopify/cli-kit/node/path'
 import {outputDebug} from '@shopify/cli-kit/node/output'
 
 import {Writable} from 'stream'
+import {chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
 
 const port = 1234
 vi.mock('@shopify/cli-kit/node/system')
@@ -16,10 +20,102 @@ vi.mock('./install-cloudflared.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('./install-cloudflared.js')>()
   return {...original, default: vi.fn()}
 })
+// When the binary cache can't be used, cloudflared runs from the package's own bin folder, which for the tests is a
+// folder in their own temporary folder, never one of the repository's.
+vi.mock('./package-bin-directory.js', async () => {
+  const {mkdirSync} = await import('node:fs')
+  const {tmpdir} = await import('node:os')
+  const {joinPath} = await import('@shopify/cli-kit/node/path')
+  return {
+    packageBinDirectory: vi.fn(() => {
+      const directory = joinPath(tmpdir(), 'package-bin')
+      mkdirSync(directory, {recursive: true})
+      return directory
+    }),
+  }
+})
+
+/**
+ * The package's own bin folder, which the mock above names.
+ *
+ * @returns The folder.
+ */
+function packageBin(): string {
+  const directory = packageBinDirectory()
+  if (directory === undefined) throw new Error("The mock doesn't name the package's bin folder.")
+  return directory
+}
+
+/**
+ * Points the binary cache and the system's temporary folder at a new folder, which holds the folders for downloaded
+ * binaries that the CLI picks, and returns a function that removes it.
+ *
+ * @returns A function that removes the folder.
+ */
+function useOwnFoldersForBinaries(): () => void {
+  const folder = realpathSync.native(mkdtempSync(joinPath(tmpdir(), 'tunnel-')))
+  vi.stubEnv('XDG_CACHE_HOME', folder)
+  vi.stubEnv('TMPDIR', folder)
+  vi.stubEnv('TEMP', folder)
+  vi.stubEnv('TMP', folder)
+  return () => {
+    vi.unstubAllEnvs()
+    rmSync(folder, {recursive: true, force: true})
+  }
+}
+
+/**
+ * Creates a folder in /tmp that everyone can write to, and removes it afterwards.
+ *
+ * @param callback - Receives the real path of the folder.
+ * @returns What `callback` returns.
+ */
+async function inSharedDirectory<T>(callback: (directory: string) => Promise<T>): Promise<T> {
+  const directory = realpathSync(mkdtempSync('/tmp/tunnel-shared-'))
+  try {
+    chmodSync(directory, 0o777)
+    return await callback(directory)
+  } finally {
+    rmSync(directory, {recursive: true, force: true})
+  }
+}
+
+/**
+ * Puts a fake cloudflared for the platform that runs the tests at a path, as an earlier installation would leave it: the
+ * start of a real program, followed by some text.
+ *
+ * @param path - The path.
+ * @param mode - The mode of the file.
+ */
+function putCloudflaredAt(path: string, mode: number) {
+  const start: {[platform: string]: number[]} = {darwin: [0xcf, 0xfa, 0xed, 0xfe], win32: [0x4d, 0x5a]}
+  writeFileSync(
+    path,
+    Buffer.concat([Buffer.from(start[process.platform] ?? [0x7f, 0x45, 0x4c, 0x46]), Buffer.from('cloudflared')]),
+  )
+  chmodSync(path, mode)
+}
+
+// Where other users can write to the system's temporary folder, as to /tmp on Linux, the CLI keeps no binaries in a
+// folder inside it.
+const temporaryFoldersKeepBinaries = await (async () => {
+  const removeFolder = useOwnFoldersForBinaries()
+  try {
+    const directory = joinPath(realpathSync.native(tmpdir()), 'binaries')
+    return (
+      (await prepareDownloadedBinariesDirectory(directory, {packageDirectory: packageBinDirectory()})) === directory
+    )
+  } finally {
+    removeFolder()
+  }
+})()
 
 describe('hookStart', () => {
-  beforeAll(() => {
-    vi.mocked(install).mockReturnValue(Promise.resolve())
+  // install() returns where it installed cloudflared, which the tunnel runs through the mocked exec. When it installs
+  // nothing, the tunnel prepares the folder that cloudflared runs from, which must not be one of the user's real folders.
+  beforeEach(() => {
+    vi.mocked(install).mockResolvedValue('/installed/cloudflared')
+    return useOwnFoldersForBinaries()
   })
 
   test('returns a url if cloudflare prints a URL and a connection is established', async () => {
@@ -224,31 +320,112 @@ describe('hookStart', () => {
     }
   })
 
-  test('runs the cloudflared binary from the binary cache, so it survives CLI upgrades', async () => {
-    await inTemporaryDirectory(async (tmpDir) => {
-      // Given
-      vi.stubEnv('XDG_CACHE_HOME', tmpDir)
-      vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
-        const writable = options?.stdout as Writable
-        writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
-        writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Connection registered`))
-      })
+  test.skipIf(!temporaryFoldersKeepBinaries)(
+    'runs the cloudflared binary from the binary cache, so it survives CLI upgrades',
+    async () => {
+      await inTemporaryDirectory(async (tmpDir) => {
+        // Given
+        // install() installs nothing when SHOPIFY_CLI_IGNORE_CLOUDFLARED is set.
+        vi.mocked(install).mockResolvedValueOnce(undefined)
+        vi.stubEnv('XDG_CACHE_HOME', tmpDir)
+        const cloudflared = await cloudflaredPathToRun()
+        expect(isSubpath(realpathSync.native(tmpDir), cloudflared, {native: true})).toBe(true)
+        putCloudflaredAt(cloudflared, 0o755)
+        vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+          const writable = options?.stdout as Writable
+          writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+          writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Connection registered`))
+        })
 
-      try {
+        try {
+          // When
+          await hookStart(port)
+
+          // Then
+          const command = vi.mocked(exec).mock.lastCall?.[0] ?? ''
+          expect(dirname(command)).toBe(cacheVendorBinariesDirectory())
+        } finally {
+          vi.unstubAllEnvs()
+        }
+      })
+    },
+  )
+
+  test.skipIf(process.platform === 'win32')(
+    "runs cloudflared from the package's own bin folder when it wasn't installed and other users could change the binary cache",
+    async () => {
+      await inSharedDirectory(async (shared) => {
+        // Given
+        // install() installs nothing when SHOPIFY_CLI_IGNORE_CLOUDFLARED is set.
+        vi.mocked(install).mockResolvedValueOnce(undefined)
+        vi.stubEnv('XDG_CACHE_HOME', shared)
+        const cloudflared = await cloudflaredPathToRun()
+        expect(dirname(cloudflared)).toBe(realpathSync.native(packageBin()))
+        putCloudflaredAt(cloudflared, 0o755)
+        vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+          const writable = options?.stdout as Writable
+          writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+          writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Connection registered`))
+        })
+
         // When
         await hookStart(port)
 
         // Then
         const command = vi.mocked(exec).mock.lastCall?.[0] ?? ''
-        expect(dirname(command)).toBe(cacheVendorBinariesDirectory())
-      } finally {
-        vi.unstubAllEnvs()
-      }
+        expect(dirname(command)).toBe(realpathSync.native(packageBin()))
+        expect(basename(command)).toBe(basename(cloudflaredBinaryPath()))
+      })
+    },
+  )
+
+  test.skipIf(process.platform === 'win32')(
+    "doesn't run cloudflared from the package's own bin folder, when it wasn't installed, if its group can change it",
+    async () => {
+      await inSharedDirectory(async (shared) => {
+        // Given
+        // install() installs nothing when SHOPIFY_CLI_IGNORE_CLOUDFLARED is set.
+        vi.mocked(install).mockResolvedValueOnce(undefined)
+        vi.stubEnv('XDG_CACHE_HOME', shared)
+        const cloudflared = await cloudflaredPathToRun()
+        expect(dirname(cloudflared)).toBe(realpathSync.native(packageBin()))
+        putCloudflaredAt(cloudflared, 0o775)
+
+        // When
+        const tunnelClient = (await hookStart(port)).valueOrAbort()
+
+        // Then
+        expect(exec).not.toHaveBeenCalled()
+        expect(tunnelClient.getTunnelStatus()).toEqual({
+          status: 'error',
+          message: 'Could not start Cloudflare tunnel: max retries reached.',
+          tryMessage: expect.anything(),
+        })
+      })
+    },
+  )
+
+  test('runs the cloudflared binary where it was installed', async () => {
+    // Given
+    vi.mocked(install).mockResolvedValueOnce('/private/folder/cloudflared')
+    vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
+      const writable = options?.stdout as Writable
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF |  https://example.trycloudflare.com`))
+      writable.write(Buffer.from(`2023-01-30T15:37:11Z INF Connection registered`))
     })
+
+    // When
+    await hookStart(port)
+
+    // Then
+    expect(exec).toHaveBeenLastCalledWith('/private/folder/cloudflared', expect.any(Array), expect.anything())
   })
 
   test('runs the cloudflared binary at SHOPIFY_CLI_CLOUDFLARED_PATH when it is set', async () => {
     // Given
+    // install() installs nothing when SHOPIFY_CLI_IGNORE_CLOUDFLARED is set, and a cloudflared that the user names runs
+    // as it is.
+    vi.mocked(install).mockResolvedValueOnce(undefined)
     vi.stubEnv('SHOPIFY_CLI_CLOUDFLARED_PATH', '/custom/cloudflared')
     vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
       const writable = options?.stdout as Writable
@@ -281,6 +458,8 @@ describe('hookStart', () => {
   test('keeps reading the cloudflared output after the connection is established without logging post-connect chunks', async () => {
     // Given
     const writtenAfterConnecting = vi.fn()
+    // Installed, so that only the tunnel's own output is logged.
+    vi.mocked(install).mockResolvedValueOnce('/private/folder/cloudflared')
     vi.mocked(outputDebug).mockClear()
     vi.mocked(exec).mockImplementationOnce(async (command, args, options) => {
       const writable = options?.stdout as Writable

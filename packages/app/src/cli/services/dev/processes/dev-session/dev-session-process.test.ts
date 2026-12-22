@@ -38,6 +38,7 @@ describe('setupDevSessionProcess', () => {
       developerPlatformClient: {} as DeveloperPlatformClient,
       storeFqdn: 'test.myshopify.com',
       url: 'https://test.dev',
+      extensionServerKey: 'server-key',
       organizationId: 'org123',
       appId: 'app123',
       appWatcher: {} as AppEventWatcher,
@@ -59,6 +60,7 @@ describe('setupDevSessionProcess', () => {
         developerPlatformClient: options.developerPlatformClient,
         storeFqdn: options.storeFqdn,
         url: options.url,
+        extensionServerKey: options.extensionServerKey,
         organizationId: options.organizationId,
         appId: options.appId,
         appWatcher: options.appWatcher,
@@ -95,6 +97,7 @@ describe('pushUpdatesForDevSession', () => {
       appWatcher,
       storeFqdn: 'test.myshopify.com',
       url: 'https://test.dev',
+      extensionServerKey: 'server-key',
       appId: 'app123',
       organizationId: 'org123',
       appPreviewURL: 'https://test.preview.url',
@@ -664,7 +667,7 @@ describe('pushUpdatesForDevSession', () => {
       shopFqdn: 'test.myshopify.com',
       appId: 'app123',
       assetsUrl: 'https://gcs.url',
-      websocketUrl: 'wss://test.dev/extensions',
+      websocketUrl: 'wss://test.dev/extensions/server-key',
       unsafeValidation: false,
     })
   })
@@ -726,7 +729,7 @@ describe('pushUpdatesForDevSession', () => {
         userErrors: [],
         warnings: [{message: "You took over another user's session", code: 'SESSION_TAKEOVER'}],
         devSession: {
-          websocketUrl: 'wss://test.dev/extensions',
+          websocketUrl: 'wss://test.dev/extensions/server-key',
           updatedAt: '2024-01-01T00:00:00Z',
           user: {id: 'user1', email: 'user1@test.com'},
           app: {id: 'app1', key: 'key1'},
@@ -762,7 +765,7 @@ describe('pushUpdatesForDevSession', () => {
       devSessionCreate: {
         userErrors: [],
         devSession: {
-          websocketUrl: 'wss://test.dev/extensions',
+          websocketUrl: 'wss://test.dev/extensions/server-key',
           updatedAt: '2024-01-01T00:00:00Z',
           user: {id: 'user1', email: 'user1@test.com'},
           app: {id: 'app1', key: 'key1'},
@@ -775,7 +778,7 @@ describe('pushUpdatesForDevSession', () => {
       devSessionUpdate: {
         userErrors: [],
         devSession: {
-          websocketUrl: 'wss://test.dev/extensions',
+          websocketUrl: 'wss://test.dev/extensions/server-key',
           updatedAt: '2024-01-01T00:01:00Z',
           user: {id: 'user2', email: 'user2@test.com'},
           app: {id: 'app1', key: 'key1'},
@@ -804,7 +807,7 @@ describe('pushUpdatesForDevSession', () => {
       devSessionCreate: {
         userErrors: [],
         devSession: {
-          websocketUrl: 'wss://test.dev/extensions',
+          websocketUrl: 'wss://test.dev/extensions/server-key',
           updatedAt: '2024-01-01T00:00:00Z',
           user: {id: 'user1', email: 'user1@test.com'},
           app: {id: 'app1', key: 'key1'},
@@ -816,7 +819,7 @@ describe('pushUpdatesForDevSession', () => {
       devSessionUpdate: {
         userErrors: [],
         devSession: {
-          websocketUrl: 'wss://test.dev/extensions',
+          websocketUrl: 'wss://test.dev/extensions/server-key',
           updatedAt: '2024-01-01T00:01:00Z',
           user: {id: 'user1', email: 'user1@test.com'},
           app: {id: 'app1', key: 'key1'},

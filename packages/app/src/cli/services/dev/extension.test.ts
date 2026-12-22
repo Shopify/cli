@@ -1,7 +1,15 @@
 import * as store from './extension/payload/store.js'
 import * as server from './extension/server.js'
 import * as websocket from './extension/websocket.js'
-import {devUIExtensions, ExtensionDevOptions} from './extension.js'
+import {
+  devUIExtensions,
+  ExtensionDevOptions,
+  generateExtensionServerKey,
+  getDevConsoleUrl,
+  getExtensionServerUrl,
+  getWebSocketUrl,
+  redactExtensionServerKey,
+} from './extension.js'
 import {ExtensionsEndpointPayload} from './extension/payload/models.js'
 import {WebsocketConnection} from './extension/websocket/models.js'
 import {AppEvent, AppEventWatcher, EventType} from './app-events/app-event-watcher.js'
@@ -22,6 +30,7 @@ describe('devUIExtensions()', () => {
   const options = {
     mock: 'options',
     url: 'https://mock.url',
+    extensionServerKey: 'server-key',
     signal: {addEventListener: vi.fn()},
     stdout: process.stdout,
     stderr: process.stderr,
@@ -61,7 +70,7 @@ describe('devUIExtensions()', () => {
     // THEN
     expect(store.ExtensionsPayloadStore).toHaveBeenCalledWith(
       {mock: 'payload'},
-      {...options, websocketURL: 'wss://mock.url/extensions'},
+      {...options, websocketURL: 'wss://mock.url/extensions/server-key'},
       expect.any(Map),
     )
   })
@@ -75,7 +84,7 @@ describe('devUIExtensions()', () => {
 
     // THEN
     expect(server.setupHTTPServer).toHaveBeenCalledWith({
-      devOptions: {...options, websocketURL: 'wss://mock.url/extensions'},
+      devOptions: {...options, websocketURL: 'wss://mock.url/extensions/server-key'},
       payloadStore: expect.objectContaining({mock: 'payload-store'}),
       getExtensions: expect.any(Function),
     })
@@ -104,7 +113,7 @@ describe('devUIExtensions()', () => {
       ...options,
       httpServer: expect.objectContaining({mock: 'http-server'}),
       payloadStore: expect.objectContaining({mock: 'payload-store'}),
-      websocketURL: 'wss://mock.url/extensions',
+      websocketURL: 'wss://mock.url/extensions/server-key',
     })
   })
 
@@ -189,5 +198,42 @@ describe('devUIExtensions()', () => {
     expect(addExtension).toHaveBeenCalledWith(checkoutExtension, 'path')
     expect(output.warn()).toContain("checkout-extension can't be previewed without a cart")
     expect(output.warn()).toContain('--checkout-cart-url')
+  })
+})
+
+describe('generateExtensionServerKey()', () => {
+  test('returns 32 random hex characters', () => {
+    const key = generateExtensionServerKey()
+
+    expect(key).toMatch(/^[0-9a-f]{32}$/)
+    expect(generateExtensionServerKey()).not.toBe(key)
+  })
+})
+
+describe('extension server URLs', () => {
+  test('put every URL under the server key', () => {
+    expect(getExtensionServerUrl('https://my-tunnel.example.com', 'server-key')).toBe(
+      'https://my-tunnel.example.com/extensions/server-key',
+    )
+    expect(getWebSocketUrl('https://my-tunnel.example.com', 'server-key')).toBe(
+      'wss://my-tunnel.example.com/extensions/server-key',
+    )
+    expect(getDevConsoleUrl('https://my-tunnel.example.com', 'server-key')).toBe(
+      'https://my-tunnel.example.com/extensions/dev-console/server-key',
+    )
+  })
+})
+
+describe('redactExtensionServerKey()', () => {
+  test('replaces each copy of the key', () => {
+    const message = 'GET /extensions/server-key/123 then wss://mock.url/extensions/server-key'
+
+    expect(redactExtensionServerKey(message, 'server-key')).toBe(
+      'GET /extensions/*****/123 then wss://mock.url/extensions/*****',
+    )
+  })
+
+  test('keeps the message when the key is empty', () => {
+    expect(redactExtensionServerKey('GET /extensions', '')).toBe('GET /extensions')
   })
 })

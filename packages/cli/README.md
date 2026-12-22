@@ -25163,7 +25163,8 @@ DESCRIPTION
             "enum": [
               "development",
               "local-autoupgrade",
-              "dependency-not-found"
+              "dependency-not-found",
+              "dependency-not-upgradable"
             ]
           },
           "scope": {

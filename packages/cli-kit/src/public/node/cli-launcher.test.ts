@@ -7,6 +7,7 @@ import {inTemporaryDirectory, mkdir, writeFile} from './fs.js'
 import {joinPath} from './path.js'
 import {mockAndCaptureOutput} from './testing/output.js'
 import {errorHandler} from './error-handler.js'
+import {AbortError} from './error.js'
 import {Errors, run} from '@oclif/core'
 import {afterEach, describe, expect, test, vi} from 'vitest'
 import {Ajv} from 'ajv'
@@ -57,6 +58,35 @@ describe('launchCLI', () => {
       expect(error).not.toMatchObject({skipOclifErrorHandling: true})
       if ('oclif' in error) expect(handledError.oclif).toEqual(error.oclif)
     }
+  })
+
+  test('writes the error as plain text when the error handler fails to load, as in an installation with missing files', async () => {
+    vi.doMock('./error-handler.js', () => {
+      throw new Error('Cannot find module chunk-ABCDEF.js')
+    })
+    vi.spyOn(ShopifyConfig.prototype, 'load').mockRejectedValue(
+      new AbortError('Some files are missing.', 'Run the command again.'),
+    )
+    const handle = vi.spyOn(Errors, 'handle').mockResolvedValue()
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation((_chunk: unknown, callback?: unknown) => {
+      if (typeof callback === 'function') callback()
+      return true
+    })
+
+    try {
+      await launchCLI({moduleURL: import.meta.url, argv: ['--help']})
+    } finally {
+      // The next tests get this file's automatic mock again.
+      vi.doMock('./error-handler.js', () => ({errorHandler}))
+    }
+
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      'Some files are missing.\n\nRun the command again.\n',
+      expect.any(Function),
+    )
+    expect(handle).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({message: 'Some files are missing.', skipOclifErrorHandling: true}),
+    )
   })
 
   test('preserves the loaded Shopify config so commands can be loaded lazily', async () => {

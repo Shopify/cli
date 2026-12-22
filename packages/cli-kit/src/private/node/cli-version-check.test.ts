@@ -2,9 +2,12 @@ import * as cliVersionCheck from './cli-version-check.js'
 import {checkForCLIVersions, getCachedCurrentMajorCLIVersion} from './cli-version-check.js'
 import {
   cliNodeRangeCacheValue,
+  getCachedCLIVersion,
   getCLINodeRangeCacheKey,
   getCLIUpgradeTargetCacheKey,
+  getCLIVersionCachedSince,
   getCLIVersionCacheKey,
+  hasCachedCLINodeRange,
   resolveCLIRegistry,
 } from './cli-version-cache.js'
 import * as confStore from './conf-store.js'
@@ -13,10 +16,13 @@ import {CLI_KIT_VERSION} from '../../public/common/version.js'
 import {inTemporaryDirectory} from '../../public/node/fs.js'
 import {LocalStorage} from '../../public/node/local-storage.js'
 import {checkForNewVersionInBackground} from '../../public/node/hooks/prerun.js'
-import {versionToAutoUpgrade} from '../../public/node/upgrade.js'
+import {upgradeCLI, versionToAutoUpgrade, warnIfUpgradeAvailable} from '../../public/node/upgrade.js'
 import {checkForCachedNewVersion, checkForNewVersion} from '../../public/node/node-package-manager.js'
 import * as httpClient from '../../public/node/http.js'
-import {isPreReleaseVersion} from '../../public/node/version.js'
+import * as isGlobal from '../../public/node/is-global.js'
+import * as system from '../../public/node/system.js'
+import {mockAndCaptureOutput} from '../../public/node/testing/output.js'
+import {globalCLIVersion, isPreReleaseVersion} from '../../public/node/version.js'
 import {SemVer} from 'semver'
 import registryUrl from 'registry-url'
 import registryAuthToken from 'registry-auth-token'
@@ -31,6 +37,7 @@ vi.mock('./context/unattended.js', () => ({runsUnattended: vi.fn(() => false)}))
 vi.mock('../../public/node/version.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../public/node/version.js')>()),
   isPreReleaseVersion: vi.fn(() => false),
+  globalCLIVersion: vi.fn(),
 }))
 
 const currentMajorRange = `${new SemVer(CLI_KIT_VERSION).major}.x`
@@ -173,6 +180,29 @@ test('reuses both caches for 24 hours and refreshes them with one request after 
   )
 })
 
+test('ignores versions cached in the future, as after the system clock moves back, and looks them up again', async () => {
+  let requests = 0
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () => {
+      requests += 1
+      return HttpResponse.json(metadata)
+    }),
+    async () => {
+      const now = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 24 * 60 * 60 * 1000)
+      await checkForCLIVersions()
+      clock.mockReturnValue(now)
+
+      expect(versionToAutoUpgrade()).toBeUndefined()
+      expect(checkForCachedNewVersion('@shopify/cli', CLI_KIT_VERSION)).toBeUndefined()
+      expect(hasCachedCLINodeRange(nextMajorVersion)).toBe(false)
+      await checkForCLIVersions()
+      expect(requests).toBe(2)
+      expect(versionToAutoUpgrade()).toBe(currentMajorVersion)
+    },
+  )
+})
+
 test('excludes a deprecated higher stable release after latest is moved back', async () => {
   const deprecatedVersion = new SemVer(CLI_KIT_VERSION).inc('minor').version
   await withRegistry(
@@ -234,6 +264,7 @@ test('does not select a release whose engines exclude the running Node version',
         latest: unsupportedVersion,
         currentMajor: currentMajorVersion,
         latestNodeRange: `>${process.versions.node}`,
+        latestExcludesRunningNode: true,
       })
       expect(versionToAutoUpgrade()).toBe(currentMajorVersion)
     },
@@ -290,6 +321,7 @@ test('reads only the latest release when it is the upgrade target', async () => 
       latest: currentMajorVersion,
       currentMajor: currentMajorVersion,
       latestNodeRange: `>=${process.versions.node}`,
+      latestExcludesRunningNode: false,
     })
     expect(requests).toEqual({latestRelease: 1, packageMetadata: 0})
     expect(versionToAutoUpgrade()).toBe(currentMajorVersion)
@@ -433,13 +465,147 @@ test('caches the Node range that the latest release needs with the versions', as
       })
     }),
     async () => {
-      const versions = {latest, currentMajor: latest, latestNodeRange: '>=22.20.0'}
+      const versions = {latest, currentMajor: latest, latestNodeRange: '>=22.20.0', latestExcludesRunningNode: false}
       await expect(checkForCLIVersions()).resolves.toEqual(versions)
       await expect(checkForCLIVersions()).resolves.toEqual(versions)
       expect(requests).toBe(1)
     },
   )
 })
+
+const nodeRangesWithUnprintableCharacters = [
+  ['an escape sequence', '>=99.0.0\u001b[0m'],
+  ['a carriage return', '>=99.0.0\r<100.0.0'],
+  ['a line separator', '>=99.0.0\u2028<100.0.0'],
+  ['a paragraph separator', '>=99.0.0\u2029<100.0.0'],
+]
+
+// Node ranges that aren't valid to print. None of them admits the running Node.
+const unprintableNodeRanges = [
+  ["words that semver can't parse", '>=99.0.0 or later'],
+  ...nodeRangesWithUnprintableCharacters,
+]
+
+function metadataWithLatestNodeRange(latest: string, nodeRange: string) {
+  return {
+    'dist-tags': {latest},
+    versions: {
+      [currentMajorVersion]: {version: currentMajorVersion},
+      [latest]: {version: latest, engines: {node: nodeRange}},
+    },
+  }
+}
+
+test.each(unprintableNodeRanges)(
+  'returns no Node range for a latest release whose range holds %s, but says that it excludes this Node, fresh or cached',
+  async (_kind, nodeRange) => {
+    const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    let requests = 0
+    await withRegistry(
+      http.get('https://registry.npmjs.org/*', () => {
+        requests += 1
+        return HttpResponse.json(metadataWithLatestNodeRange(latest, nodeRange))
+      }),
+      async () => {
+        const versions = {latest, currentMajor: currentMajorVersion, latestExcludesRunningNode: true}
+        await expect(checkForCLIVersions()).resolves.toEqual(versions)
+        await expect(checkForCLIVersions()).resolves.toEqual(versions)
+        expect(requests).toBe(1)
+      },
+    )
+  },
+)
+
+test.each(nodeRangesWithUnprintableCharacters)(
+  "tells a project's local CLI to upgrade Node first, without printing a cached Node range that holds %s",
+  async (_kind, nodeRange) => {
+    vi.mocked(confStore.getAutoUpgradeEnabled).mockReturnValue(false)
+    const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    const output = mockAndCaptureOutput()
+    output.clear()
+    await withCache(async (storage) => {
+      const runAtMinimumInterval = confStore.runAtMinimumInterval
+      const intervalSpy = vi
+        .spyOn(confStore, 'runAtMinimumInterval')
+        .mockImplementation((key, timeout, task) => runAtMinimumInterval(key, timeout, task, storage))
+      try {
+        confStore.cacheStore(latestCacheKey, latest)
+        confStore.cacheStore(nodeRangeCacheKey, cliNodeRangeCacheValue(latest, nodeRange))
+
+        await warnIfUpgradeAvailable()
+
+        // The range excludes the running Node, so a project's CLI is told to upgrade Node first, without the range.
+        expect(output.warn()).toContain(
+          `Shopify CLI ${latest} doesn't support Node ${process.versions.node}. Upgrade Node, then run`,
+        )
+        expect(output.warn()).not.toContain('>=99.0.0')
+      } finally {
+        intervalSpy.mockRestore()
+      }
+    })
+  },
+)
+
+// Has `shopify upgrade` upgrade a global npm installation without running npm, and find `installedVersion` installed.
+function upgradeGlobalNpmInstallation(installedVersion: string) {
+  // Tests run in development mode, where `shopify upgrade` skips.
+  vi.stubEnv('SHOPIFY_CLI_ENV', undefined)
+  vi.spyOn(isGlobal, 'currentProcessIsGlobal').mockReturnValue(true)
+  vi.spyOn(isGlobal, 'inferPackageManagerForGlobalCLI').mockReturnValue('npm')
+  vi.mocked(globalCLIVersion).mockResolvedValue(installedVersion)
+  return vi.spyOn(system, 'exec').mockResolvedValue(undefined)
+}
+
+test.each(unprintableNodeRanges)(
+  '`shopify upgrade` installs the newest release that supports this Node instead of a latest release whose range holds %s',
+  async (_kind, nodeRange) => {
+    const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    const output = mockAndCaptureOutput()
+    output.clear()
+    await withRegistry(
+      http.get('https://registry.npmjs.org/*', () => HttpResponse.json(metadataWithLatestNodeRange(latest, nodeRange))),
+      async () => {
+        const exec = upgradeGlobalNpmInstallation(currentMajorVersion)
+
+        await upgradeCLI()
+
+        expect(exec).toHaveBeenCalledWith('npm', ['install', '-g', `@shopify/cli@${currentMajorVersion}`], {
+          stdio: 'inherit',
+        })
+        expect(output.info()).toContain(
+          `Version ${latest} doesn't support Node ${process.versions.node}. Upgrading to ${currentMajorVersion}`,
+        )
+        expect(output.info()).not.toContain('>=99.0.0')
+      },
+    )
+  },
+)
+
+test.each(unprintableNodeRanges)(
+  '`shopify upgrade` falls back to the cached lookup, and still skips a latest release whose range holds %s, when the registry fails',
+  async (_kind, nodeRange) => {
+    const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
+    let registryFails = false
+    await withRegistry(
+      http.get('https://registry.npmjs.org/*', () =>
+        registryFails
+          ? new HttpResponse(null, {status: 503})
+          : HttpResponse.json(metadataWithLatestNodeRange(latest, nodeRange)),
+      ),
+      async () => {
+        await checkForCLIVersions()
+        registryFails = true
+        const exec = upgradeGlobalNpmInstallation(currentMajorVersion)
+
+        await upgradeCLI()
+
+        expect(exec).toHaveBeenCalledWith('npm', ['install', '-g', `@shopify/cli@${currentMajorVersion}`], {
+          stdio: 'inherit',
+        })
+      },
+    )
+  },
+)
 
 test('looks the versions up again once another lookup caches a new latest release without its Node range', async () => {
   const latest = new SemVer(CLI_KIT_VERSION).inc('minor').version
@@ -467,6 +633,7 @@ test('looks the versions up again once another lookup caches a new latest releas
         latest: refreshedLatest,
         currentMajor: refreshedLatest,
         latestNodeRange: '>=0.12.0',
+        latestExcludesRunningNode: false,
       })
       expect(requests).toBe(2)
     },
@@ -479,6 +646,7 @@ test('a refresh looks the versions up again despite a fresh cache or a recent fa
     latest: floorRaise,
     currentMajor: currentMajorVersion,
     latestNodeRange: `>${process.versions.node}`,
+    latestExcludesRunningNode: true,
   }
   let publishedLatest = currentMajorVersion
   let registryFails = false
@@ -550,6 +718,7 @@ test('after a Node switch and a failed refresh, the cached latest release and it
         await expect(checkForCLIVersions({includeCurrentMajor: false})).resolves.toEqual({
           latest: floorRaise,
           latestNodeRange: '>=24.5.0',
+          latestExcludesRunningNode: true,
         })
       } finally {
         Object.defineProperty(process, 'version', runningNode)
@@ -594,6 +763,42 @@ test('public ranged checks cannot seed or overwrite the vetted auto-upgrade targ
   )
 })
 
+test.each([
+  ['answers', 200, CLI_KIT_VERSION],
+  ['fails', 404, undefined],
+] as const)(
+  'gives the latest release that a lookup cached after it started only when the registry %s, not one that an earlier lookup cached',
+  async (_outcome, status, cachedSinceLookup) => {
+    await withRegistry(
+      http.get('https://registry.npmjs.org/*', () =>
+        status === 200
+          ? HttpResponse.json({
+              name: '@shopify/cli',
+              'dist-tags': {latest: CLI_KIT_VERSION},
+              versions: {[CLI_KIT_VERSION]: {name: '@shopify/cli', version: CLI_KIT_VERSION}},
+            })
+          : new HttpResponse(null, {status}),
+      ),
+      async (storage) => {
+        // Given: an earlier lookup cached the latest release an hour ago
+        confStore.cacheStore(latestCacheKey, CLI_KIT_VERSION)
+        const cache = storage.get('cache')!
+        cache[latestCacheKey]!.timestamp -= 60 * 60 * 1000
+        storage.set('cache', cache)
+        const lookupStartedAt = Date.now()
+
+        // When: the lookup asks the registry, as `shopify upgrade` does with a minimum release age
+        const newerVersion = await checkForNewVersion('@shopify/cli', CLI_KIT_VERSION, {cacheExpiryInHours: 0})
+
+        // Then: the earlier entry is still fresh, but only an answer cached the latest release again
+        expect(newerVersion).toBeUndefined()
+        expect(getCachedCLIVersion()).toBe(CLI_KIT_VERSION)
+        expect(getCLIVersionCachedSince(lookupStartedAt)).toBe(cachedSinceLookup)
+      },
+    )
+  },
+)
+
 test('caches a successful lookup even when no current-major update is available', async () => {
   let requests = 0
   await withRegistry(
@@ -635,6 +840,26 @@ test('backs off failed lookups for five minutes without discarding cached versio
       await checkForCLIVersions()
       expect(versionToAutoUpgrade()).toBe(currentMajorVersion)
       expect(requests).toBe(2)
+    },
+  )
+})
+
+test('a failed lookup recorded in the future, as after the system clock moves back, does not hold off lookups', async () => {
+  let requests = 0
+  await withRegistry(
+    http.get('https://registry.npmjs.org/*', () => {
+      requests += 1
+      return requests === 1 ? new HttpResponse(null, {status: 503}) : HttpResponse.json(metadata)
+    }),
+    async () => {
+      const now = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 24 * 60 * 60 * 1000)
+      await checkForCLIVersions()
+      clock.mockReturnValue(now)
+
+      await checkForCLIVersions()
+      expect(requests).toBe(2)
+      expect(versionToAutoUpgrade()).toBe(currentMajorVersion)
     },
   )
 })

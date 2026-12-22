@@ -6,11 +6,11 @@ import {zod} from './schema.js'
 import {AbortSilentError} from './error.js'
 import {isTruthy} from './context/utilities.js'
 import {exec} from './system.js'
-import {jsonOutputEnabled} from './environment.js'
 import {fetch} from './http.js'
 import {CLI_KIT_VERSION} from '../common/version.js'
-import {NotificationKey, NotificationsKey, cacheRetrieve, cacheStore} from '../../private/node/conf-store.js'
+import {NotificationKey, NotificationsKey, cacheRetrieve, cacheStore, isRecent} from '../../private/node/conf-store.js'
 import {runsUnattended} from '../../private/node/context/unattended.js'
+import {commandChoseJsonOutput} from '../../private/node/json-output-choice.js'
 
 const URL = 'https://cdn.shopify.com/static/cli/notifications.json'
 const EMPTY_CACHE_MESSAGE = 'Cache is empty'
@@ -103,10 +103,28 @@ export async function showNotificationsIfNeeded(
 ): Promise<void> {
   try {
     const commandId = getCurrentCommandId()
-    if (skipNotifications(commandId, environment) || jsonOutputEnabled(environment)) return
+    if (skipNotifications(commandId, environment) || commandChoseJsonOutput(environment)) return
 
-    const notifications = await getNotifications()
-    const notificationsToShow = filterNotifications(notifications.notifications, commandId, currentSurfaces)
+    const cachedNotifications = await getNotifications()
+    let matchingNotifications = filterNotifications(cachedNotifications.notifications, commandId, currentSurfaces)
+    // The feed is fetched in the background, so the cache can still hold a stop that was lifted since. Before a cached
+    // notification stops the command, fetch the feed once and filter it instead. If that fetch fails, the cached stop
+    // applies.
+    if (matchingNotifications.some((notification) => notification.type === 'error')) {
+      const fetchedNotifications = await fetchNotifications().catch((error: Error) => {
+        outputDebug(`Failed to fetch notifications, so the cached ones apply: ${error.message}`)
+      })
+      if (fetchedNotifications) {
+        matchingNotifications = filterNotifications(fetchedNotifications.notifications, commandId, currentSurfaces)
+      }
+    }
+    // The notifications that stop the command come first, so that the limit on how many show never leaves one out.
+    // An unattended run, such as a script or an AI agent, shows only those, which apply to every run. The others would
+    // mix with output that another program reads, so they wait for an interactive run.
+    const stops = matchingNotifications.filter((notification) => notification.type === 'error')
+    const notificationsToShow = runsUnattended(environment)
+      ? stops
+      : [...stops, ...matchingNotifications.filter((notification) => notification.type !== 'error')]
     outputDebug(`Notifications to show: ${notificationsToShow.length}`)
     await renderNotifications(notificationsToShow)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -125,11 +143,10 @@ export async function showNotificationsIfNeeded(
 }
 
 function skipNotifications(currentCommand: string, environment: NodeJS.ProcessEnv = process.env): boolean {
+  // A CI system that sets no CI variable, such as Jenkins, runs unattended: it still gets the notifications that stop
+  // a command.
   return (
-    isTruthy(environment.CI) ||
-    isTruthy(environment.SHOPIFY_UNIT_TEST) ||
-    COMMANDS_TO_SKIP.includes(currentCommand) ||
-    runsUnattended(environment)
+    isTruthy(environment.CI) || isTruthy(environment.SHOPIFY_UNIT_TEST) || COMMANDS_TO_SKIP.includes(currentCommand)
   )
 }
 
@@ -222,11 +239,12 @@ export function fetchNotificationsInBackground(
   if (skipNotifications(currentCommand, environment)) return
   if (!argv[1]) return
 
-  // The CDN caches the notifications for a day, so a fetch at most once an hour is enough. Record the attempt before
-  // the process starts, so that commands that run meanwhile, or while offline, don't start more.
+  // The CDN caches the notifications for a day, so a fetch at most once an hour is enough: a cached notification that
+  // would stop a command fetches the feed again first. Record the attempt before the process starts, so that commands
+  // that run meanwhile, or while offline, don't start more.
   const fetchAttemptKey: NotificationsKey = `notifications-fetch-attempt-${url()}`
   const lastAttempt = cacheRetrieve(fetchAttemptKey)
-  if (lastAttempt && Date.now() - lastAttempt.timestamp < BACKGROUND_FETCH_INTERVAL_MS) return
+  if (lastAttempt && isRecent(lastAttempt.timestamp, BACKGROUND_FETCH_INTERVAL_MS)) return
   cacheStore(fetchAttemptKey, '')
 
   // Run the Shopify command the same way as the current execution
@@ -342,10 +360,10 @@ function filterByFrequency(notification: Notification): boolean {
       return false
     }
     case 'once_a_day': {
-      return new Date().getTime() - Number(lastShown) > 24 * 3600 * 1000
+      return !isRecent(Number(lastShown), 24 * 3600 * 1000)
     }
     case 'once_a_week': {
-      return new Date().getTime() - Number(lastShown) > 7 * 24 * 3600 * 1000
+      return !isRecent(Number(lastShown), 7 * 24 * 3600 * 1000)
     }
   }
 }

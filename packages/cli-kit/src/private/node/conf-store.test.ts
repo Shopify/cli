@@ -16,6 +16,7 @@ import {
   setCachedPartnerAccountStatus,
   runWithRateLimit,
   timeIntervalToMilliseconds,
+  runOnce,
 } from './conf-store.js'
 import {isLocalEnvironment} from './context/service.js'
 import {LocalStorage} from '../../public/node/local-storage.js'
@@ -294,6 +295,25 @@ describe('session environment isolation', () => {
   })
 })
 
+describe('runOnce', () => {
+  test('runs a task the first time for a key, and never again for it', async () => {
+    await inTemporaryDirectory(async (cwd) => {
+      // Given
+      const config = new LocalStorage<ConfSchema>({cwd})
+      const task = vi.fn()
+      const otherTask = vi.fn()
+
+      // When
+      const ran = [runOnce('key', task, config), runOnce('key', task, config), runOnce('other-key', otherTask, config)]
+
+      // Then
+      expect(ran).toEqual([true, false, true])
+      expect(task).toHaveBeenCalledOnce()
+      expect(otherTask).toHaveBeenCalledOnce()
+    })
+  })
+})
+
 describe('cacheRetrieveOrRepopulate', () => {
   test('returns the cached contents when they exist', async () => {
     await inTemporaryDirectory(async (cwd) => {
@@ -340,6 +360,28 @@ describe('cacheRetrieveOrRepopulate', () => {
 
       // Then
       // Fetches a new value because the old one is outdated per the current request
+      expect(got).toEqual('URL2')
+    })
+  })
+
+  test('re-derives the cached contents when they were cached in the future, as after the system clock moves back', async () => {
+    await inTemporaryDirectory(async (cwd) => {
+      // Given
+      const config = new LocalStorage<ConfSchema>({cwd})
+      const cacheValue = {
+        'notifications-IDENTITYURL': {value: 'URL1', timestamp: Date.now() + 60 * 1000},
+      }
+      config.set('cache', cacheValue)
+
+      // When
+      const got = await cacheRetrieveOrRepopulate(
+        'notifications-IDENTITYURL',
+        async () => 'URL2',
+        60 * 60 * 1000,
+        config,
+      )
+
+      // Then
       expect(got).toEqual('URL2')
     })
   })
@@ -467,6 +509,32 @@ describe('runAtMinimumInterval', () => {
       // Then
       expect(got).toBe(true)
       expect(taskRan).toBe(true)
+    })
+  })
+
+  test('runs the task when the cache was populated in the future, as after the system clock moves back', async () => {
+    await inTemporaryDirectory(async (cwd) => {
+      // Given
+      const config = new LocalStorage<any>({cwd})
+      vi.setSystemTime(vi.getRealSystemTime() + timeIntervalToMilliseconds({days: 1}))
+      await runAtMinimumInterval(key, {days: 1}, async () => {}, config)
+      vi.setSystemTime(vi.getRealSystemTime())
+
+      // When
+      let taskRan = false
+      const got = await runAtMinimumInterval(
+        key,
+        {days: 1},
+        async () => {
+          taskRan = true
+        },
+        config,
+      )
+
+      // Then
+      expect(got).toBe(true)
+      expect(taskRan).toBe(true)
+      await expect(runAtMinimumInterval(key, {days: 1}, async () => {}, config)).resolves.toBe(false)
     })
   })
 
@@ -693,6 +761,48 @@ describe('runWithRateLimit', () => {
       // Then
       expect(got).toBe(true)
       expect(taskRan).toBe(true)
+    })
+  })
+
+  test('runs the task when the occurrences are dated in the future, as after the system clock moves back', async () => {
+    await inTemporaryDirectory(async (cwd) => {
+      // Given
+      vi.useFakeTimers()
+      const config = new LocalStorage<any>({cwd})
+      const now = Date.now()
+      vi.setSystemTime(now + timeIntervalToMilliseconds({days: 1}))
+      for (let i = 0; i < limit; i++) {
+        // eslint-disable-next-line no-await-in-loop
+        await runWithRateLimit(
+          {
+            key,
+            timeout,
+            limit,
+            task: async () => {},
+          },
+          config,
+        )
+      }
+      vi.setSystemTime(now)
+
+      // When
+      let taskRan = false
+      const got = await runWithRateLimit(
+        {
+          key,
+          limit,
+          timeout,
+          task: async () => {
+            taskRan = true
+          },
+        },
+        config,
+      )
+
+      // Then
+      expect(got).toBe(true)
+      expect(taskRan).toBe(true)
+      expect(config.get('cache')[`rate-limited-occurrences-${key}`].value).toEqual([now])
     })
   })
 })

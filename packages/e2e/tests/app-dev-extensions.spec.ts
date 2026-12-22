@@ -9,17 +9,13 @@ import * as path from 'path'
 
 const ADMIN_ACTION = 'e2e-admin-action'
 
-interface ExtensionsPayload {
-  extensions: {handle: string; assets: {main: {url: string}}}[]
-}
-
 async function get(url: string): Promise<{status: number; contentType: string; body: string}> {
   const response = await fetch(url, {signal: AbortSignal.timeout(CLI_TIMEOUT.short)})
   return {status: response.status, contentType: response.headers.get('content-type') ?? '', body: await response.text()}
 }
 
 test.describe('App dev serves extensions', () => {
-  test('dev builds the admin action and serves its bundle', async ({cli, env, dashboard}) => {
+  test('dev builds the admin action and serves extensions only under the run key', async ({cli, env, dashboard}) => {
     const storeFqdn = env.storeFqdn || E2E_STORES.devServer
     test.setTimeout(TEST_TIMEOUT.long)
     requireEnv(env, 'orgId')
@@ -52,20 +48,20 @@ test.describe('App dev serves extensions', () => {
       try {
         await dev.waitForOutput('Ready, watching for changes in your app', CLI_TIMEOUT.long)
 
-        // The bundle the admin loads for the action, through the dev proxy.
+        // The bundle that dev builds for the admin to load.
+        const bundleDir = path.join(appDir, '.shopify', 'dev-bundle')
+        const bundleFile = fs
+          .readdirSync(bundleDir, {recursive: true, encoding: 'utf8'})
+          .find((file) => path.basename(file) === `${ADMIN_ACTION}.js`)
+        expect(bundleFile, `dev should build ${ADMIN_ACTION} in ${bundleDir}`).toBeDefined()
+        expect(fs.readFileSync(path.join(bundleDir, bundleFile!), 'utf8').length).toBeGreaterThan(0)
+
+        // The dev proxy sends /extensions to the UI extensions server. The server serves the payload and the
+        // bundles only under a path that each run makes and doesn't print, so a path without it answers 404.
         const proxyPort = dev.getOutput().match(/Proxy server started on port (\d+)/)?.[1]
         expect(proxyPort, 'app dev should print the proxy port').toBeTruthy()
-        const payload = await get(`http://localhost:${proxyPort}/extensions`)
-        expect(payload.status, `GET /extensions failed:\n${payload.body}`).toBe(200)
-        const adminAction = (JSON.parse(payload.body) as ExtensionsPayload).extensions.find(
-          (extension) => extension.handle === ADMIN_ACTION,
-        )
-        expect(adminAction, `the dev server should list ${ADMIN_ACTION}:\n${payload.body}`).toBeDefined()
-        const bundlePath = new URL(adminAction!.assets.main.url).pathname
-        const bundle = await get(`http://localhost:${proxyPort}${bundlePath}`)
-        expect(bundle.status, `GET ${bundlePath} failed:\n${bundle.body.slice(0, 500)}`).toBe(200)
-        expect(bundle.contentType).toContain('javascript')
-        expect(bundle.body.length).toBeGreaterThan(0)
+        const unkeyed = await get(`http://localhost:${proxyPort}/extensions`)
+        expect(unkeyed.status, 'GET /extensions should return 404').toBe(404)
 
         dev.sendKey('q')
         const exitCode = await dev.waitForExit(CLI_TIMEOUT.short)

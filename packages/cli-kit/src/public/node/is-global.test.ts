@@ -5,8 +5,8 @@ import {
   installGlobalShopifyCLI,
   getHomebrewCLIFormula,
 } from './is-global.js'
-import {findPathUpSync, inTemporaryDirectory, mkdir, writeFile} from './fs.js'
-import {cwd, joinPath} from './path.js'
+import {inTemporaryDirectory, mkdir, symlink, writeFile} from './fs.js'
+import {cwd, dirname, joinPath} from './path.js'
 import {exec, terminalSupportsPrompting} from './system.js'
 import {renderSelectPrompt} from './ui.js'
 import {globalCLIVersion} from './version.js'
@@ -19,17 +19,6 @@ vi.mock('./ui.js')
 vi.mock('which')
 vi.mock('./version.js')
 vi.mock('./output.js')
-
-// Mock fs.js to make findPathUpSync controllable for getProjectDir.
-// find-up v6 runs returned paths through locatePathSync which checks file existence,
-// so we need to mock findPathUpSync directly rather than globSync.
-vi.mock('./fs.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./fs.js')>()
-  return {
-    ...actual,
-    findPathUpSync: vi.fn((...args: Parameters<typeof actual.findPathUpSync>) => actual.findPathUpSync(...args)),
-  }
-})
 
 // Mock fs.realpathSync at the module level
 // By default, call through to the real implementation for real paths,
@@ -61,13 +50,30 @@ const unknownGlobalPath = '/path/to/global/unknown'
 // Must be within the actual workspace so currentProcessIsGlobal recognizes it as local
 const localProjectPath = `${cwd()}/node_modules/.bin/shopify`
 
-beforeEach(() => {
-  // Mock findPathUpSync so getProjectDir returns a shopify.app.toml at the cwd.
-  // This lets currentProcessIsGlobal compare binary paths against the project root.
-  vi.mocked(findPathUpSync).mockReturnValue(`${cwd()}/shopify.app.toml`)
-})
-
 afterEach(() => vi.unstubAllEnvs())
+
+/**
+ * Runs a callback in the folder and with the INIT_CWD that a package manager gives the CLI.
+ *
+ * @param workingDirectory - The process's folder.
+ * @param initialDirectory - The folder that the package manager started from, or undefined when it names none.
+ * @param callback - The callback.
+ * @returns What the callback returns.
+ */
+function launchedIn<T>(workingDirectory: string, initialDirectory: string | undefined, callback: () => T): T {
+  const processCwd = vi.spyOn(process, 'cwd').mockReturnValue(workingDirectory)
+  vi.stubEnv('INIT_CWD', initialDirectory)
+  try {
+    return callback()
+  } finally {
+    processCwd.mockRestore()
+  }
+}
+
+async function writeCLIScript(scriptPath: string) {
+  await mkdir(dirname(scriptPath))
+  await writeFile(scriptPath, '')
+}
 
 describe('getHomebrewCLIFormula', () => {
   test('keeps the versioned formula selected by the wrapper', () => {
@@ -102,17 +108,15 @@ describe('currentProcessIsGlobal', () => {
     expect(got).toBeFalsy()
   })
 
-  test('returns false on Windows when argv uses backslashes and projectDir uses forward slashes', () => {
+  test('returns false on Windows when argv uses backslashes and the project folder uses forward slashes', () => {
     // Given - mimic the exact Windows shape:
-    //   projectDir comes from pathe -> normalized forward slashes
+    //   the project folder comes from pathe -> normalized forward slashes
     //   argv[1] is OS-native -> backslash separated
-    const winProjectDir = 'C:/Users/me/project'
     const winArgv1 = 'C:\\Users\\me\\project\\node_modules\\@shopify\\cli\\bin\\run.js'
-    vi.mocked(findPathUpSync).mockReturnValue(`${winProjectDir}/shopify.app.toml`)
     const argv = ['node', winArgv1, 'shopify']
 
     // When
-    const got = currentProcessIsGlobal(argv)
+    const got = launchedIn('C:/Users/me/project', undefined, () => currentProcessIsGlobal(argv))
 
     // Then - regression test for the path-separator bug that misclassified
     // Windows local installs as global, triggering an unwanted `npm install -g`.
@@ -120,10 +124,6 @@ describe('currentProcessIsGlobal', () => {
   })
 
   describe('in a real project folder', () => {
-    beforeEach(() => {
-      vi.mocked(findPathUpSync).mockReset()
-    })
-
     test('returns false for a theme project that has the CLI as a dependency', async () => {
       await inTemporaryDirectory(async (tmpDir) => {
         // Given
@@ -167,6 +167,171 @@ describe('currentProcessIsGlobal', () => {
 
         // When
         const got = currentProcessIsGlobal(['node', scriptPath, 'theme'])
+
+        // Then
+        expect(got).toBe(true)
+      })
+    })
+
+    test("returns false for a workspace member's CLI that pnpm runs from the workspace root with --filter or -C", async () => {
+      await inTemporaryDirectory(async (workspace) => {
+        // Given: pnpm runs the member's script in the member's folder, from the member's node_modules, and names the
+        // workspace root, where it started, in INIT_CWD
+        const member = joinPath(workspace, 'packages', 'theme')
+        const scriptPath = joinPath(member, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+        await writeCLIScript(scriptPath)
+        await writeFile(joinPath(workspace, 'pnpm-workspace.yaml'), 'packages:\n  - packages/*\n')
+        await writeFile(joinPath(member, 'package.json'), '{"devDependencies": {"@shopify/cli": "^5.0.0"}}')
+
+        // When
+        const got = launchedIn(member, workspace, () => currentProcessIsGlobal(['node', scriptPath, 'theme', 'dev']))
+
+        // Then
+        expect(got).toBe(false)
+      })
+    })
+
+    test("returns false for a project's CLI that npm runs from the folder above with --prefix or -w", async () => {
+      await inTemporaryDirectory(async (parent) => {
+        // Given: npm runs the project's script in the project's folder, through the link in the project's
+        // node_modules/.bin, and names the folder that it started from in INIT_CWD
+        const project = joinPath(parent, 'theme')
+        const scriptPath = joinPath(project, 'node_modules', '.bin', 'shopify')
+        await writeCLIScript(scriptPath)
+        await writeFile(joinPath(project, 'package.json'), '{"devDependencies": {"@shopify/cli": "^5.0.0"}}')
+
+        // When
+        const got = launchedIn(project, parent, () => currentProcessIsGlobal(['node', scriptPath, 'theme', 'dev']))
+
+        // Then
+        expect(got).toBe(false)
+      })
+    })
+
+    test("returns false for the CLI of a Yarn Plug'n'Play workspace member, which Yarn unplugs into the workspace", async () => {
+      await inTemporaryDirectory(async (workspace) => {
+        // Given: the CLI's package names the systems that it supports, so Yarn unplugs it into the workspace's .yarn
+        // folder, and `yarn workspace theme shopify` runs it in the member's folder and names the root in INIT_CWD
+        const member = joinPath(workspace, 'packages', 'theme')
+        const unplugged = joinPath(workspace, '.yarn', 'unplugged', '@shopify-cli-npm-5.3.0-4a5b6c7d8e')
+        const scriptPath = joinPath(unplugged, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+        await writeCLIScript(scriptPath)
+        await mkdir(member)
+        await writeFile(joinPath(workspace, '.pnp.cjs'), '')
+        await writeFile(joinPath(member, 'package.json'), '{"devDependencies": {"@shopify/cli": "^5.0.0"}}')
+
+        // When
+        const got = launchedIn(member, workspace, () => currentProcessIsGlobal(['node', scriptPath, 'theme', 'dev']))
+
+        // Then
+        expect(got).toBe(false)
+      })
+    })
+
+    test('returns false for the CLI of the project that SHOPIFY_FLAG_PATH names, used from another folder', async () => {
+      await inTemporaryDirectory(async (tmpDir) => {
+        // Given: commands read their --path flag from SHOPIFY_FLAG_PATH, which names the theme that has the CLI
+        const theme = joinPath(tmpDir, 'my-theme')
+        const otherFolder = joinPath(tmpDir, 'notes')
+        const scriptPath = joinPath(theme, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+        await writeCLIScript(scriptPath)
+        await mkdir(otherFolder)
+        vi.stubEnv('SHOPIFY_FLAG_PATH', theme)
+
+        // When
+        const got = launchedIn(otherFolder, otherFolder, () =>
+          currentProcessIsGlobal(['node', scriptPath, 'theme', 'dev']),
+        )
+
+        // Then
+        expect(got).toBe(false)
+      })
+    })
+
+    test("returns false for the CLI of a Yarn Plug'n'Play app that unplugs packages into a folder of its own", async () => {
+      await inTemporaryDirectory(async (app) => {
+        // Given: the app's Yarn configuration unplugs packages into vendor/unplugged, so the CLI's path holds none of
+        // the folders of the app's dependencies
+        const unplugged = joinPath(app, 'vendor', 'unplugged', '@shopify-cli-npm-5.3.0-4a5b6c7d8e')
+        const scriptPath = joinPath(unplugged, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+        await writeCLIScript(scriptPath)
+        await writeFile(joinPath(app, '.yarnrc.yml'), 'pnpUnpluggedFolder: ./vendor/unplugged\n')
+        await writeFile(joinPath(app, '.pnp.cjs'), '')
+        await writeFile(joinPath(app, 'shopify.app.toml'), 'client_id = "1"')
+
+        // When
+        const got = launchedIn(app, app, () => currentProcessIsGlobal(['node', scriptPath, 'app', 'dev']))
+
+        // Then
+        expect(got).toBe(false)
+      })
+    })
+
+    test("returns false for the CLI of a Yarn Plug'n'Play workspace's app, which Yarn unplugs into a folder that the workspace's configuration names at its root", async () => {
+      await inTemporaryDirectory(async (workspace) => {
+        // Given: Yarn unplugs the app's CLI into the workspace's vendor/unplugged folder, outside the app's folder, and
+        // runs it in the app's folder, which it names in INIT_CWD
+        const app = joinPath(workspace, 'apps', 'my-app')
+        const unplugged = joinPath(workspace, 'vendor', 'unplugged', '@shopify-cli-npm-5.3.0-4a5b6c7d8e')
+        const scriptPath = joinPath(unplugged, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+        await writeCLIScript(scriptPath)
+        await writeFile(joinPath(workspace, '.yarnrc.yml'), 'pnpUnpluggedFolder: ./vendor/unplugged\n')
+        await writeFile(joinPath(workspace, '.pnp.cjs'), '')
+        await mkdir(app)
+        await writeFile(joinPath(app, 'shopify.app.toml'), 'client_id = "1"')
+
+        // When
+        const got = launchedIn(app, app, () => currentProcessIsGlobal(['node', scriptPath, 'app', 'dev']))
+
+        // Then
+        expect(got).toBe(false)
+      })
+    })
+
+    test("returns true for a CLI in the layout of an unplugged folder, outside any Yarn Plug'n'Play project", async () => {
+      await inTemporaryDirectory(async (directory) => {
+        // Given: the same folders and configuration, without the Plug'n'Play file of a project's root folder
+        const app = joinPath(directory, 'apps', 'my-app')
+        const unplugged = joinPath(directory, 'vendor', 'unplugged', '@shopify-cli-npm-5.3.0-4a5b6c7d8e')
+        const scriptPath = joinPath(unplugged, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+        await writeCLIScript(scriptPath)
+        await writeFile(joinPath(directory, '.yarnrc.yml'), 'pnpUnpluggedFolder: ./vendor/unplugged\n')
+        await mkdir(app)
+        await writeFile(joinPath(app, 'shopify.app.toml'), 'client_id = "1"')
+
+        // When
+        const got = launchedIn(app, app, () => currentProcessIsGlobal(['node', scriptPath, 'app', 'dev']))
+
+        // Then
+        expect(got).toBe(true)
+      })
+    })
+
+    test('returns true for a global CLI in the home folder when the user works there, though it has a package.json', async () => {
+      await inTemporaryDirectory(async (home) => {
+        // Given: npm's global prefix is in the home folder
+        const scriptPath = joinPath(home, '.npm-global', 'lib', 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+        await writeCLIScript(scriptPath)
+        await writeFile(joinPath(home, 'package.json'), '{"dependencies": {"prettier": "^3.0.0"}}')
+
+        // When
+        const got = launchedIn(home, undefined, () => currentProcessIsGlobal(['node', scriptPath, 'theme', 'dev']))
+
+        // Then
+        expect(got).toBe(true)
+      })
+    })
+
+    test("returns true for Yarn 1's global CLI, whose links are in the home folder, in a project there", async () => {
+      await inTemporaryDirectory(async (home) => {
+        // Given
+        const project = joinPath(home, 'projects', 'my-theme')
+        const linkPath = joinPath(home, '.yarn', 'bin', 'shopify')
+        await writeCLIScript(linkPath)
+        await mkdir(project)
+
+        // When
+        const got = launchedIn(project, project, () => currentProcessIsGlobal(['node', linkPath, 'theme', 'dev']))
 
         // Then
         expect(got).toBe(true)
@@ -338,6 +503,58 @@ describe('inferPackageManagerForGlobalCLI', () => {
 
     // Then
     expect(got).toBe('bun')
+  })
+
+  test('returns npm for a global installation whose path only holds the name of another package manager', async () => {
+    // Given: "ubuntu" holds "bun", "yarnold" holds "yarn" and "pnpm-tools" holds "pnpm", but none is a folder of theirs
+    const paths = [
+      '/home/ubuntu/.nvm/versions/node/v24.5.0/bin/shopify',
+      '/home/yarnold/.nvm/versions/node/v24.5.0/bin/shopify',
+      '/home/dev/pnpm-tools/bin/shopify',
+    ]
+
+    // When
+    const got = paths.map((path) => inferPackageManagerForGlobalCLI(['node', path, 'shopify']))
+
+    // Then
+    expect(got).toStrictEqual(['npm', 'npm', 'npm'])
+  })
+
+  test.each([
+    ['pnpm', 'its home folder on Windows', 'C:\\Users\\dev\\AppData\\Local\\pnpm\\shopify'],
+    ['yarn', "Yarn 1's links", '/Users/dev/.yarn/bin/shopify'],
+    ['bun', "Bun's links", '/Users/dev/.bun/bin/shopify'],
+  ])('returns %s for %s', async (packageManager, _, path) => {
+    // When
+    const got = inferPackageManagerForGlobalCLI(['node', path, 'shopify'])
+
+    // Then
+    expect(got).toBe(packageManager)
+  })
+
+  test.each([
+    [
+      'pnpm',
+      "the layout of pnpm 11's store",
+      ['package-cache', 'v11', 'links', '@shopify', 'cli', '5.3.0', '0a1b2c3d4e5f'],
+    ],
+    ['bun', "the layout of Bun's global folder", ['runtime-home', 'install', 'global']],
+  ])('returns %s for %s, though no folder on the path is named after it', async (packageManager, _, layoutFolders) => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given: a link to the CLI in that layout, and no folder on either path named after a package manager
+      const scriptPath = joinPath(tmpDir, ...layoutFolders, 'node_modules', '@shopify', 'cli', 'bin', 'run.js')
+      const linkPath = joinPath(tmpDir, 'tools', 'bin', 'shopify')
+      await mkdir(dirname(scriptPath))
+      await writeFile(scriptPath, '')
+      await mkdir(dirname(linkPath))
+      await symlink(scriptPath, linkPath)
+
+      // When
+      const got = inferPackageManagerForGlobalCLI(['node', linkPath, 'shopify'])
+
+      // Then
+      expect(got).toBe(packageManager)
+    })
   })
 
   test('defaults to npm if realpath fails and no other indicator is present', async () => {
