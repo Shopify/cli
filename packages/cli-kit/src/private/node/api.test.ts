@@ -1295,3 +1295,40 @@ describe('isTransientServerError', () => {
     expect(isTransientServerError(undefined)).toBe(false)
   })
 })
+
+describe('simpleRequestWithDebugLog', () => {
+  test('masks sensitive query parameters in network-retry debug output, retry analytics, and thrown errors', async () => {
+    vi.useRealTimers()
+    vi.mocked(recordRetry).mockClear()
+    const mockOutput = mockAndCaptureOutput()
+    mockOutput.clear()
+    const signedURL = 'https://storage.example/app-bundle.br?X-Goog-Expires=3600&X-Goog-Signature=upload-signature'
+    const mockRequestFn = vi.fn().mockRejectedValue(new Error(`request to ${signedURL} failed, reason: socket hang up`))
+
+    let thrownError: unknown
+    try {
+      await simpleRequestWithDebugLog({
+        request: mockRequestFn,
+        url: signedURL,
+        useNetworkLevelRetry: true,
+        maxRetryTimeMs: 100,
+        recordCommandRetries: true,
+      })
+      // eslint-disable-next-line no-catch-all/no-catch-all
+    } catch (error) {
+      thrownError = error
+    }
+
+    expect(thrownError).toBeInstanceOf(Error)
+    const error = thrownError as Error
+    expect(error.message).toContain('X-Goog-Signature=****')
+    expect(error.message).not.toContain('upload-signature')
+    expect(error.stack ?? '').not.toContain('upload-signature')
+    expect(mockOutput.debug()).toContain('X-Goog-Signature=****')
+    expect(mockOutput.debug()).not.toContain('upload-signature')
+    expect(recordRetry).toHaveBeenCalled()
+    for (const call of vi.mocked(recordRetry).mock.calls) {
+      expect(call.join(' ')).not.toContain('upload-signature')
+    }
+  })
+})

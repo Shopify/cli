@@ -35,6 +35,19 @@ export async function compressBundle(inputDirectory: string, outputPath: string,
   }
 }
 
+function safeUploadErrorCode(error: unknown): string | undefined {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string' &&
+    /^[A-Z][A-Z0-9_]{1,40}$/.test(error.code)
+  ) {
+    return error.code
+  }
+  return undefined
+}
+
 /**
  * Upload a file to GCS using a signed URL.
  *
@@ -66,8 +79,18 @@ export async function uploadToGCS(signedURL: string, filePath: string) {
   for (let attempt = 1; attempt <= UPLOAD_MAX_ATTEMPTS; attempt++) {
     // The signed URL only signs the `host` header, so no extra headers are
     // required; node-fetch derives Content-Length from the buffer body.
-    // eslint-disable-next-line no-await-in-loop
-    response = await fetch(signedURL, {method: 'put', body: buffer}, 'slow-request')
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      response = await fetch(signedURL, {method: 'put', body: buffer}, 'slow-request')
+    } catch (error) {
+      // node-fetch transport rejections include the full signed request URL in
+      // their message; convert them here so neither deploy nor dev exposes it.
+      const errorCode = safeUploadErrorCode(error)
+      throw new AbortError(
+        `Failed to upload your app bundle to storage${errorCode ? ` (${errorCode})` : ''}.`,
+        'This is usually transient. Please try again, and check your network connection if it persists.',
+      )
+    }
     if (response.ok) return
     const lastAttempt = attempt === UPLOAD_MAX_ATTEMPTS
     const retryable = RETRYABLE_UPLOAD_STATUS_CODES.has(response.status)

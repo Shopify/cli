@@ -1,5 +1,5 @@
 import {sanitizedHeadersOutput} from './api/headers.js'
-import {sanitizeURL} from './api/urls.js'
+import {sanitizeURL, sanitizeURLsInText} from './api/urls.js'
 import {graphQLErrorCodes, isRateLimitCode, hasTransientServerCode} from './analytics/graphql-error-codes.js'
 import {isGatewayErrorStatus} from './api/status-checks.js'
 import {sleepWithBackoffUntil} from './sleep-with-backoff.js'
@@ -210,6 +210,38 @@ function safeNetworkErrorCode(error: unknown): string | undefined {
   return undefined
 }
 
+function sanitizeError(error: unknown, seen = new WeakSet<Error>()): unknown {
+  if (!(error instanceof Error) || seen.has(error)) return error
+  seen.add(error)
+  const rawCause = 'cause' in error ? error.cause : undefined
+  const sanitizedCause = rawCause instanceof Error ? sanitizeError(rawCause, seen) : rawCause
+  const causeChanged = sanitizedCause !== rawCause
+  const sanitizedMessage = sanitizeURLsInText(error.message)
+  const sanitizedStack = error.stack ? sanitizeURLsInText(error.stack) : error.stack
+  if (sanitizedMessage === error.message && sanitizedStack === error.stack && !causeChanged) {
+    return error
+  }
+  try {
+    error.message = sanitizedMessage
+    if (sanitizedStack !== undefined) {
+      error.stack = sanitizedStack
+    }
+    if (causeChanged) {
+      error.cause = sanitizedCause
+    }
+    return error
+    // eslint-disable-next-line no-catch-all/no-catch-all
+  } catch {
+    const replacement =
+      sanitizedCause === undefined ? new Error(sanitizedMessage) : new Error(sanitizedMessage, {cause: sanitizedCause})
+    replacement.name = error.name
+    if (sanitizedStack !== undefined) {
+      replacement.stack = sanitizedStack
+    }
+    return replacement
+  }
+}
+
 async function runRequestWithNetworkLevelRetry<T extends {headers: Headers; status: number}>(
   requestOptions: RequestOptions<T>,
 ): Promise<T> {
@@ -223,19 +255,23 @@ async function runRequestWithNetworkLevelRetry<T extends {headers: Headers; stat
     try {
       return await requestOptions.request()
     } catch (err) {
-      lastSeenError = err
-      if (!isTransientNetworkError(err)) {
-        throw err
+      const sanitizedErr = sanitizeError(err)
+      lastSeenError = sanitizedErr
+      if (!isTransientNetworkError(sanitizedErr)) {
+        throw sanitizedErr
       }
 
       const errorCode = requestOptions.hideUrlPathInDebugOutput ? safeNetworkErrorCode(err) : undefined
 
       // Record command retries
       if (requestOptions.recordCommandRetries) {
+        const retryUrl = requestOptions.hideUrlPathInDebugOutput
+          ? requestOptions.url
+          : sanitizeURLsInText(requestOptions.url)
         const retryReason = requestOptions.hideUrlPathInDebugOutput
           ? (errorCode ?? 'network-error')
-          : (err as Error).message
-        recordRetry(requestOptions.url, `network-retry:${retryReason}`)
+          : (sanitizedErr as Error).message
+        recordRetry(retryUrl, `network-retry:${retryReason}`)
       }
 
       if (requestOptions.hideUrlPathInDebugOutput) {
@@ -245,7 +281,7 @@ async function runRequestWithNetworkLevelRetry<T extends {headers: Headers; stat
             : `Retrying request to ${requestOptions.url} due to network error`,
         )
       } else {
-        outputDebug(`Retrying request to ${requestOptions.url} due to network error ${err}`)
+        outputDebug(`Retrying request to ${sanitizeURL(requestOptions.url)} due to network error ${sanitizedErr}`)
       }
     }
   }
@@ -324,7 +360,7 @@ async function makeVerboseRequest<T extends {headers: Headers; status: number}>(
     }
     return {
       status: 'unknown-error',
-      error: err,
+      error: sanitizeError(err),
       duration,
       sanitizedHeaders: sanitizedHeadersOutput(responseHeaders),
       sanitizedUrl,
