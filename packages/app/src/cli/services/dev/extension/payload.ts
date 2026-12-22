@@ -5,6 +5,7 @@ import {ExtensionsPayloadStoreOptions} from './payload/store.js'
 import {getUIExtensionResourceURL} from '../../../utilities/extensions/configuration.js'
 import {getUIExtensionRendererVersion} from '../../../models/app/app.js'
 import {ExtensionInstance} from '../../../models/extensions/extension-instance.js'
+import {getExtensionServerUrl} from '../extension.js'
 import {fileExists, fileLastUpdatedTimestamp, readFile} from '@shopify/cli-kit/node/fs'
 import {useConcurrentOutputContext} from '@shopify/cli-kit/node/ui/components'
 import {basename, dirname, extname, joinPath} from '@shopify/cli-kit/node/path'
@@ -84,7 +85,7 @@ export async function getUIExtensionPayload(
     // removed assets don't linger.
     resolver?.clear()
     const extensionOutputPath = extension.getOutputPathForDirectory(bundlePath)
-    const url = `${options.url}/extensions/${extension.devUUID}`
+    const url = `${getExtensionServerUrl(options.url, options.extensionServerKey)}/${extension.devUUID}`
     const {localization, status: localizationStatus} = await getLocalization(extension, options)
     const renderer = await getUIExtensionRendererVersion(extension)
     const buildDirectory = getExtensionBundleDirectory(extension, bundlePath)

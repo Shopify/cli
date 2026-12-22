@@ -10,6 +10,8 @@ export interface DevSessionProcessOptions {
   storeFqdn: string
   apiKey: string
   url: string
+  /** The secret path segment of the UI extensions server, which the WebSocket URL of the dev session names. */
+  extensionServerKey: string
   app: AppLinkedInterface
   organizationId: string
   appId: string

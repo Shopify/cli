@@ -3,8 +3,9 @@ import {
   getExtensionAssetMiddleware,
   getExtensionPayloadMiddleware,
   fileServerMiddleware,
+  getLogMiddleware,
   noCacheMiddleware,
-  redirectToExtensionsMiddleware,
+  getRedirectToExtensionsMiddleware,
   getExtensionPointMiddleware,
 } from './middlewares.js'
 import * as utilities from './utilities.js'
@@ -21,6 +22,7 @@ import {inTemporaryDirectory, mkdir, symlink, touchFile, writeFile} from '@shopi
 import * as h3 from 'h3'
 import {dirname, joinPath} from '@shopify/cli-kit/node/path'
 import {isServiceAccountTokenSet} from '@shopify/cli-kit/node/session'
+import {mockAndCaptureOutput} from '@shopify/cli-kit/node/testing/output'
 
 import type {H3Event} from 'h3'
 
@@ -137,13 +139,28 @@ describe('noCacheMiddleware()', () => {
   })
 })
 
-describe('redirectToExtensionsMiddleware()', () => {
-  test('redirects to /extensions', async () => {
+describe('getLogMiddleware()', () => {
+  test('logs the request path without the server key', async () => {
+    const output = mockAndCaptureOutput()
+    output.clear()
+    const event = {...getMockEvent(), path: '/extensions/server-key/123/assets/main.js'} as unknown as H3Event
+    const options = getOptions({devOptions: {extensionServerKey: 'server-key', stdout: process.stdout}})
+
+    await getLogMiddleware(options)(event)
+
+    expect(output.debug()).toContain('request to URL /extensions/*****/123/assets/main.js')
+    expect(output.debug()).not.toContain('server-key')
+  })
+})
+
+describe('getRedirectToExtensionsMiddleware()', () => {
+  test('redirects to the path of the server key', async () => {
     const event = getMockEvent()
+    const options = getOptions({devOptions: {extensionServerKey: 'server-key'}})
 
-    await redirectToExtensionsMiddleware(event)
+    await getRedirectToExtensionsMiddleware(options)(event)
 
-    expect(h3.sendRedirect).toHaveBeenCalledWith(event, '/extensions', 307)
+    expect(h3.sendRedirect).toHaveBeenCalledWith(event, '/extensions/server-key', 307)
   })
 })
 
@@ -890,6 +907,7 @@ describe('getExtensionPayloadMiddleware()', () => {
       const options = getOptions({
         devOptions: {
           url: 'http://mock.url',
+          extensionServerKey: 'server-key',
           storeFqdn: 'mock-store.myshopify.com',
           apiKey: 'mock-api-key',
           extensions: [
@@ -919,13 +937,13 @@ describe('getExtensionPayloadMiddleware()', () => {
         },
         version: '3',
         root: {
-          url: 'http://mock.url/extensions',
+          url: 'http://mock.url/extensions/server-key',
         },
         socket: {
-          url: 'wss://mock.url/extensions',
+          url: 'wss://mock.url/extensions/server-key',
         },
         devConsole: {
-          url: 'http://mock.url/extensions/dev-console',
+          url: 'http://mock.url/extensions/dev-console/server-key',
         },
         store: 'mock-store.myshopify.com',
         extension: {

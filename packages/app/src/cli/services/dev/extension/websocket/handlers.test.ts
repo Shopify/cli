@@ -24,16 +24,14 @@ vi.mock('@shopify/cli-kit/node/ui/components', () => ({
   useConcurrentOutputContext: vi.fn(),
 }))
 
-function getMockRequest() {
-  const request = {
-    url: '/extensions',
-  }
+function getMockRequest(url = '/extensions/server-key') {
+  const request = {url}
 
   return request as unknown as IncomingMessage
 }
 
 function getMockSocket() {
-  return {} as unknown as Duplex
+  return {destroy: vi.fn()} as unknown as Duplex
 }
 
 function getMockHead() {
@@ -70,6 +68,7 @@ function getMockSetupWebSocketConnectionOptions() {
       updateExtensions: vi.fn(),
     },
     manifestVersion: '3',
+    extensionServerKey: 'server-key',
     stdout: {
       write: vi.fn(),
     },
@@ -85,10 +84,25 @@ describe('getPayloadUpdateHandler()', () => {
     expect(options.payloadStore.getRawPayloadFilteredByExtensionIds).toHaveBeenCalledWith(['test_extension_1'])
     wss.clients.forEach((ws) => expect(ws.send).toHaveBeenCalledWith('{"event":"update","version":"3","data":{}}'))
   })
+
+  test('logs the update event without the server key', () => {
+    const wss = getMockWebsocketServer()
+    const options = getMockSetupWebSocketConnectionOptions()
+    vi.mocked(options.payloadStore.getRawPayloadFilteredByExtensionIds).mockReturnValue({
+      extensions: [{development: {root: {url: 'https://mock.url/extensions/server-key/123'}}}],
+    } as unknown as ExtensionsEndpointPayload)
+    const output = mockAndCaptureOutput()
+    output.clear()
+
+    getPayloadUpdateHandler(wss, options)(['123'])
+
+    expect(output.debug()).toContain('https://mock.url/extensions/*****/123')
+    expect(output.debug()).not.toContain('server-key')
+  })
 })
 
 describe('websocketUpgradeHandler()', () => {
-  test('on an upgrade request with path `/extension` passes the getConnectionDoneHandler() to handlerUpgrade', () => {
+  test('on an upgrade request with the path of the server key passes the getConnectionDoneHandler() to handlerUpgrade', () => {
     const wss = getMockWebsocketServer()
     const options = getMockSetupWebSocketConnectionOptions()
     const request = getMockRequest()
@@ -97,7 +111,23 @@ describe('websocketUpgradeHandler()', () => {
     websocketUpgradeHandler(wss, options)(request, socket, head)
 
     expect(wss.handleUpgrade).toHaveBeenCalledWith(request, socket, head, expect.anything())
+    expect(socket.destroy).not.toHaveBeenCalled()
   })
+
+  test.each(['/extensions', '/extensions/', '/extensions/other-key', '/extensions/server-key/123abc', '/'])(
+    'closes an upgrade request to %s without connecting it',
+    (path) => {
+      const wss = getMockWebsocketServer()
+      const options = getMockSetupWebSocketConnectionOptions()
+      const request = getMockRequest(path)
+      const socket = getMockSocket()
+      const head = getMockHead()
+      websocketUpgradeHandler(wss, options)(request, socket, head)
+
+      expect(wss.handleUpgrade).not.toHaveBeenCalled()
+      expect(socket.destroy).toHaveBeenCalled()
+    },
+  )
 })
 
 describe('getConnectionDoneHandler()', () => {
@@ -138,7 +168,7 @@ describe('getConnectionDoneHandler()', () => {
     const wss = new WebSocketServer({noServer: true, clientTracking: true, maxPayload: 1024})
     httpServer.on('upgrade', websocketUpgradeHandler(wss, options))
     await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve))
-    const url = `ws://127.0.0.1:${(httpServer.address() as AddressInfo).port}/extensions`
+    const url = `ws://127.0.0.1:${(httpServer.address() as AddressInfo).port}/extensions/server-key`
 
     const connectClient = async () => {
       const client = new WebSocket(url)
@@ -168,6 +198,22 @@ describe('getConnectionDoneHandler()', () => {
       wss.close()
       await new Promise((resolve) => httpServer.close(resolve))
     }
+  })
+
+  test('logs the connected payload without the server key', () => {
+    const wss = getMockWebsocketServer()
+    const options = getMockSetupWebSocketConnectionOptions()
+    vi.mocked(options.payloadStore.getConnectedPayload).mockReturnValue({
+      app: {url: 'https://mock.url/extensions/server-key'},
+      socket: {url: 'wss://mock.url/extensions/server-key'},
+    } as unknown as ReturnType<typeof options.payloadStore.getConnectedPayload>)
+    const output = mockAndCaptureOutput()
+    output.clear()
+
+    getConnectionDoneHandler(wss, options)(getMockWebsocket())
+
+    expect(output.debug()).toContain('wss://mock.url/extensions/*****')
+    expect(output.debug()).not.toContain('server-key')
   })
 })
 describe('getOnMessageHandler()', () => {

@@ -311,7 +311,7 @@ export class DevSession {
       const {manifest, inheritedModuleUids, assets} = await this.createManifest(appEvent)
       const signedURL = await this.uploadAssetsIfNeeded(assets, !this.statusManager.status.isReady)
 
-      const websocketUrl = getWebSocketUrl(this.options.url)
+      const websocketUrl = getWebSocketUrl(this.options.url, this.options.extensionServerKey)
       if (this.statusManager.status.isReady) {
         const payload: DevSessionUpdateOptions = {
           shopFqdn: this.options.storeFqdn,
@@ -450,7 +450,7 @@ export class DevSession {
 
     // Check for session takeover
     if (devSession && this.currentSessionState) {
-      const expectedWebsocketUrl = getWebSocketUrl(this.options.url)
+      const expectedWebsocketUrl = getWebSocketUrl(this.options.url, this.options.extensionServerKey)
       const expectedUserId = this.currentSessionState?.userId
 
       if (devSession.websocketUrl !== expectedWebsocketUrl || devSession.user?.id !== expectedUserId) {
