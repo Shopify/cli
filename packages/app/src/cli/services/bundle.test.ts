@@ -1,12 +1,16 @@
 import {writeManifestToBundle, compressBundle, uploadToGCS, BUNDLE_EXCLUSION_PATTERNS} from './bundle.js'
+import {DevSessionLogger} from './dev/processes/dev-session/dev-session-logger.js'
 import {AppInterface} from '../models/app/app.js'
 import {describe, test, expect, vi} from 'vitest'
 import {joinPath} from '@shopify/cli-kit/node/path'
 import {inTemporaryDirectory, mkdir, writeFile, readFile, fileSize} from '@shopify/cli-kit/node/fs'
 import {brotliCompress, zip} from '@shopify/cli-kit/node/archiver'
 import {AbortError} from '@shopify/cli-kit/node/error'
-import {fetch} from '@shopify/cli-kit/node/http'
+import {fetch, FetchError} from '@shopify/cli-kit/node/http'
 import {sleep} from '@shopify/cli-kit/node/system'
+import {mockAndCaptureOutput} from '@shopify/cli-kit/node/testing/output'
+import {renderFatalError} from '@shopify/cli-kit/node/ui'
+import {Writable} from 'stream'
 
 vi.mock('@shopify/cli-kit/node/archiver', () => {
   return {
@@ -282,6 +286,94 @@ describe('uploadToGCS', () => {
       // When / Then
       await expect(uploadToGCS('https://signed.example/upload', bundlePath)).rejects.toThrow(/HTTP 503/)
       expect(fetch).toHaveBeenCalledTimes(3)
+    })
+  })
+
+  test('converts a PUT transport failure into a safe AbortError without exposing the signed URL', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      const signedURL =
+        'https://storage.example/app-bundle.br?X-Goog-Expires=3600&X-Goog-SignedHeaders=host&X-Goog-Signature=upload-signature'
+      const bundlePath = joinPath(tmpDir, 'bundle.zip')
+      await writeFile(bundlePath, 'small contents')
+      vi.mocked(fetch).mockRejectedValueOnce(
+        new FetchError(`request to ${signedURL} failed, reason: socket hang up`, 'system', {
+          code: 'ECONNRESET',
+          errno: 'ECONNRESET',
+        }),
+      )
+
+      // When
+      let thrownError: unknown
+      try {
+        await uploadToGCS(signedURL, bundlePath)
+        // eslint-disable-next-line no-catch-all/no-catch-all
+      } catch (error) {
+        thrownError = error
+      }
+
+      // Then — the PUT receives the untouched signed URL, and neither command reporter exposes the signature.
+      expect(fetch).toHaveBeenCalledWith(signedURL, expect.objectContaining({method: 'put'}), 'slow-request')
+      expect(thrownError).toBeInstanceOf(AbortError)
+      const abortError = thrownError as AbortError
+      expect(abortError.message).toBe('Failed to upload your app bundle to storage (ECONNRESET).')
+      expect(abortError.stack ?? '').not.toContain('upload-signature')
+
+      const devSessionLines: string[] = []
+      const stdout = new Writable({
+        write(chunk, _encoding, callback) {
+          devSessionLines.push(chunk.toString())
+          callback()
+        },
+      })
+      await new DevSessionLogger(stdout).logUserErrors(abortError, [])
+      const devSessionRendered = devSessionLines.join('')
+      expect(devSessionRendered).toContain('Failed to upload your app bundle to storage (ECONNRESET).')
+      expect(devSessionRendered).not.toContain('upload-signature')
+      expect(devSessionRendered).not.toContain('X-Goog-Signature')
+
+      const mockOutput = mockAndCaptureOutput()
+      mockOutput.clear()
+      const deployRendered = renderFatalError(abortError) ?? mockOutput.error()
+      expect(deployRendered).toContain('Failed to upload your app bundle to storage (ECONNRESET).')
+      expect(deployRendered).not.toContain('upload-signature')
+      expect(deployRendered).not.toContain('X-Goog-Signature')
+    })
+  })
+
+  test('converts a PUT transport failure without a safe error code into a safe AbortError', async () => {
+    await inTemporaryDirectory(async (tmpDir) => {
+      // Given
+      const signedURL =
+        'https://storage.example/app-bundle.br?X-Goog-Expires=3600&X-Goog-SignedHeaders=host&X-Goog-Signature=upload-signature'
+      const bundlePath = joinPath(tmpDir, 'bundle.zip')
+      await writeFile(bundlePath, 'small contents')
+      vi.mocked(fetch)
+        .mockRejectedValueOnce(new FetchError(`request to ${signedURL} failed, reason: network error`, 'system'))
+        .mockRejectedValueOnce(
+          Object.assign(new FetchError(`request to ${signedURL} failed, reason: network error`, 'system'), {
+            code: signedURL,
+          }),
+        )
+
+      // When / Then
+      for (let call = 0; call < 2; call++) {
+        let thrownError: unknown
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          await uploadToGCS(signedURL, bundlePath)
+          // eslint-disable-next-line no-catch-all/no-catch-all
+        } catch (error) {
+          thrownError = error
+        }
+
+        expect(thrownError).toBeInstanceOf(AbortError)
+        const abortError = thrownError as AbortError
+        expect(abortError.message).toBe('Failed to upload your app bundle to storage.')
+        expect(abortError.message).not.toContain('upload-signature')
+        expect(abortError.stack ?? '').not.toContain('upload-signature')
+      }
+      expect(fetch).toHaveBeenCalledWith(signedURL, expect.objectContaining({method: 'put'}), 'slow-request')
     })
   })
 

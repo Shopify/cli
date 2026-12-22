@@ -220,6 +220,62 @@ describe('fetch', () => {
     expect(metadata.cmd_all_timing_network_ms).toBeGreaterThan(0)
   })
 
+  test('hides the signature of a signed upload URL in debug output', async () => {
+    const signedURL =
+      'https://storage.example/app-bundle.br?X-Goog-Expires=3600&X-Goog-SignedHeaders=host&X-Goog-Signature=upload-signature'
+    let receivedUrl: string | undefined
+    server.use(
+      http.put('https://storage.example/app-bundle.br', ({request}) => {
+        receivedUrl = request.url
+        return new HttpResponse(null, {status: 200})
+      }),
+    )
+    const mockOutput = mockAndCaptureOutput()
+    mockOutput.clear()
+
+    const response = fetch(signedURL, {method: 'put', body: 'bundle'}, 'slow-request')
+    await vi.runAllTimersAsync()
+    await expect(response).resolves.toBeDefined()
+
+    expect(receivedUrl).toBe(signedURL)
+    expect(mockOutput.debug()).toContain('Request to https://storage.example/app-bundle.br?')
+    expect(mockOutput.debug()).toContain('X-Goog-Signature=****')
+    expect(mockOutput.debug()).not.toContain('upload-signature')
+  })
+
+  test('hides the signature of a signed upload URL in debug output and rejected errors on transport failure', async () => {
+    const signedURL =
+      'https://storage.example/app-bundle.br?X-Goog-Expires=3600&X-Goog-SignedHeaders=host&X-Goog-Signature=upload-signature'
+    let receivedUrl: string | undefined
+    server.use(
+      http.put('https://storage.example/app-bundle.br', ({request}) => {
+        receivedUrl = request.url
+        return HttpResponse.error()
+      }),
+    )
+    const mockOutput = mockAndCaptureOutput()
+    mockOutput.clear()
+
+    const response = fetch(signedURL, {method: 'put', body: 'bundle'}, 'slow-request')
+    let thrownError: unknown
+    try {
+      await response
+      // eslint-disable-next-line no-catch-all/no-catch-all
+    } catch (error) {
+      thrownError = error
+    }
+
+    expect(receivedUrl).toBe(signedURL)
+    expect(thrownError).toBeInstanceOf(Error)
+    const error = thrownError as Error
+    expect(error.message).toContain('X-Goog-Signature=****')
+    expect(error.message).not.toContain('upload-signature')
+    expect(error.stack ?? '').not.toContain('upload-signature')
+    expect(mockOutput.debug()).toContain('Request to https://storage.example/app-bundle.br?')
+    expect(mockOutput.debug()).toContain('X-Goog-Signature=****')
+    expect(mockOutput.debug()).not.toContain('upload-signature')
+  })
+
   test('no abort signal by default', async () => {
     const completes = fetch(`https://shopify.example/a-slow-endpoint`)
 

@@ -30,6 +30,10 @@ export function sanitizeVariables(variables: Variables): string {
 }
 
 function sanitizeDeepVariables(value: unknown, sensitiveKeys: string[]): unknown {
+  if (typeof value === 'string' && isHttpURL(value)) {
+    return sanitizeURL(value)
+  }
+
   // Checking for JSON
   if (typeof value === 'string') {
     try {
@@ -64,6 +68,10 @@ function sanitizeDeepVariables(value: unknown, sensitiveKeys: string[]): unknown
   }
 
   return result
+}
+
+function isHttpURL(value: string): boolean {
+  return /^https?:\/\//i.test(value) && URL.canParse(value)
 }
 
 /**

@@ -39,6 +39,31 @@ test('masks webhook secrets in diagnostics without changing request variables', 
   expect(variables).toEqual({sharedSecret: 'CURRENT_SECRET', shared_secret: 'LEGACY_SECRET'})
 })
 
+test('masks the signature of signed upload URLs in diagnostics without changing request variables', async () => {
+  const verbose = vi.spyOn(localContext, 'isVerbose').mockReturnValue(true)
+  const signedURL =
+    'https://storage.example/app-bundle.br?X-Goog-Expires=3600&X-Goog-SignedHeaders=host&X-Goog-Signature=upload-signature'
+  const variables = {bundleUrl: signedURL, version: {sourceUrl: signedURL}, assetsUrl: signedURL}
+  try {
+    await withCapturedStandardStreams(async ({stdout, stderr}) => {
+      await runWithCommandEventsForCommand(['--json'], () =>
+        debugLogRequestInfo(
+          'App Management',
+          'mutation { cliTesting { success } }',
+          'https://example.com/graphql',
+          variables,
+        ),
+      )
+      expect(stdout()).toBe('')
+      expect(stderr()).toContain('X-Goog-Signature=****')
+      expect(stderr()).not.toContain('upload-signature')
+    })
+  } finally {
+    verbose.mockRestore()
+  }
+  expect(variables).toEqual({bundleUrl: signedURL, version: {sourceUrl: signedURL}, assetsUrl: signedURL})
+})
+
 describe('extractGraphQLErrorMessages', () => {
   test('returns undefined for undefined errors', () => {
     expect(extractGraphQLErrorMessages(undefined)).toBeUndefined()
