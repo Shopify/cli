@@ -1,4 +1,12 @@
-import {downloadFile, shopifyFetch, formData, requestMode, fetch, abortSignalFromRequestBehaviour} from './http.js'
+import {
+  downloadFile,
+  shopifyFetch,
+  formData,
+  requestMode,
+  fetch,
+  Request,
+  abortSignalFromRequestBehaviour,
+} from './http.js'
 import {mockAndCaptureOutput} from './testing/output.js'
 import {fileExists, inTemporaryDirectory, readFile} from './fs.js'
 import {joinPath} from './path.js'
@@ -6,8 +14,10 @@ import {getAllPublicMetadata} from './metadata.js'
 import {platformAndArch} from './os.js'
 import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi} from 'vitest'
 import {setupServer} from 'msw/node'
-import {delay, http, HttpResponse} from 'msw'
+import {delay, http, HttpResponse, passthrough} from 'msw'
 import FormData from 'form-data'
+import {createServer} from 'http'
+import type {AddressInfo} from 'net'
 
 const DURATION_UNTIL_ABORT_IS_SEEN = 100
 
@@ -217,6 +227,112 @@ describe('fetch', () => {
     await vi.advanceTimersByTimeAsync(500)
 
     await expect(completes).resolves.toBeDefined()
+  })
+
+  test('shows only the origin of the URL in debug output when asked to hide its path', async () => {
+    server.use(http.get('https://registry.example/secret-token/package.tgz', () => HttpResponse.text('package')))
+    const mockOutput = mockAndCaptureOutput()
+    mockOutput.clear()
+
+    const response = fetch('https://registry.example/secret-token/package.tgz', undefined, 'slow-request', {
+      hideUrlPathInDebugOutput: true,
+    })
+    await vi.runAllTimersAsync()
+
+    await expect((await response).text()).resolves.toBe('package')
+    expect(mockOutput.debug()).toContain('Request to https://registry.example completed in ')
+    expect(mockOutput.debug()).not.toContain('secret-token')
+  })
+
+  test('omits the raw transport error from network retry debug output when hiding the URL path', async () => {
+    vi.useRealTimers()
+    let attempts = 0
+    const localServer = createServer((req, res) => {
+      attempts += 1
+      if (attempts === 1) {
+        req.socket.destroy()
+        return
+      }
+      res.writeHead(200, {'Content-Type': 'text/plain', Connection: 'close'})
+      res.end('package')
+    })
+
+    await new Promise<void>((resolve) => {
+      localServer.listen(0, '127.0.0.1', () => resolve())
+    })
+
+    try {
+      const {port} = localServer.address() as AddressInfo
+      const origin = `http://127.0.0.1:${port}`
+      const registryUrl = `${origin}/secret-token/package.tgz`
+      server.use(http.get(registryUrl, () => passthrough()))
+
+      const mockOutput = mockAndCaptureOutput()
+      mockOutput.clear()
+
+      const response = await fetch(
+        registryUrl,
+        undefined,
+        {
+          useNetworkLevelRetry: true,
+          maxRetryTimeMs: 2000,
+          useAbortSignal: false,
+        },
+        {hideUrlPathInDebugOutput: true},
+      )
+
+      await expect(response.text()).resolves.toBe('package')
+      expect(attempts).toBe(2)
+      expect(mockOutput.debug()).toContain(`Retrying request to ${origin} due to network error (code: ECONNRESET)`)
+      expect(mockOutput.debug()).toContain(`Request to ${origin} completed in `)
+      expect(mockOutput.debug()).not.toContain('secret-token')
+    } finally {
+      localServer.closeAllConnections()
+      await new Promise<void>((resolve) => {
+        localServer.close(() => resolve())
+      })
+    }
+  })
+
+  test('uses a fixed redacted label for opaque-origin URLs such as data URLs when hiding the URL path', async () => {
+    const mockOutput = mockAndCaptureOutput()
+    mockOutput.clear()
+
+    const response = fetch('data:text/plain;base64,SGVsbG8=', undefined, 'slow-request', {
+      hideUrlPathInDebugOutput: true,
+    })
+    await vi.runAllTimersAsync()
+
+    await expect((await response).text()).resolves.toBe('Hello')
+    expect(mockOutput.debug()).toContain('Request to <redacted> completed in ')
+    expect(mockOutput.debug()).not.toContain('SGVsbG8=')
+  })
+
+  test('reads Request.url for Request inputs with and without hiding the URL path', async () => {
+    server.use(http.get('https://registry.example/secret-token/package.tgz', () => HttpResponse.text('package')))
+    const mockOutput = mockAndCaptureOutput()
+    mockOutput.clear()
+
+    const redactedResponse = fetch(
+      new Request('https://registry.example/secret-token/package.tgz'),
+      undefined,
+      'slow-request',
+      {hideUrlPathInDebugOutput: true},
+    )
+    await vi.runAllTimersAsync()
+
+    await expect((await redactedResponse).text()).resolves.toBe('package')
+    expect(mockOutput.debug()).toContain('Request to https://registry.example completed in ')
+    expect(mockOutput.debug()).not.toContain('secret-token')
+
+    mockOutput.clear()
+
+    const defaultResponse = fetch(new Request('https://shopify.example/working?token=secret'))
+    await vi.runAllTimersAsync()
+
+    await expect((await defaultResponse).json()).resolves.toEqual(mockResponse)
+    expect(mockOutput.debug()).toContain('Request to https://shopify.example/working?token=**** completed in ')
+    expect(mockOutput.debug()).not.toContain('secret')
   })
 })
 
