@@ -1,16 +1,13 @@
 import {AbortSignal} from './abort.js'
 import {AbortError, ExternalError} from './error.js'
-import {cwd, resolvePath} from './path.js'
 import {treeKill} from './tree-kill.js'
 import {isTruthy} from './context/utilities.js'
-import {renderWarning} from './ui.js'
 import {platformAndArch} from './os.js'
-import {shouldDisplayColors, outputDebug} from './output.js'
+import {outputDebug} from './output.js'
 import {isCloudEnvironment} from './context/local.js'
 import {isInputDisabled} from './no-input.js'
-import {execa, ExecaChildProcess} from 'execa'
+import {buildExec} from '../../private/node/system.js'
 import supportsHyperlinks from 'supports-hyperlinks'
-import which from 'which'
 
 import {fstatSync, existsSync, readFileSync} from 'fs'
 import {release} from 'os'
@@ -39,16 +36,6 @@ export interface ExecOptions {
   externalErrorHandler?: (error: unknown) => Promise<void>
   // Ignored on Windows
   background?: boolean
-}
-
-/**
- * Options passed directly to execa.
- */
-interface BuildExecOptions {
-  /** Whether to throw on non-zero exit codes (default: true). */
-  reject?: boolean
-  /** Whether to buffer stdout/stderr in memory (default: true). */
-  buffer?: boolean
 }
 
 /**
@@ -355,79 +342,6 @@ function waitForStreamEnd(stream: Readable | null | undefined, destination?: Wri
     stream.once('close', cleanupAndResolve)
     stream.once('error', cleanupAndResolve)
   })
-}
-
-/**
- * Runs a command asynchronously.
- *
- * @param command - Command to be executed.
- * @param args - Arguments to pass to the command.
- * @param options - Optional settings for how to run the command.
- * @param execaOptions - Options passed directly to execa.
- * @returns A promise for a result with stdout and stderr properties.
- */
-function buildExec(
-  command: string,
-  args: string[],
-  options?: ExecOptions,
-  execaOptions?: BuildExecOptions,
-): ExecaChildProcess {
-  const env = options?.env ?? process.env
-  if (shouldDisplayColors()) {
-    env.FORCE_COLOR = '1'
-  }
-  const executionCwd = options?.cwd ?? cwd()
-  checkCommandSafety(command, executionCwd)
-  const backgroundStdio = options?.input === undefined ? 'ignore' : (['pipe', 'ignore', 'ignore'] as const)
-  const commandProcess = execa(command, args, {
-    env,
-    cwd: executionCwd,
-    input: options?.input,
-    stripFinalNewline: options?.stripFinalNewline ?? true,
-    stdio: options?.background ? backgroundStdio : options?.stdio,
-    stdin: options?.stdin,
-    stdout: options?.stdout === 'inherit' ? 'inherit' : undefined,
-    stderr: options?.stderr === 'inherit' ? 'inherit' : undefined,
-    // Setting this to false makes it possible to kill the main process
-    // and all its sub-processes with Ctrl+C on Windows
-    windowsHide: false,
-    detached: options?.background,
-    cleanup: !options?.background,
-    ...execaOptions,
-  })
-  if (options?.stderr && options.stderr !== 'inherit') {
-    commandProcess.stderr?.pipe(options.stderr, {end: false})
-  }
-  if (options?.stdout && options.stdout !== 'inherit') {
-    commandProcess.stdout?.pipe(options.stdout, {end: false})
-  }
-  outputDebug(`Running system process${options?.background ? ' in background' : ''}:
-  · Command: ${command} ${args.join(' ')}
-  · Working directory: ${executionCwd}
-`)
-  return commandProcess
-}
-
-/**
- * Refuses a bare command name that matches an executable in the working directory, because that directory may be
- * untrusted and Windows looks there before PATH. The name is looked up as a file in the working directory, with
- * Windows executable extensions, instead of through a search path, which would split a directory whose name contains
- * the path delimiter. Resolving to an absolute path keeps a relative working directory such as `.` from reducing the
- * file to the bare name, which `which` would search for in PATH. A command given as a path runs the file the caller
- * named, so it isn't checked.
- *
- * @param command - The command to run.
- * @param workingDirectory - The directory the command runs in.
- * @throws AbortError when the command matches an executable in the working directory.
- */
-function checkCommandSafety(command: string, workingDirectory: string): void {
-  if (/[\\/]/.test(command)) return
-  if (which.sync(resolvePath(workingDirectory, command), {nothrow: true})) {
-    const headline = ['Skipped run of unsecure binary', {command}, 'found in the current directory.']
-    const body = 'Please remove that file or review your current PATH.'
-    renderWarning({headline, body})
-    throw new AbortError(headline, body)
-  }
 }
 
 /**

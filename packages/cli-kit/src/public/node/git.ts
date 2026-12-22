@@ -14,10 +14,10 @@ import {
 import {AbortError} from './error.js'
 import {cwd, joinPath} from './path.js'
 import {runWithTimer} from './metadata.js'
-import {execa} from 'execa'
+import {captureOutput, type ExecOptions} from './system.js'
+import {buildExec} from '../../private/node/system.js'
 import {lt} from 'semver'
 import ignore from 'ignore'
-import type {ExecOptions} from './system.js'
 
 export interface GitLogEntry {
   hash: string
@@ -29,11 +29,24 @@ export interface GitLogEntry {
   author_email: string
 }
 
+function gitDebugCommand(args: string[]): string {
+  const subcommand = args[0] && !args[0].startsWith('-') ? args[0] : undefined
+  return subcommand ? `git ${subcommand}` : 'git'
+}
+
 async function gitCommand(args: string[], directory?: string): Promise<string> {
   try {
-    const result = await execa('git', args, {cwd: directory})
+    const result = await buildExec(
+      'git',
+      args,
+      {cwd: directory},
+      {debugCommand: gitDebugCommand(args), defaultCwd: 'process'},
+    )
     return result.stdout
   } catch (err) {
+    if (err instanceof AbortError) {
+      throw err
+    }
     if (err instanceof Error) {
       const abortError = new AbortError(err.message)
       abortError.stack = err.stack
@@ -217,7 +230,7 @@ export async function downloadGitRepository(cloneOptions: GitCloneOptions): Prom
     args.push(repository!, destination)
 
     try {
-      await execa('git', args)
+      await gitCommand(args)
 
       if (latestTag) {
         const tag = await getLatestTagFromDirectory(destination, repoUrl)
@@ -418,7 +431,6 @@ export async function ensureGitVersionIsAtLeast(
  * @returns The output of `git --version`.
  */
 async function captureGitVersionOutput(minimumVersion: string, execOptions: ExecOptions): Promise<string> {
-  const {captureOutput} = await import('./system.js')
   try {
     return await captureOutput('git', ['--version'], execOptions)
   } catch (error) {
@@ -472,10 +484,10 @@ export async function insideGitDirectory(directory?: string): Promise<boolean> {
 
 async function checkIfInsideGitDirectory(directory?: string): Promise<boolean> {
   try {
-    await execa('git', ['rev-parse', '--git-dir'], {cwd: directory})
+    await gitCommand(['rev-parse', '--git-dir'], directory)
     return true
   } catch (error) {
-    if (error instanceof Error && 'exitCode' in error && error.exitCode === 128) return false
+    if (error instanceof AbortError && 'exitCode' in error && error.exitCode === 128) return false
     throw error
   }
 }

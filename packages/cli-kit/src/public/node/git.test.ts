@@ -1,15 +1,21 @@
 import * as git from './git.js'
 import {chmod, fileExistsSync, inTemporaryDirectory, mkdirSync, readdir, readFileSync, writeFileSync} from './fs.js'
 import {hasGit, isTerminalInteractive, isUnitTest} from './context/local.js'
+import {AbortError} from './error.js'
 import {joinPath} from './path.js'
 import {mockAndCaptureOutput} from './testing/output.js'
+import * as privateSystem from '../../private/node/system.js'
+import {runWithCommandEvents} from '../../private/node/command-event-context.js'
 import {beforeEach, describe, expect, test, vi} from 'vitest'
 import {execa} from 'execa'
+import type {CommandEvent} from '../common/command-events.js'
 
 vi.mock('execa')
 vi.mock('./context/local.js')
+vi.mock('../../private/node/system.js', {spy: true})
 
 const mockedExeca = vi.mocked(execa)
+const withCwd = (directory?: string) => expect.objectContaining({cwd: directory})
 
 function mockGitCommand(stdout = '', stderr = '') {
   mockedExeca.mockResolvedValue({stdout, stderr} as any)
@@ -27,6 +33,7 @@ function mockGitCommandSequence(results: {stdout?: string; error?: Error}[]) {
 beforeEach(() => {
   vi.mocked(hasGit).mockResolvedValue(true)
   vi.mocked(isTerminalInteractive).mockReturnValue(true)
+  vi.mocked(privateSystem.buildExec).mockClear()
   mockedExeca.mockReset()
   mockGitCommand()
 })
@@ -38,7 +45,7 @@ describe('downloadRepository()', async () => {
 
     await git.downloadGitRepository({repoUrl, destination})
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['clone', '--recurse-submodules', repoUrl, destination])
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['clone', '--recurse-submodules', repoUrl, destination], withCwd())
   })
 
   test('calls git clone with branch', async () => {
@@ -47,14 +54,11 @@ describe('downloadRepository()', async () => {
 
     await git.downloadGitRepository({repoUrl, destination})
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', [
-      'clone',
-      '--recurse-submodules',
-      '--branch',
-      'my-branch',
-      'http://repoUrl',
-      destination,
-    ])
+    expect(mockedExeca).toHaveBeenCalledWith(
+      'git',
+      ['clone', '--recurse-submodules', '--branch', 'my-branch', 'http://repoUrl', destination],
+      withCwd(),
+    )
   })
 
   test('fails when the shallow and latestTag properties are passed', async () => {
@@ -111,8 +115,8 @@ describe('downloadRepository()', async () => {
 
     await git.downloadGitRepository({repoUrl, destination, latestTag})
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['clone', '--recurse-submodules', repoUrl, destination])
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['checkout', '1.2.3'], {cwd: destination})
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['clone', '--recurse-submodules', repoUrl, destination], withCwd())
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['checkout', '1.2.3'], withCwd(destination))
   })
 
   test('throws when destination exists as a file', async () => {
@@ -161,7 +165,11 @@ describe('downloadRepository()', async () => {
 
       await git.downloadGitRepository({repoUrl, destination})
 
-      expect(mockedExeca).toHaveBeenCalledWith('git', ['clone', '--recurse-submodules', repoUrl, destination])
+      expect(mockedExeca).toHaveBeenCalledWith(
+        'git',
+        ['clone', '--recurse-submodules', repoUrl, destination],
+        withCwd(),
+      )
     })
   })
 
@@ -172,7 +180,11 @@ describe('downloadRepository()', async () => {
 
       await git.downloadGitRepository({repoUrl, destination})
 
-      expect(mockedExeca).toHaveBeenCalledWith('git', ['clone', '--recurse-submodules', repoUrl, destination])
+      expect(mockedExeca).toHaveBeenCalledWith(
+        'git',
+        ['clone', '--recurse-submodules', repoUrl, destination],
+        withCwd(),
+      )
     })
   })
 })
@@ -183,8 +195,8 @@ describe('initializeRepository()', () => {
 
     await git.initializeGitRepository(directory, 'my-branch')
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['init'], {cwd: directory})
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['checkout', '-b', 'my-branch'], {cwd: directory})
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['init'], withCwd(directory))
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['checkout', '-b', 'my-branch'], withCwd(directory))
   })
 
   test('throws an error if the initial branch starts with a hyphen', async () => {
@@ -235,7 +247,7 @@ describe('getLatestCommit()', () => {
 
     await git.getLatestGitCommit(directory)
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', expect.arrayContaining(['log']), {cwd: directory})
+    expect(mockedExeca).toHaveBeenCalledWith('git', expect.arrayContaining(['log']), withCwd(directory))
   })
 })
 
@@ -245,7 +257,7 @@ describe('addAll()', () => {
 
     await git.addAllToGitFromDirectory(directory)
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['add', '--all'], {cwd: directory})
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['add', '--all'], withCwd(directory))
   })
 })
 
@@ -261,7 +273,7 @@ describe('commit()', () => {
 
     const commitSha = await git.createGitCommit(commitMsg)
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['commit', '-m', commitMsg], {cwd: undefined})
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['commit', '-m', commitMsg], withCwd())
     expect(commitSha).toBe('abc123')
   })
 
@@ -277,7 +289,7 @@ describe('commit()', () => {
 
     await git.createGitCommit('msg', {author, directory})
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['commit', '-m', 'msg', '--author', author], {cwd: directory})
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['commit', '-m', 'msg', '--author', author], withCwd(directory))
   })
 
   test('throws an error if author starts with a hyphen', async () => {
@@ -310,7 +322,7 @@ describe('getHeadSymbolicRef()', () => {
 
     await git.getHeadSymbolicRef(directory)
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['symbolic-ref', '-q', 'HEAD'], {cwd: directory})
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['symbolic-ref', '-q', 'HEAD'], withCwd(directory))
   })
 })
 
@@ -536,7 +548,7 @@ describe('insideGitDirectory()', () => {
 
     await git.insideGitDirectory(directory)
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['rev-parse', '--git-dir'], {cwd: directory})
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['rev-parse', '--git-dir'], withCwd(directory))
   })
 })
 
@@ -589,7 +601,7 @@ describe('isGitClean()', () => {
 
     await git.isClean(directory)
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['status', '--porcelain'], {cwd: directory})
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['status', '--porcelain'], withCwd(directory))
   })
 })
 
@@ -686,8 +698,8 @@ describe('removeGitRemote()', () => {
 
     await git.removeGitRemote(directory, remoteName)
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['remote'], {cwd: directory})
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['remote', 'remove', remoteName], {cwd: directory})
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['remote'], withCwd(directory))
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['remote', 'remove', remoteName], withCwd(directory))
   })
 
   test('does nothing when remote does not exist', async () => {
@@ -697,7 +709,122 @@ describe('removeGitRemote()', () => {
 
     await git.removeGitRemote(directory, remoteName)
 
-    expect(mockedExeca).toHaveBeenCalledWith('git', ['remote'], {cwd: directory})
-    expect(mockedExeca).not.toHaveBeenCalledWith('git', ['remote', 'remove', remoteName], {cwd: directory})
+    expect(mockedExeca).toHaveBeenCalledWith('git', ['remote'], withCwd(directory))
+    expect(mockedExeca).not.toHaveBeenCalledWith('git', ['remote', 'remove', remoteName], withCwd(directory))
+  })
+})
+
+describe('checkIfIgnoredInGitRepository()', () => {
+  test('returns ignored files and returns empty list on exit code 1', async () => {
+    mockGitCommand('ignored.txt\n')
+    await expect(git.checkIfIgnoredInGitRepository('/test/directory', ['ignored.txt'])).resolves.toEqual([
+      'ignored.txt',
+    ])
+
+    mockedExeca.mockRejectedValueOnce(Object.assign(new Error('not ignored'), {exitCode: 1}))
+    await expect(git.checkIfIgnoredInGitRepository('/test/directory', ['tracked.txt'])).resolves.toEqual([])
+  })
+})
+
+describe('buildExec delegation', () => {
+  test('delegates clone, directory checks, and remote commands through buildExec with redacted debug descriptions', async () => {
+    await git.downloadGitRepository({repoUrl: 'http://repoUrl', destination: 'destination'})
+    await git.insideGitDirectory('/test/directory')
+    await git.removeGitRemote('/test/directory')
+
+    expect(privateSystem.buildExec).toHaveBeenCalledWith(
+      'git',
+      ['clone', '--recurse-submodules', 'http://repoUrl', 'destination'],
+      {cwd: undefined},
+      {debugCommand: 'git clone', defaultCwd: 'process'},
+    )
+    expect(privateSystem.buildExec).toHaveBeenCalledWith(
+      'git',
+      ['rev-parse', '--git-dir'],
+      {cwd: '/test/directory'},
+      {debugCommand: 'git rev-parse', defaultCwd: 'process'},
+    )
+    expect(privateSystem.buildExec).toHaveBeenCalledWith(
+      'git',
+      ['remote'],
+      {cwd: '/test/directory'},
+      {debugCommand: 'git remote', defaultCwd: 'process'},
+    )
+  })
+
+  test('preserves AbortError thrown by buildExec without wrapping', async () => {
+    const abortError = new AbortError('command aborted', 'try again')
+    vi.mocked(privateSystem.buildExec)
+      .mockImplementationOnce(() => {
+        throw abortError
+      })
+      .mockImplementationOnce(() => {
+        throw abortError
+      })
+      .mockImplementationOnce(() => {
+        throw abortError
+      })
+
+    await expect(git.removeGitRemote('/test/directory')).rejects.toBe(abortError)
+    await expect(git.insideGitDirectory('/test/directory')).rejects.toBe(abortError)
+    await expect(git.downloadGitRepository({repoUrl: 'http://repoUrl', destination: 'destination'})).rejects.toBe(
+      abortError,
+    )
+  })
+
+  test('keeps commit author and message out of debug output and JSON diagnostics', async () => {
+    vi.mocked(isUnitTest).mockReturnValue(true)
+    const outputMock = mockAndCaptureOutput()
+    outputMock.clear()
+    const author = 'Jane Doe <jane@example.com>'
+    const message = 'Private commit message'
+    mockGitCommandSequence([{stdout: ''}, {stdout: 'abc123'}])
+
+    await git.createGitCommit(message, {author, directory: '/some/path'})
+
+    const debugOutput = outputMock.debug()
+    expect(debugOutput).toContain('Command: git commit')
+    expect(debugOutput).not.toContain(author)
+    expect(debugOutput).not.toContain('Jane Doe')
+    expect(debugOutput).not.toContain('jane@example.com')
+    expect(debugOutput).not.toContain(message)
+
+    const events: CommandEvent[] = []
+    mockGitCommandSequence([{stdout: ''}, {stdout: 'def456'}])
+    await runWithCommandEvents({outputMode: 'json', sink: (event) => events.push(event)}, async () => {
+      await git.createGitCommit(message, {author, directory: '/some/path'})
+    })
+
+    const diagnosticMessages = events
+      .filter((event): event is Extract<CommandEvent, {type: 'diagnostic'}> => event.type === 'diagnostic')
+      .map((event) => event.message)
+    expect(diagnosticMessages.some((diagnostic) => diagnostic.includes('Command: git commit'))).toBe(true)
+    for (const diagnostic of diagnosticMessages) {
+      expect(diagnostic).not.toContain(author)
+      expect(diagnostic).not.toContain('Jane Doe')
+      expect(diagnostic).not.toContain('jane@example.com')
+      expect(diagnostic).not.toContain(message)
+    }
+  })
+
+  test('preserves the process working directory when INIT_CWD differs and no directory is supplied', async () => {
+    vi.stubEnv('INIT_CWD', '/different/init-cwd')
+    mockGitCommandSequence([{stdout: ''}, {stdout: ''}, {stdout: 'abc123'}, {stdout: '.git'}])
+
+    try {
+      await git.downloadGitRepository({repoUrl: 'http://repoUrl', destination: 'destination'})
+      await git.createGitCommit('my msg')
+      await git.insideGitDirectory()
+
+      expect(mockedExeca).toHaveBeenCalledWith(
+        'git',
+        ['clone', '--recurse-submodules', 'http://repoUrl', 'destination'],
+        withCwd(undefined),
+      )
+      expect(mockedExeca).toHaveBeenCalledWith('git', ['commit', '-m', 'my msg'], withCwd(undefined))
+      expect(mockedExeca).toHaveBeenCalledWith('git', ['rev-parse', '--git-dir'], withCwd(undefined))
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })
