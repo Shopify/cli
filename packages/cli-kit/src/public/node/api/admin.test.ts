@@ -400,4 +400,40 @@ describe('fetchApiVersions error classification', () => {
     // The domain the user passed may not be a real store, so the error must not send them to a URL built from it.
     expect(nextSteps).not.toContain('alias.myshopify.com')
   })
+
+  test('reports a rejected redirect fetch error as an expected AbortError, not a CLI bug', async () => {
+    // Given
+    const redirectError = Object.assign(
+      new Error('uri requested responds with a redirect, redirect mode is set to error'),
+      {type: 'no-redirect'},
+    )
+    vi.mocked(graphqlRequestDoc).mockRejectedValue(redirectError)
+
+    // When
+    const error = await admin.fetchApiVersions(Session).catch((err: unknown) => err)
+
+    // Then
+    expect(error).toBeInstanceOf(AbortError)
+    expect(error).not.toBeInstanceOf(BugError)
+    expect(shouldReportErrorAsUnexpected(error)).toBe(false)
+    expect((error as AbortError).message).toBe(
+      `The Admin API for ${Session.storeFqdn} returned an unexpected redirect.`,
+    )
+  })
+
+  test('reports a 3xx ClientError as an expected AbortError, not a CLI bug', async () => {
+    // Given
+    vi.mocked(graphqlRequestDoc).mockRejectedValue(clientError(302, 'Found'))
+
+    // When
+    const error = await admin.fetchApiVersions(Session).catch((err: unknown) => err)
+
+    // Then
+    expect(error).toBeInstanceOf(AbortError)
+    expect(error).not.toBeInstanceOf(BugError)
+    expect(shouldReportErrorAsUnexpected(error)).toBe(false)
+    expect((error as AbortError).message).toBe(
+      `The Admin API for ${Session.storeFqdn} returned an unexpected redirect (HTTP 302).`,
+    )
+  })
 })

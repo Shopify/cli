@@ -1,3 +1,4 @@
+import {isRedirectFetchError} from './api/graphql.js'
 import {sanitizedHeadersOutput} from './api/headers.js'
 import {sanitizeURL, sanitizeURLsInText} from './api/urls.js'
 import {graphQLErrorCodes, isRateLimitCode, hasTransientServerCode} from './analytics/graphql-error-codes.js'
@@ -110,6 +111,9 @@ type VerboseResponse<T> =
  * - Premature connection closes
  */
 export function isTransientNetworkError(error: unknown): boolean {
+  if (isRedirectFetchError(error)) {
+    return false
+  }
   if (error instanceof Error) {
     const transientErrorMessages = [
       'socket hang up',
