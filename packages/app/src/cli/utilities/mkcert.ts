@@ -3,12 +3,37 @@ import {generateCertificatePrompt} from '../prompts/dev.js'
 import {exec, isWsl} from '@shopify/cli-kit/node/system'
 import {downloadGitHubRelease} from '@shopify/cli-kit/node/github'
 import {fetch, Response} from '@shopify/cli-kit/node/http'
-import {joinPath, relativePath} from '@shopify/cli-kit/node/path'
-import {fileExists, readFile, writeFile} from '@shopify/cli-kit/node/fs'
+import {isSubpath, joinPath, relativePath} from '@shopify/cli-kit/node/path'
+import {cacheVendorBinariesDirectory} from '@shopify/cli-kit/node/context/local'
+import {randomUUID} from '@shopify/cli-kit/node/crypto'
+import {getOrCreateHiddenShopifyFolder} from '@shopify/cli-kit/node/hidden-folder'
+import {
+  chmod,
+  createFileReadStream,
+  fileExists,
+  fileHasExecutablePermissions,
+  fileRealPath,
+  mkdir,
+  readFile,
+  removeFile,
+  renameFile,
+  writeFile,
+} from '@shopify/cli-kit/node/fs'
 import {outputContent, outputDebug, outputInfo, outputToken} from '@shopify/cli-kit/node/output'
 import {AbortError, BugError} from '@shopify/cli-kit/node/error'
 import which from 'which'
 import {RenderAlertOptions, keypress, renderInfo, renderTasks, renderWarning} from '@shopify/cli-kit/node/ui'
+import {createHash} from 'node:crypto'
+import {lstat} from 'node:fs/promises'
+// eslint-disable-next-line no-restricted-imports -- Security containment checks must preserve native OS path semantics (including literal POSIX backslashes).
+import {
+  basename as nativeBasename,
+  dirname as nativeDirname,
+  isAbsolute as nativeIsAbsolute,
+  join as nativeJoin,
+  resolve as nativeResolve,
+} from 'node:path'
+import {pipeline} from 'node:stream/promises'
 
 const MKCERT_VERSION = 'v1.4.4'
 const MKCERT_REPO = 'FiloSottile/mkcert'
@@ -26,49 +51,12 @@ const MKCERT_SHA256_DIGESTS = {
 
 type MkcertAssetSuffix = keyof typeof MKCERT_SHA256_DIGESTS
 
-/**
- * Gets the path to the mkcert binary.
- *
- * 1. If the path is set in the environment variables, it return that path.  Otherwise it will be appDirectory/.shopify/mkcert
- * 2. Downloads the mkcert binary to appDirectory/.shopify/mkcert if it doesn't exist
- * 3. Downloads the mkcert LICENSE to appDirectory/.shopify/mkcert-LICENSE if it doesn't exist
- *
- */
-async function getMkcertPath(
-  dotShopifyPath: string,
-  env: NodeJS.ProcessEnv,
-  platform: NodeJS.Platform,
-  arch: NodeJS.Architecture,
-): Promise<string> {
-  const envPath = env[environmentVariableNames.mkcertBinaryPath]
-
-  if (envPath) return envPath
-
-  const binaryName = platform === 'win32' ? 'mkcert.exe' : 'mkcert'
-  const defaultMkcertPath = joinPath(dotShopifyPath, binaryName)
-
-  if (await fileExists(defaultMkcertPath)) {
-    return defaultMkcertPath
-  }
-
-  const mkcertLocation = await which('mkcert', {nothrow: true})
-  if (mkcertLocation) {
-    outputDebug(outputContent`Found ${mkcertSnippet} at ${outputToken.path(mkcertLocation)}`)
-    return mkcertLocation
-  }
-
-  await downloadMkcert(defaultMkcertPath, platform, arch)
-
-  return defaultMkcertPath
+interface MkcertResolution {
+  path: string
+  downloadedByCli: boolean
 }
 
-/**
- * Downloads the mkcert binary for the specified platform and architecture
- * File is downloaded to the target path
- * If the file already exists, it won't be downloaded again
- * The file is saved only if its SHA-256 digest matches the pinned digest of the release asset
- */
-async function downloadMkcert(targetPath: string, platform: NodeJS.Platform, arch: NodeJS.Architecture): Promise<void> {
+function getMkcertAsset(platform: NodeJS.Platform, arch: NodeJS.Architecture): {assetName: string; sha256: string} {
   let assetSuffix: MkcertAssetSuffix
 
   // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check -- default throws for unsupported platforms
@@ -86,23 +74,261 @@ async function downloadMkcert(targetPath: string, platform: NodeJS.Platform, arc
       throw new BugError(`Unsupported platform: ${platform}`)
   }
 
-  const assetName = `mkcert-${MKCERT_VERSION}-${assetSuffix}`
-  await downloadGitHubRelease(MKCERT_REPO, MKCERT_VERSION, assetName, targetPath, {
+  return {
+    assetName: `mkcert-${MKCERT_VERSION}-${assetSuffix}`,
     sha256: MKCERT_SHA256_DIGESTS[assetSuffix],
+  }
+}
+
+function getEnvValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  if (env[name] !== undefined) return env[name]
+  const upper = name.toUpperCase()
+  const matchingKey = Object.keys(env).find((key) => key.toUpperCase() === upper)
+  return matchingKey ? env[matchingKey] : undefined
+}
+
+function getNativeWorkingDirectories(env: NodeJS.ProcessEnv): string[] {
+  const directories = [nativeResolve('.')]
+  for (const initCwd of [getEnvValue(env, 'INIT_CWD'), getEnvValue(process.env, 'INIT_CWD')]) {
+    if (initCwd) {
+      directories.push(nativeResolve(initCwd))
+    }
+  }
+  return Array.from(new Set(directories))
+}
+
+async function resolveDirectoryRealPath(targetPath: string): Promise<string> {
+  const resolved = nativeResolve(targetPath)
+  try {
+    return await fileRealPath(resolved)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+    const parent = nativeDirname(resolved)
+    if (parent === resolved) return resolved
+    return nativeJoin(await resolveDirectoryRealPath(parent), nativeBasename(resolved))
+  }
+}
+
+function isSameDirectory(firstDirectory: string, secondDirectory: string): boolean {
+  return (
+    isSubpath(firstDirectory, secondDirectory, {native: true}) &&
+    isSubpath(secondDirectory, firstDirectory, {native: true})
+  )
+}
+
+// A project checkout or current working directory may be untrusted. Skip relative PATH results, anything inside
+// the app directory, and executables sitting directly in the working directory (which Windows searches before PATH).
+// Returns the canonical native path that passed every check, or undefined if the candidate should be skipped.
+async function resolveTrustedMkcertCandidate(
+  candidatePath: string,
+  resolvedAppDirectory: string,
+  realAppDirectory: string,
+  workingDirectories: string[],
+  realWorkingDirectories: string[],
+): Promise<string | undefined> {
+  if (!nativeIsAbsolute(candidatePath)) return undefined
+
+  const resolvedCandidate = nativeResolve(candidatePath)
+  const resolvedCandidateDir = nativeDirname(resolvedCandidate)
+
+  if (
+    isSubpath(resolvedAppDirectory, resolvedCandidate, {native: true}) ||
+    workingDirectories.some((directory) => isSameDirectory(resolvedCandidateDir, directory))
+  ) {
+    return undefined
+  }
+
+  let realCandidate: string
+  try {
+    realCandidate = await fileRealPath(resolvedCandidate)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP' || code === 'EACCES' || code === 'EPERM') {
+      return undefined
+    }
+    throw error
+  }
+
+  const realCandidateDir = nativeDirname(realCandidate)
+
+  if (
+    isSubpath(realAppDirectory, realCandidate, {native: true}) ||
+    realWorkingDirectories.some((directory) => isSameDirectory(realCandidateDir, directory))
+  ) {
+    return undefined
+  }
+
+  return realCandidate
+}
+
+async function findSystemMkcert(appDirectory: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+  const pathOption = getEnvValue(env, 'PATH')
+  if (pathOption !== undefined && pathOption.trim() === '') return undefined
+
+  const pathExtOption = getEnvValue(env, 'PATHEXT')
+  const candidates = await which('mkcert', {
+    all: true,
+    nothrow: true,
+    ...(pathOption === undefined ? {} : {path: pathOption}),
+    ...(pathExtOption === undefined ? {} : {pathExt: pathExtOption}),
   })
+
+  if (!candidates || candidates.length === 0) return undefined
+
+  const workingDirectories = getNativeWorkingDirectories(env)
+  const resolvedAppDirectory = nativeResolve(appDirectory)
+  const [realAppDirectory, ...realWorkingDirectories] = await Promise.all([
+    resolveDirectoryRealPath(resolvedAppDirectory),
+    ...workingDirectories.map((directory) => resolveDirectoryRealPath(directory)),
+  ])
+
+  const evaluations = await Promise.all(
+    candidates.map(async (candidate) => ({
+      candidate,
+      trustedPath: await resolveTrustedMkcertCandidate(
+        candidate,
+        resolvedAppDirectory,
+        realAppDirectory,
+        workingDirectories,
+        realWorkingDirectories,
+      ),
+    })),
+  )
+
+  for (const {candidate, trustedPath} of evaluations) {
+    if (!trustedPath) {
+      outputDebug(outputContent`Skipping ${mkcertSnippet} candidate from PATH: ${outputToken.path(candidate)}`)
+      continue
+    }
+    outputDebug(outputContent`Found ${mkcertSnippet} at ${outputToken.path(trustedPath)}`)
+    return trustedPath
+  }
+
+  return undefined
+}
+
+async function fileMatchesSha256(filePath: string, expectedSha256: string): Promise<boolean> {
+  const hash = createHash('sha256')
+  await pipeline(createFileReadStream(filePath), hash)
+  return hash.digest('hex') === expectedSha256
+}
+
+async function verifyCachedBinary(filePath: string, expectedSha256: string): Promise<'valid' | 'invalid' | 'missing'> {
+  try {
+    const stats = await lstat(filePath)
+    if (!stats.isFile()) return 'invalid'
+    return (await fileMatchesSha256(filePath, expectedSha256)) ? 'valid' : 'invalid'
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
+    throw error
+  }
+}
+
+async function ensureExecutablePermissions(filePath: string, platform: NodeJS.Platform): Promise<void> {
+  if (process.platform !== 'win32' && platform !== 'win32' && !(await fileHasExecutablePermissions(filePath))) {
+    await chmod(filePath, 0o755)
+  }
+}
+
+/**
+ * Resolves the path to the mkcert binary.
+ *
+ * 1. If the path is set in the environment variables, returns that path.
+ * 2. Checks for a system-installed mkcert on PATH, skipping executables in the app or working directory.
+ * 3. Reuses a verified cached binary from the CLI's per-user binary cache, or downloads and verifies it there.
+ */
+async function resolveMkcertPath(
+  appDirectory: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  arch: NodeJS.Architecture,
+): Promise<MkcertResolution> {
+  const envPath = env[environmentVariableNames.mkcertBinaryPath]
+
+  if (envPath) return {path: envPath, downloadedByCli: false}
+
+  const mkcertLocation = await findSystemMkcert(appDirectory, env)
+  if (mkcertLocation) {
+    return {path: mkcertLocation, downloadedByCli: false}
+  }
+
+  const {assetName, sha256} = getMkcertAsset(platform, arch)
+  const cacheDirectory = cacheVendorBinariesDirectory()
+  const cachedMkcertPath = joinPath(cacheDirectory, assetName)
+  const cachedState = await verifyCachedBinary(cachedMkcertPath, sha256)
+
+  if (cachedState === 'valid') {
+    await ensureExecutablePermissions(cachedMkcertPath, platform)
+    outputDebug(outputContent`Using cached ${mkcertSnippet} at ${outputToken.path(cachedMkcertPath)}`)
+    return {path: cachedMkcertPath, downloadedByCli: true}
+  }
+
+  if (cachedState === 'invalid') {
+    outputDebug(
+      outputContent`Cached ${mkcertSnippet} at ${outputToken.path(cachedMkcertPath)} did not match expected SHA-256 digest; re-downloading`,
+    )
+  }
+
+  await downloadMkcert(cacheDirectory, cachedMkcertPath, assetName, sha256, platform)
+
+  return {path: cachedMkcertPath, downloadedByCli: true}
+}
+
+/**
+ * Downloads the mkcert binary for the specified platform and architecture to a unique staging path inside the cache
+ * directory, verifies its SHA-256 digest, and atomically renames it into place.
+ */
+async function downloadMkcert(
+  cacheDirectory: string,
+  targetPath: string,
+  assetName: string,
+  sha256: string,
+  platform: NodeJS.Platform,
+): Promise<void> {
+  await mkdir(cacheDirectory)
+  const stagingPath = joinPath(cacheDirectory, `${assetName}.${randomUUID()}.tmp`)
+
+  try {
+    await downloadGitHubRelease(MKCERT_REPO, MKCERT_VERSION, assetName, stagingPath, {sha256})
+    await ensureExecutablePermissions(stagingPath, platform)
+    await publishStagedMkcert(stagingPath, targetPath, sha256, platform)
+  } finally {
+    await removeFile(stagingPath)
+  }
+}
+
+async function publishStagedMkcert(
+  stagingPath: string,
+  targetPath: string,
+  sha256: string,
+  platform: NodeJS.Platform,
+): Promise<void> {
+  try {
+    await renameFile(stagingPath, targetPath)
+  } catch (error) {
+    // Another CLI process may have already published and started running the verified binary (which blocks
+    // replacement on Windows). Reuse it only if it is a regular file with the expected SHA-256 digest.
+    if ((await verifyCachedBinary(targetPath, sha256)) === 'valid') {
+      await ensureExecutablePermissions(targetPath, platform)
+      outputDebug(outputContent`Using ${mkcertSnippet} installed concurrently at ${outputToken.path(targetPath)}`)
+      return
+    }
+    throw error
+  }
 
   outputDebug(outputContent`${mkcertSnippet} saved to ${outputToken.path(targetPath)}`)
 }
 
 /**
- * Downloads the mkcert LICENSE file to the specified directory
- * If the file already exists, it won't be downloaded again
- * If the download fails, it will log the error but not throw
+ * Downloads the mkcert LICENSE file to the CLI's binary cache directory.
+ * If the file already exists, it won't be downloaded again.
+ * If the download fails, it will return alert options without throwing.
  *
- * @param dotShopifyPath - The .shopify directory path
+ * @param cacheDirectory - The CLI's vendor binary cache directory.
  */
-async function downloadMkcertLicense(dotShopifyPath: string): Promise<undefined | RenderAlertOptions> {
-  const licensePath = joinPath(dotShopifyPath, 'mkcert-LICENSE')
+async function downloadMkcertLicense(cacheDirectory: string): Promise<undefined | RenderAlertOptions> {
+  const licensePath = joinPath(cacheDirectory, `mkcert-${MKCERT_VERSION}-LICENSE`)
 
   if (await fileExists(licensePath)) return
 
@@ -131,6 +357,7 @@ async function downloadMkcertLicense(dotShopifyPath: string): Promise<undefined 
   }
 
   const fileContent = await response.text()
+  await mkdir(cacheDirectory)
   await writeFile(licensePath, fileContent)
 }
 
@@ -146,10 +373,11 @@ interface GenerateCertificateOptions {
 /**
  * Generates a self-signed certificate for https://localhost via `mkcert`
  *
- * The `mkcert` binary may be hard-coded via {@link environmentVariableNames.mkcertBinaryPath}; found in
- * the app directory under `.shopify/mkcert`; or present on the system PATH.
+ * The `mkcert` binary may be hard-coded via {@link environmentVariableNames.mkcertBinaryPath} or present on the
+ * system PATH (outside the app and working directories).
  *
- * If the binary can't be found, it's downloaded from Github and stored in the app directory.
+ * If the binary can't be found, it's downloaded from GitHub, verified against its pinned SHA-256 digest, and stored
+ * in the CLI's per-user binary cache.
  *
  * @returns Contents of the key and certificate files
  */
@@ -186,10 +414,12 @@ export async function generateCertificate({
     {
       title: 'Finding or downloading mkcert binary',
       task: async () => {
-        const dotShopifyPath = joinPath(appDirectory, '.shopify')
+        const resolved = await resolveMkcertPath(appDirectory, env, platform, arch)
+        mkcertPath = resolved.path
 
-        mkcertPath = await getMkcertPath(dotShopifyPath, env, platform, arch)
-        licenseError = await downloadMkcertLicense(dotShopifyPath)
+        if (resolved.downloadedByCli) {
+          licenseError = await downloadMkcertLicense(cacheVendorBinariesDirectory())
+        }
 
         outputDebug(outputContent`${mkcertSnippet} found at: ${outputToken.path(mkcertPath)}`)
       },
@@ -199,6 +429,8 @@ export async function generateCertificate({
   if (licenseError) {
     renderInfo(licenseError)
   }
+
+  await getOrCreateHiddenShopifyFolder(appDirectory)
 
   outputInfo(outputContent`Generating self-signed certificate for localhost. You may be prompted for your password.`)
   await exec(mkcertPath, ['-install', '-key-file', keyPath, '-cert-file', certPath, 'localhost'])
