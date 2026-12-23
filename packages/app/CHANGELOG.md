@@ -1,5 +1,16 @@
 # @shopify/app
 
+## 5.2.10
+
+### Patch Changes
+
+- `shopify app dev` now serves UI extension previews under a URL path that is unique to each run. After you restart `app dev`, open the new preview link or scan the new QR code.
+- Updated dependencies
+  - @shopify/theme@5.2.10
+  - @shopify/organizations@5.2.10
+  - @shopify/cli-kit@5.2.10
+  - @shopify/plugin-cloudflare@5.2.10
+
 ## 5.2.9
 
 ### Patch Changes
