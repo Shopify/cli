@@ -20,6 +20,7 @@ describe('getExtensionsPayloadStoreRawPayload()', () => {
       apiKey: 'mock-api-key',
       appName: 'mock-app-name',
       url: 'https://mock-url.com',
+      extensionServerKey: 'server-key',
       websocketURL: 'wss://mock-websocket-url.com',
       extensions: [
         {specification: {}, isPreviewable: true},
@@ -44,13 +45,13 @@ describe('getExtensionsPayloadStoreRawPayload()', () => {
       },
       version: '3',
       root: {
-        url: 'https://mock-url.com/extensions',
+        url: 'https://mock-url.com/extensions/server-key',
       },
       socket: {
         url: 'wss://mock-websocket-url.com',
       },
       devConsole: {
-        url: 'https://mock-url.com/extensions/dev-console',
+        url: 'https://mock-url.com/extensions/dev-console/server-key',
       },
       store: 'mock-store-fqdn.myshopify.com',
       extensions: [{mock: 'extension-payload'}, {mock: 'extension-payload'}, {mock: 'extension-payload'}],

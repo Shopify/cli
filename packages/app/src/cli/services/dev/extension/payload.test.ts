@@ -28,6 +28,7 @@ describe('getUIExtensionPayload', () => {
       grantedScopes: ['scope-a'],
       port: 123,
       url: 'http://tunnel-url.com',
+      extensionServerKey: 'server-key',
       storeFqdn: 'my-domain.com',
       storeId: '123456789',
       buildDirectory: tmpDir,
@@ -120,7 +121,7 @@ describe('getUIExtensionPayload', () => {
           main: {
             lastUpdated: expect.any(Number),
             name: 'main',
-            url: 'http://tunnel-url.com/extensions/devUUID/assets/test-ui-extension.js',
+            url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/test-ui-extension.js',
           },
         },
         capabilities: {
@@ -138,7 +139,7 @@ describe('getUIExtensionPayload', () => {
           hidden: true,
           localizationStatus: '',
           resource: {url: 'https://my-domain.com/cart'},
-          root: {url: 'http://tunnel-url.com/extensions/devUUID'},
+          root: {url: 'http://tunnel-url.com/extensions/server-key/devUUID'},
           status: 'success',
         },
         extensionPoints: ['CUSTOM_EXTENSION_POINT'],
@@ -259,12 +260,12 @@ describe('getUIExtensionPayload', () => {
           assets: {
             tools: {
               name: 'tools',
-              url: 'http://tunnel-url.com/extensions/devUUID/assets/CUSTOM_EXTENSION_POINT/tools.json',
+              url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/CUSTOM_EXTENSION_POINT/tools.json',
               lastUpdated: expect.any(Number),
             },
             instructions: {
               name: 'instructions',
-              url: 'http://tunnel-url.com/extensions/devUUID/assets/CUSTOM_EXTENSION_POINT/instructions.md',
+              url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/CUSTOM_EXTENSION_POINT/instructions.md',
               lastUpdated: expect.any(Number),
             },
           },
@@ -308,12 +309,12 @@ describe('getUIExtensionPayload', () => {
           assets: {
             main: {
               name: 'main',
-              url: 'http://tunnel-url.com/extensions/devUUID/assets/CUSTOM_EXTENSION_POINT/main.js',
+              url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/CUSTOM_EXTENSION_POINT/main.js',
               lastUpdated: expect.any(Number),
             },
             should_render: {
               name: 'should_render',
-              url: 'http://tunnel-url.com/extensions/devUUID/assets/CUSTOM_EXTENSION_POINT/should_render.js',
+              url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/CUSTOM_EXTENSION_POINT/should_render.js',
               lastUpdated: expect.any(Number),
             },
           },
@@ -362,12 +363,12 @@ describe('getUIExtensionPayload', () => {
           assets: {
             main: {
               name: 'main',
-              url: 'http://tunnel-url.com/extensions/devUUID/assets/CUSTOM_EXTENSION_POINT/main.js',
+              url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/CUSTOM_EXTENSION_POINT/main.js',
               lastUpdated: expect.any(Number),
             },
             should_render: {
               name: 'should_render',
-              url: 'http://tunnel-url.com/extensions/devUUID/assets/CUSTOM_EXTENSION_POINT/should_render.js',
+              url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/CUSTOM_EXTENSION_POINT/should_render.js',
               lastUpdated: expect.any(Number),
             },
           },
@@ -416,13 +417,13 @@ describe('getUIExtensionPayload', () => {
         {
           target: 'TARGET_A',
           assets: {
-            main: {name: 'main', url: 'http://tunnel-url.com/extensions/devUUID/assets/TARGET_A/main.js'},
+            main: {name: 'main', url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/TARGET_A/main.js'},
           },
         },
         {
           target: 'TARGET_B',
           assets: {
-            main: {name: 'main', url: 'http://tunnel-url.com/extensions/devUUID/assets/TARGET_B/main.js'},
+            main: {name: 'main', url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/TARGET_B/main.js'},
           },
         },
       ])
@@ -544,7 +545,7 @@ describe('getUIExtensionPayload', () => {
           assets: {
             assets: {
               name: 'assets',
-              url: 'http://tunnel-url.com/extensions/devUUID/assets/CUSTOM_EXTENSION_POINT/',
+              url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/CUSTOM_EXTENSION_POINT/',
               lastUpdated: expect.any(Number),
             },
           },
@@ -597,11 +598,11 @@ describe('getUIExtensionPayload', () => {
       expect(got.extensionPoints).toMatchObject([
         {
           target: 'TARGET_A',
-          assets: {assets: {url: 'http://tunnel-url.com/extensions/devUUID/assets/TARGET_A/'}},
+          assets: {assets: {url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/TARGET_A/'}},
         },
         {
           target: 'TARGET_B',
-          assets: {assets: {url: 'http://tunnel-url.com/extensions/devUUID/assets/TARGET_B/'}},
+          assets: {assets: {url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/TARGET_B/'}},
         },
       ])
       // Both targets' resolver entries point at the same output-relative file.
@@ -682,7 +683,7 @@ describe('getUIExtensionPayload', () => {
               action: 'create',
               schema: {
                 name: 'schema',
-                url: 'http://tunnel-url.com/extensions/devUUID/assets/CUSTOM_EXTENSION_POINT/intents/0/schema.json',
+                url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/CUSTOM_EXTENSION_POINT/intents/0/schema.json',
                 lastUpdated: expect.any(Number),
               },
             },
@@ -691,7 +692,7 @@ describe('getUIExtensionPayload', () => {
               action: 'update',
               schema: {
                 name: 'schema',
-                url: 'http://tunnel-url.com/extensions/devUUID/assets/CUSTOM_EXTENSION_POINT/intents/1/schema.json',
+                url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/CUSTOM_EXTENSION_POINT/intents/1/schema.json',
                 lastUpdated: expect.any(Number),
               },
             },
@@ -792,7 +793,7 @@ describe('getUIExtensionPayload', () => {
           assets: {
             tools: {
               name: 'tools',
-              url: 'http://tunnel-url.com/extensions/devUUID/assets/admin.app.intent.link/tools.json',
+              url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/admin.app.intent.link/tools.json',
               lastUpdated: expect.any(Number),
             },
           },
@@ -840,7 +841,7 @@ describe('getUIExtensionPayload', () => {
           main: {
             lastUpdated: expect.any(Number),
             name: 'main',
-            url: 'http://tunnel-url.com/extensions/devUUID/assets/test-post-purchase-extension.js',
+            url: 'http://tunnel-url.com/extensions/server-key/devUUID/assets/test-post-purchase-extension.js',
           },
         },
         development: {
@@ -861,6 +862,8 @@ describe('getUIExtensionPayload', () => {
       const got = await getUIExtensionPayload(uiExtension, 'mock-bundle-path', {
         ...({} as ExtensionsPayloadStoreOptions),
         currentDevelopmentPayload: {},
+        url: 'http://tunnel-url.com',
+        extensionServerKey: 'server-key',
       })
 
       expect(got).toMatchObject({
@@ -894,6 +897,8 @@ describe('getUIExtensionPayload', () => {
         const got = await getUIExtensionPayload(uiExtension, 'mock-bundle-path', {
           ...({} as ExtensionsPayloadStoreOptions),
           currentDevelopmentPayload: {},
+          url: 'http://tunnel-url.com',
+          extensionServerKey: 'server-key',
         })
 
         expect(got.supportedFeatures).toStrictEqual({runsOffline: true})
@@ -917,6 +922,8 @@ describe('getUIExtensionPayload', () => {
         const got = await getUIExtensionPayload(uiExtension, 'mock-bundle-path', {
           ...({} as ExtensionsPayloadStoreOptions),
           currentDevelopmentPayload: {},
+          url: 'http://tunnel-url.com',
+          extensionServerKey: 'server-key',
         })
 
         expect(got.supportedFeatures).toStrictEqual({runsOffline: false})
@@ -939,6 +946,8 @@ describe('getUIExtensionPayload', () => {
         const got = await getUIExtensionPayload(uiExtension, 'mock-bundle-path', {
           ...({} as ExtensionsPayloadStoreOptions),
           currentDevelopmentPayload: {},
+          url: 'http://tunnel-url.com',
+          extensionServerKey: 'server-key',
         })
 
         expect(got.supportedFeatures).toStrictEqual({runsOffline: false})
@@ -973,6 +982,7 @@ describe('getUIExtensionPayload', () => {
         ...({} as ExtensionsPayloadStoreOptions),
         currentDevelopmentPayload: {},
         url: 'http://tunnel-url.com',
+        extensionServerKey: 'server-key',
       })
 
       expect(got.extensionPoints).toStrictEqual([
@@ -980,21 +990,21 @@ describe('getUIExtensionPayload', () => {
           target: 'Admin::Checkout::Editor::Settings',
           module: './src/AdminCheckoutEditorSettings.js',
           surface: 'admin',
-          root: {url: 'http://tunnel-url.com/extensions/devUUID/Admin::Checkout::Editor::Settings'},
+          root: {url: 'http://tunnel-url.com/extensions/server-key/devUUID/Admin::Checkout::Editor::Settings'},
           resource: {url: ''},
         },
         {
           target: 'admin.checkout.editor.settings',
           module: './src/AdminCheckoutEditorSettings.js',
           surface: 'admin',
-          root: {url: 'http://tunnel-url.com/extensions/devUUID/admin.checkout.editor.settings'},
+          root: {url: 'http://tunnel-url.com/extensions/server-key/devUUID/admin.checkout.editor.settings'},
           resource: {url: ''},
         },
         {
           target: 'Checkout::ShippingMethods::RenderAfter',
           module: './src/CheckoutShippingMethodsRenderAfter.js',
           surface: 'checkout',
-          root: {url: 'http://tunnel-url.com/extensions/devUUID/Checkout::ShippingMethods::RenderAfter'},
+          root: {url: 'http://tunnel-url.com/extensions/server-key/devUUID/Checkout::ShippingMethods::RenderAfter'},
           resource: {url: ''},
         },
       ])
@@ -1027,6 +1037,7 @@ describe('getUIExtensionPayload', () => {
         ...({} as ExtensionsPayloadStoreOptions),
         currentDevelopmentPayload: {},
         url: 'http://tunnel-url.com',
+        extensionServerKey: 'server-key',
       })
 
       expect(got).toHaveProperty('apiVersion', '2023-01')

@@ -1,19 +1,35 @@
-import {clearCache} from '../cli.js'
+import {mkTmpDir, rmdir} from '../fs.js'
 import {currentProcessIsGlobal} from '../is-global.js'
+import {LocalStorage} from '../local-storage.js'
 import {showMultipleCLIWarningIfNeeded} from '../multiple-installation-warning.js'
 import {mockAndCaptureOutput, withCapturedStandardStreams} from '../testing/output.js'
 import {runWithCommandEventsForCommand} from '../command-events.js'
 import {globalCLIVersion, localCLIVersion} from '../version.js'
 import {CLI_KIT_VERSION} from '../../common/version.js'
+import * as confStore from '../../../private/node/conf-store.js'
 import {describe, beforeEach, test, vi, expect} from 'vitest'
 
 vi.mock('../version.js')
 vi.mock('../is-global.js')
 
+async function isolateWarningCache() {
+  const directory = await mkTmpDir()
+  const storage = new LocalStorage<confStore.ConfSchema>({cwd: directory})
+  const {runAtMinimumInterval} = confStore
+
+  // Keep the real once-a-day behavior without sharing its on-disk store with other test workers.
+  const runAtMinimumIntervalSpy = vi
+    .spyOn(confStore, 'runAtMinimumInterval')
+    .mockImplementation((key, timeout, task) => runAtMinimumInterval(key, timeout, task, storage))
+
+  return async () => {
+    runAtMinimumIntervalSpy.mockRestore()
+    await rmdir(directory)
+  }
+}
+
 describe('showMultipleCLIWarningIfNeeded', () => {
-  beforeEach(async () => {
-    await clearCache()
-  })
+  beforeEach(isolateWarningCache)
 
   test('shows warning if using global CLI but app has local dependency', async () => {
     // Given

@@ -6,8 +6,9 @@ import {
   OutgoingMessage,
   SetupWebSocketConnectionOptions,
 } from './models.js'
+import {getExtensionServerPath, redactExtensionServerKey} from '../../extension.js'
 import {RawData, WebSocket, WebSocketServer} from 'ws'
-import {outputDebug, outputContent, outputToken} from '@shopify/cli-kit/node/output'
+import {outputDebug, outputContent, outputToken, stringifyMessage, OutputMessage} from '@shopify/cli-kit/node/output'
 import {useConcurrentOutputContext} from '@shopify/cli-kit/node/ui/components'
 import {zod} from '@shopify/cli-kit/node/schema'
 import {IncomingMessage} from 'http'
@@ -58,12 +59,21 @@ const incomingMessageSchema = zod.discriminatedUnion('event', [
   }),
 ])
 
+// Payloads hold URLs with the server's key, and developers share debug output, so it never carries the key.
+function outputDebugWithoutKey(content: OutputMessage, options: SetupWebSocketConnectionOptions) {
+  outputDebug(redactExtensionServerKey(stringifyMessage(content), options.extensionServerKey), options.stdout)
+}
+
 export function websocketUpgradeHandler(
   wss: WebSocketServer,
   options: SetupWebSocketConnectionOptions,
 ): (req: IncomingMessage, socket: Duplex, head: Buffer) => void {
+  const websocketPath = getExtensionServerPath(options.extensionServerKey)
   return (request, socket, head) => {
-    if (request.url !== '/extensions') {
+    // Accept only upgrades to the path with the run's key, and close the other connections.
+    if (request.url !== websocketPath) {
+      outputDebug(`Refused a websocket connection to a path that doesn't have the server's key`, options.stdout)
+      socket.destroy()
       return
     }
     outputDebug(`Upgrading HTTP request to a websocket connection`, options.stdout)
@@ -79,7 +89,7 @@ export function getConnectionDoneHandler(wss: WebSocketServer, options: SetupWeb
       data: options.payloadStore.getConnectedPayload(),
       version: options.manifestVersion,
     }
-    outputDebug(outputContent`Sending connected payload: ${outputToken.json(connectedPayload)}`, options.stdout)
+    outputDebugWithoutKey(outputContent`Sending connected payload: ${outputToken.json(connectedPayload)}`, options)
     ws.send(JSON.stringify(connectedPayload))
     ws.on('message', getOnMessageHandler(wss, options))
     // Without an error listener, a client that breaks the protocol crashes the process.
@@ -167,11 +177,11 @@ export function getOnMessageHandler(wss: WebSocketServer, options: SetupWebSocke
     }
     const {event: eventType, data: eventData} = message.data
 
-    outputDebug(
+    outputDebugWithoutKey(
       outputContent`Received websocket message with event type ${eventType} and data:
 ${outputToken.json(eventData)}
           `,
-      options.stdout,
+      options,
     )
 
     if (eventType === EventType.Update) {
@@ -214,22 +224,22 @@ export function getPayloadUpdateHandler(
         ...options.payloadStore.getRawPayloadFilteredByExtensionIds(extensionIds),
       },
     }
-    outputDebug(
+    outputDebugWithoutKey(
       outputContent`Sending websocket update event to the websocket clients:
   ${outputToken.json(payload)}
     `,
-      options.stdout,
+      options,
     )
     notifyClients(wss, payload, options)
   }
 }
 
 function notifyClients(wss: WebSocketServer, payload: OutgoingMessage, options: SetupWebSocketConnectionOptions) {
-  outputDebug(
+  outputDebugWithoutKey(
     outputContent`Sending websocket with event type ${payload.event} and data:
 ${outputToken.json(payload.data)}
         `,
-    options.stdout,
+    options,
   )
 
   const stringPayload = JSON.stringify(payload)

@@ -4,7 +4,7 @@ import {sendWebhook} from './uninstall-webhook.js'
 import {WebProcess, launchWebProcess} from './web.js'
 import {PreviewableExtensionProcess, launchPreviewableExtensionProcess} from './previewable-extension.js'
 import {launchGraphiQLServer} from './graphiql.js'
-import {pushUpdatesForDevSession} from './dev-session/dev-session-process.js'
+import {DevSessionProcess, pushUpdatesForDevSession} from './dev-session/dev-session-process.js'
 import {runThemeAppExtensionsServer} from './theme-app-extension.js'
 import {launchAppWatcher} from './app-watcher-process.js'
 import {
@@ -282,6 +282,12 @@ describe('setup-dev-processes', () => {
         appId: '1234',
       },
     })
+    const extensionsProcess = res.processes.find(
+      (process) => process.type === 'previewable-extension',
+    ) as PreviewableExtensionProcess
+    const devSessionProcess = res.processes.find((process) => process.type === 'dev-session') as DevSessionProcess
+    expect(extensionsProcess.options.extensionServerKey).toMatch(/^[0-9a-f]{32}$/)
+    expect(devSessionProcess.options.extensionServerKey).toBe(extensionsProcess.options.extensionServerKey)
     const themeProcess = res.processes.find((process) => process.type === 'theme-app-extensions')
     expect(themeProcess).toMatchObject({
       type: 'theme-app-extensions',
@@ -343,6 +349,7 @@ describe('setup-dev-processes', () => {
           cert: 'cert',
           key: 'key',
         },
+        extensionServerKey: extensionsProcess.options.extensionServerKey,
         rules: {
           '/extensions': `http://localhost:${previewExtensionPort}`,
           '/ping': `http://localhost:${hmrPort}`,

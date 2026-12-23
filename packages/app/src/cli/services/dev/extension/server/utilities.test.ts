@@ -20,12 +20,13 @@ describe('getRedirectURL()', () => {
     const options = {
       storeFqdn: 'example.myshopify.com',
       url: 'https://localhost:8081',
+      extensionServerKey: 'server-key',
     } as unknown as ExtensionsPayloadStoreOptions
 
     const result = getRedirectUrl(extension, options)
 
     expect(result).toBe(
-      'https://example.myshopify.com/admin/extensions-dev?url=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2F123abc',
+      'https://example.myshopify.com/admin/extensions-dev?url=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2Fserver-key%2F123abc',
     )
   })
 
@@ -40,12 +41,15 @@ describe('getRedirectURL()', () => {
     const options = {
       storeFqdn: 'example.myshopify.com',
       url: 'https://localhost:8081',
+      extensionServerKey: 'server-key',
       checkoutCartUrl: 'mock/cart/url',
     } as unknown as ExtensionsPayloadStoreOptions
 
     const result = getRedirectUrl(extension, options)
 
-    expect(result).toBe('https://example.myshopify.com/mock/cart/url?dev=https%3A%2F%2Flocalhost%3A8081%2Fextensions')
+    expect(result).toBe(
+      'https://example.myshopify.com/mock/cart/url?dev=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2Fserver-key',
+    )
   })
 })
 
@@ -60,12 +64,13 @@ describe('getExtensionPointRedirectUrl()', () => {
       const options = {
         storeFqdn: 'example.myshopify.com',
         url: 'https://localhost:8081',
+        extensionServerKey: 'server-key',
       } as unknown as ExtensionsPayloadStoreOptions
 
       const result = getExtensionPointRedirectUrl(extensionPoint, extension, options)
 
       expect(result).toBe(
-        `https://example.myshopify.com/admin/extensions-dev?url=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2F123abc&target=${encodeURIComponent(
+        `https://example.myshopify.com/admin/extensions-dev?url=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2Fserver-key%2F123abc&target=${encodeURIComponent(
           extensionPoint,
         )}`,
       )
@@ -80,12 +85,15 @@ describe('getExtensionPointRedirectUrl()', () => {
     const options = {
       storeFqdn: 'example.myshopify.com',
       url: 'https://localhost:8081',
+      extensionServerKey: 'server-key',
       checkoutCartUrl: 'mock/cart/url',
     } as unknown as ExtensionsPayloadStoreOptions
 
     const result = getExtensionPointRedirectUrl('Checkout::Dynamic::Render', extension, options)
 
-    expect(result).toBe('https://example.myshopify.com/mock/cart/url?dev=https%3A%2F%2Flocalhost%3A8081%2Fextensions')
+    expect(result).toBe(
+      'https://example.myshopify.com/mock/cart/url?dev=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2Fserver-key',
+    )
   })
 
   test('returns post-purchase redirect to cart permalink and add required params if the extension point targets post_purchase', () => {
@@ -98,6 +106,7 @@ describe('getExtensionPointRedirectUrl()', () => {
     const options = {
       storeFqdn: 'example.myshopify.com',
       url: 'https://localhost:8081',
+      extensionServerKey: 'server-key',
       checkoutCartUrl: 'mock/cart/url',
       websocketURL: 'wss://mock.url/extensions',
       apiKey: '123key',
@@ -106,7 +115,7 @@ describe('getExtensionPointRedirectUrl()', () => {
     const result = getExtensionPointRedirectUrl('purchase.post.render', extension, options)
 
     expect(result).toBe(
-      'https://example.myshopify.com/mock/cart/url?script_url=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2F123abc%2Fassets%2Fpost-purchase-extension.js&post_purchase_dev_api_key=123key&uuid=123abc&socket_url=wss%3A%2F%2Fmock.url%2Fextensions',
+      'https://example.myshopify.com/mock/cart/url?script_url=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2Fserver-key%2F123abc%2Fassets%2Fpost-purchase-extension.js&post_purchase_dev_api_key=123key&uuid=123abc&socket_url=wss%3A%2F%2Fmock.url%2Fextensions',
     )
   })
 
@@ -120,6 +129,7 @@ describe('getExtensionPointRedirectUrl()', () => {
     const options = {
       storeFqdn: 'example.myshopify.com',
       url: 'https://localhost:8081',
+      extensionServerKey: 'server-key',
       checkoutCartUrl: 'mock/cart/url',
       websocketURL: 'wss://mock.url/extensions',
       apiKey: '123key',
@@ -128,7 +138,7 @@ describe('getExtensionPointRedirectUrl()', () => {
     const result = getExtensionPointRedirectUrl('purchase.post.render', extension, options)
 
     expect(result).toBe(
-      'https://example.myshopify.com/mock/cart/url?script_url=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2F123abc%2Fassets%2Fpost-purchase-extension.js&post_purchase_dev_api_key=123key&uuid=123abc&socket_url=wss%3A%2F%2Fmock.url%2Fextensions&config=%7B%22config%22%3A%7B%22metafields%22%3A%5B%7B%22namespace%22%3A%22test%22%2C%22key%22%3A%22test%22%7D%5D%7D%7D',
+      'https://example.myshopify.com/mock/cart/url?script_url=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2Fserver-key%2F123abc%2Fassets%2Fpost-purchase-extension.js&post_purchase_dev_api_key=123key&uuid=123abc&socket_url=wss%3A%2F%2Fmock.url%2Fextensions&config=%7B%22config%22%3A%7B%22metafields%22%3A%5B%7B%22namespace%22%3A%22test%22%2C%22key%22%3A%22test%22%7D%5D%7D%7D',
     )
   })
 
@@ -141,13 +151,14 @@ describe('getExtensionPointRedirectUrl()', () => {
       storeFqdn: 'example.myshopify.com',
       storeId: '123456789',
       url: 'https://localhost:8081',
+      extensionServerKey: 'server-key',
       id: 123,
     } as unknown as ExtensionsPayloadStoreOptions
 
     const result = getExtensionPointRedirectUrl('customer-account.page.render', extension, options)
 
     expect(result).toBe(
-      'https://shopify.com/123456789/account/extensions-development?origin=https%3A%2F%2Flocalhost%3A8081%2Fextensions&extensionId=123abc&source=CUSTOMER_ACCOUNT_EXTENSION&appId=123&target=customer-account.page.render',
+      'https://shopify.com/123456789/account/extensions-development?origin=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2Fserver-key&extensionId=123abc&source=CUSTOMER_ACCOUNT_EXTENSION&appId=123&target=customer-account.page.render',
     )
   })
 
@@ -160,13 +171,14 @@ describe('getExtensionPointRedirectUrl()', () => {
       storeFqdn: 'example.myshopify.com',
       storeId: '123456789',
       url: 'https://localhost:8081',
+      extensionServerKey: 'server-key',
       id: 123,
     } as unknown as ExtensionsPayloadStoreOptions
 
     const result = getExtensionPointRedirectUrl('customer-account.page.render', extension, options)
 
     expect(result).toBe(
-      'https://shopify.com/123456789/account/extensions-development?origin=https%3A%2F%2Flocalhost%3A8081%2Fextensions&extensionId=123abc&source=CUSTOMER_ACCOUNT_EXTENSION&appId=123&target=customer-account.page.render',
+      'https://shopify.com/123456789/account/extensions-development?origin=https%3A%2F%2Flocalhost%3A8081%2Fextensions%2Fserver-key&extensionId=123abc&source=CUSTOMER_ACCOUNT_EXTENSION&appId=123&target=customer-account.page.render',
     )
   })
 
@@ -179,6 +191,7 @@ describe('getExtensionPointRedirectUrl()', () => {
       storeFqdn: 'example.myshopify.com',
       storeId: undefined,
       url: 'https://localhost:8081',
+      extensionServerKey: 'server-key',
       id: 123,
     } as unknown as ExtensionsPayloadStoreOptions
 
@@ -195,6 +208,7 @@ describe('getExtensionPointRedirectUrl()', () => {
     const options = {
       storeFqdn: 'example.myshopify.com',
       url: 'https://localhost:8081',
+      extensionServerKey: 'server-key',
       apiKey: 'api-key',
     } as unknown as ExtensionsPayloadStoreOptions
 
@@ -210,6 +224,7 @@ describe('getExtensionPointRedirectUrl()', () => {
     const options = {
       storeFqdn: 'example.myshopify.com',
       url: 'https://localhost:8081',
+      extensionServerKey: 'server-key',
       checkoutCartUrl: 'mock/cart/url',
     } as unknown as ExtensionsPayloadStoreOptions
 
