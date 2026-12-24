@@ -1040,6 +1040,69 @@ describe('load', () => {
     expect(myFunction.entrySourceFilePath).toContain(joinPath(blockPath('my-function'), 'src', 'index.js'))
   })
 
+  test('sends the fulfillment_options table of a function on deploy', async () => {
+    // Given
+    await writeConfig(appConfiguration)
+    const blockConfiguration = `
+      api_version = "unstable"
+
+      [[extensions]]
+      name = "my-function"
+      handle = "my-function"
+      type = "function"
+
+      [extensions.fulfillment_options]
+      supported_destination_types = ["MailingAddress", "Location", "PickupPointArea"]
+
+      [[extensions.targeting]]
+      target = "cart.fulfillment-options.generate.run"
+      export = "run"
+      `
+    await writeBlockConfig({
+      blockConfiguration,
+      name: 'my-function',
+    })
+
+    // When
+    const app = await loadTestingApp()
+    const myFunction = getRealExtensions(app)[0]!
+    const deployConfig = await myFunction.deployConfig({apiKey: 'api-key', appConfiguration: app.configuration})
+
+    // Then
+    expect(app.errors.isEmpty()).toBe(true)
+    expect(getPathValue(deployConfig!, 'fulfillment_options')).toEqual({
+      supported_destination_types: ['MailingAddress', 'Location', 'PickupPointArea'],
+    })
+  })
+
+  test('reports an invalid fulfillment_options table of a function', async () => {
+    // Given
+    await writeConfig(appConfiguration)
+    const blockConfiguration = `
+      api_version = "unstable"
+
+      [[extensions]]
+      name = "my-function"
+      handle = "my-function"
+      type = "function"
+
+      [extensions.fulfillment_options]
+      supported_destination_types = ["MailingAddress", "MailingAddress"]
+      `
+    await writeBlockConfig({
+      blockConfiguration,
+      name: 'my-function',
+    })
+
+    // When
+    const app = await loadTestingApp()
+
+    // Then
+    expect(app.errors.getErrors().map(formatConfigurationError)).toEqual([
+      '[fulfillment_options.supported_destination_types.1]: names a destination type that is already listed (duplicate)',
+    ])
+  })
+
   test('loads the app with a Flow trigger extension that has a full valid configuration', async () => {
     // Given
     await writeConfig(appConfiguration)

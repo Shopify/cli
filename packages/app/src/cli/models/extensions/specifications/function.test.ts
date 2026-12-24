@@ -53,6 +53,9 @@ describe('functionConfiguration', () => {
       // Given
       extension.directory = tmpDir
       await writeFile(extension.inputQueryPath, inputQuery)
+      extension.configuration.fulfillment_options = {
+        supported_destination_types: ['MailingAddress', 'Location', 'PickupPointArea'],
+      }
 
       // When
       const got = await extension.deployConfig({
@@ -84,6 +87,7 @@ describe('functionConfiguration', () => {
         enable_creation_ui: true,
         localization: {},
         targets: undefined,
+        fulfillment_options: {supported_destination_types: ['MailingAddress', 'Location', 'PickupPointArea']},
         module_id: expect.any(String),
       })
     })
@@ -173,6 +177,33 @@ describe('functionConfiguration', () => {
       ])
       expect(getPathValue(got!, 'input_query_variables')).toBeUndefined()
     })
+  })
+
+  test('sends the destination types of the fulfillment_options table in their order', async () => {
+    // Given
+    extension.configuration.fulfillment_options = {supported_destination_types: ['PickupPointArea', 'MailingAddress']}
+
+    // When
+    const got = await extension.deployConfig({
+      apiKey,
+      appConfiguration: placeholderAppConfiguration,
+    })
+
+    // Then
+    expect(getPathValue(got!, 'fulfillment_options')).toEqual({
+      supported_destination_types: ['PickupPointArea', 'MailingAddress'],
+    })
+  })
+
+  test('sends no fulfillment_options key for a function without the table', async () => {
+    // When
+    const got = await extension.deployConfig({
+      apiKey,
+      appConfiguration: placeholderAppConfiguration,
+    })
+
+    // Then
+    expect(JSON.parse(JSON.stringify(got))).not.toHaveProperty('fulfillment_options')
   })
 
   test('aborts when an target input query file is missing', async () => {
@@ -471,5 +502,145 @@ describe('input variables placement', () => {
 
     // Then
     expect(got).toEqual([])
+  })
+})
+
+describe('fulfillment_options table', () => {
+  const baseConfig = {name: 'function', type: 'function', api_version: 'unstable'}
+  const fieldPath = ['fulfillment_options', 'supported_destination_types']
+  const outsideTheTableMessage =
+    "must be declared in the extension's `fulfillment_options` table (ungrouped_declaration)"
+  const onATargetMessage =
+    "must be declared in the extension's `fulfillment_options` table, not on a target (target_level_declaration)"
+
+  const parse = (config: object) => FunctionExtensionSchema.safeParse({...baseConfig, ...config})
+  const parseErrors = (config: object) => {
+    const result = parse(config)
+    return result.success ? [] : result.error.issues.map(({path, message}) => ({path, message}))
+  }
+
+  test('keeps a table that declares every destination type', () => {
+    // When
+    const result = parse({
+      fulfillment_options: {supported_destination_types: ['MailingAddress', 'Location', 'PickupPointArea']},
+    })
+
+    // Then
+    expect(result.success && result.data.fulfillment_options).toEqual({
+      supported_destination_types: ['MailingAddress', 'Location', 'PickupPointArea'],
+    })
+  })
+
+  test('accepts a table that declares one destination type', () => {
+    // When
+    const got = parseErrors({fulfillment_options: {supported_destination_types: ['Location']}})
+
+    // Then
+    expect(got).toEqual([])
+  })
+
+  test('accepts a function without the table', () => {
+    // When
+    const got = parseErrors({})
+
+    // Then
+    expect(got).toEqual([])
+  })
+
+  test.each([
+    {
+      description: 'an empty list of destination types',
+      fulfillmentOptions: {supported_destination_types: []},
+      errors: [{path: fieldPath, message: 'must name at least one destination type (empty)'}],
+    },
+    {
+      description: 'an unknown destination type',
+      fulfillmentOptions: {supported_destination_types: ['MailingAddress', 'PickupPoint']},
+      errors: [
+        {path: [...fieldPath, 1], message: 'must be one of MailingAddress, Location, PickupPointArea (unknown_type)'},
+      ],
+    },
+    {
+      description: 'a destination type that is listed twice',
+      fulfillmentOptions: {supported_destination_types: ['Location', 'Location']},
+      errors: [{path: [...fieldPath, 1], message: 'names a destination type that is already listed (duplicate)'}],
+    },
+    {
+      description: 'a list in place of the table',
+      fulfillmentOptions: ['MailingAddress'],
+      errors: [{path: ['fulfillment_options'], message: 'must be a table (not_a_table)'}],
+    },
+    {
+      description: 'a string in place of the table',
+      fulfillmentOptions: 'MailingAddress',
+      errors: [{path: ['fulfillment_options'], message: 'must be a table (not_a_table)'}],
+    },
+    {
+      description: 'a table without the destination type list',
+      fulfillmentOptions: {},
+      errors: [{path: fieldPath, message: 'is required (missing_field)'}],
+    },
+    {
+      description: 'an unknown key in the table',
+      fulfillmentOptions: {supported_destination_types: ['Location'], delivery_methods: ['SHIPPING']},
+      errors: [{path: ['fulfillment_options', 'delivery_methods'], message: 'is not a known key (unknown_key)'}],
+    },
+    {
+      description: 'an unknown key in a table without the destination type list',
+      fulfillmentOptions: {delivery_methods: ['SHIPPING']},
+      errors: [
+        {path: ['fulfillment_options', 'delivery_methods'], message: 'is not a known key (unknown_key)'},
+        {path: fieldPath, message: 'is required (missing_field)'},
+      ],
+    },
+    {
+      description: 'a destination type list that is not a list',
+      fulfillmentOptions: {supported_destination_types: 'MailingAddress'},
+      errors: [{path: fieldPath, message: 'must be a list of destination types (not_a_list)'}],
+    },
+    {
+      description: 'a destination type that is not a string',
+      fulfillmentOptions: {supported_destination_types: ['Location', 7]},
+      errors: [{path: [...fieldPath, 1], message: 'must be a destination type name (not_a_string)'}],
+    },
+    {
+      description: 'each invalid destination type of a list',
+      fulfillmentOptions: {supported_destination_types: ['Moon', 7, 'Location', 'Location']},
+      errors: [
+        {path: [...fieldPath, 0], message: 'must be one of MailingAddress, Location, PickupPointArea (unknown_type)'},
+        {path: [...fieldPath, 1], message: 'must be a destination type name (not_a_string)'},
+        {path: [...fieldPath, 3], message: 'names a destination type that is already listed (duplicate)'},
+      ],
+    },
+  ])('refuses $description', ({fulfillmentOptions, errors}) => {
+    // When
+    const got = parseErrors({fulfillment_options: fulfillmentOptions})
+
+    // Then
+    expect(got).toEqual(errors)
+  })
+
+  test('refuses a destination type list outside the table', () => {
+    // When
+    const got = parseErrors({supported_destination_types: ['MailingAddress']})
+
+    // Then
+    expect(got).toEqual([{path: ['supported_destination_types'], message: outsideTheTableMessage}])
+  })
+
+  test.each(['fulfillment_options', 'supported_destination_types'])('refuses %s on a target', (key) => {
+    // Given
+    const config = {
+      targeting: [
+        {target: 'some.api.target1'},
+        {target: 'some.api.target2', [key]: {supported_destination_types: ['MailingAddress']}},
+      ],
+    }
+
+    // When
+    const got = parseErrors(config)
+
+    // Then
+    expect(got).toEqual([{path: ['targeting', 1, key], message: onATargetMessage}])
   })
 })
