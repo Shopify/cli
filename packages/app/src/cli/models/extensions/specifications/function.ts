@@ -1,3 +1,4 @@
+import {FulfillmentOptionsSchema, misplacedDeclarationSchema} from './validation/fulfillment_options.js'
 import {createExtensionSpecification} from '../specification.js'
 import {BaseSchema} from '../schemas.js'
 import {loadLocalesConfig} from '../../../utilities/extensions/locales-configuration.js'
@@ -72,9 +73,13 @@ export const FunctionExtensionSchema = BaseSchema.extend({
         input_query: zod.string().optional(),
         input_variables: InputVariablesSchema.optional(),
         export: zod.string().optional(),
+        fulfillment_options: misplacedDeclarationSchema('target_level_declaration'),
+        supported_destination_types: misplacedDeclarationSchema('target_level_declaration'),
       }),
     )
     .optional(),
+  fulfillment_options: FulfillmentOptionsSchema.optional(),
+  supported_destination_types: misplacedDeclarationSchema('ungrouped_declaration'),
 }).superRefine((config, ctx) => {
   if (!config.input?.variables) return
   if (!config.targeting?.some((targeting) => targeting.input_variables)) return
@@ -186,6 +191,7 @@ const functionSpec = createExtensionSpecification({
       enable_creation_ui: config.ui?.enable_create ?? true,
       localization: await loadLocalesConfig(directory, 'function'),
       targets,
+      fulfillment_options: config.fulfillment_options,
     }
   },
   preDeployValidation: async (extension) => {
