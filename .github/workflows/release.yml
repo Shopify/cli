@@ -3,11 +3,13 @@ name: Release
 on:
   # Releases ship from stable/*: a merged "Version Packages - stable/X.Y" pull request publishes the
   # versions it changed. main doesn't publish releases; its check fails if a version on it isn't on
-  # npm.
+  # npm. A release candidate, release-candidate/X.Y.0, only gets its version bump: nothing publishes
+  # from it.
   push:
     branches:
       - main
       - stable/*
+      - release-candidate/*
 
   # Trigger for nightly releases
   schedule:
@@ -36,10 +38,12 @@ env:
 
 jobs:
   # Opens or updates a stable line's Version Packages pull request. main gets the released versions
-  # back after each release, so it has no Version Packages pull request.
+  # back after each release, so it has no Version Packages pull request. A release candidate gets the
+  # same bump on changeset-release/release-candidate/X.Y.0, so its pull request tests the minor that
+  # the stable line cut from it would release.
   version-packages:
     name: Version Packages
-    if: github.event_name == 'push' && startsWith(github.ref_name, 'stable/')
+    if: github.event_name == 'push' && (startsWith(github.ref_name, 'stable/') || startsWith(github.ref_name, 'release-candidate/'))
     runs-on: ubuntu-latest
     # The bump must version the line's newest commit. Push runs aren't serialized and don't always
     # start in push order, so these jobs run one at a time per line, in order, and a job whose commit
@@ -77,13 +81,24 @@ jobs:
         uses: ./.github/actions/setup-cli-deps
         with:
           node-version: 24.22.1
+      # The action renames an open pull request to this title on every bump, so a release candidate's
+      # keeps the name the release bot opened it with.
+      - name: Name the pull request
+        if: steps.line-head.outputs.current == 'true'
+        id: title
+        run: |
+          set -euo pipefail
+          case "$GITHUB_REF_NAME" in
+            release-candidate/*) echo "title=Release candidate ${GITHUB_REF_NAME#release-candidate/}" >> "$GITHUB_OUTPUT" ;;
+            *) echo "title=Version Packages - $GITHUB_REF_NAME" >> "$GITHUB_OUTPUT" ;;
+          esac
       - name: Create Release Pull Request
         if: steps.line-head.outputs.current == 'true'
         id: changesets
         uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1
         with:
           version: pnpm changeset-manifests
-          title: Version Packages - ${{ github.ref_name }}
+          title: ${{ steps.title.outputs.title }}
           createGithubReleases: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -118,8 +133,10 @@ jobs:
   check:
     name: Check for unpublished versions
     needs: version-packages
-    # Like changesets/action before it, a stable line doesn't publish while changesets are pending.
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.inputs.tag == 'release') && needs.version-packages.result != 'failure' && needs.version-packages.outputs.has-changesets != 'true' }}
+    # Like changesets/action before it, a stable line doesn't publish while changesets are pending. A
+    # release candidate never publishes: only the stable line cut from it does. Every job that publishes
+    # needs this one, so none runs on a release candidate.
+    if: ${{ !cancelled() && !startsWith(github.ref_name, 'release-candidate/') && (github.event_name == 'push' || github.event.inputs.tag == 'release') && needs.version-packages.result != 'failure' && needs.version-packages.outputs.has-changesets != 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -438,14 +455,18 @@ jobs:
           bash .github/scripts/smoke-test-cli.sh "$VERSION"
 
   # A scheduled nightly of an unchanged main would publish the same code again under a new version.
+  # When a minor was released in the last 24 hours, the nightly is skipped too, so npm's newest version
+  # until the next nightly is the release.
   nightly-changes:
     name: Check for changes since the last nightly
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      contents: read
     outputs:
       changed: ${{ steps.changes.outputs.changed }}
+      minor-released: ${{ steps.minor.outputs.minor-released }}
     steps:
       - name: Compare main with the last successful nightly
         id: changes
@@ -460,13 +481,47 @@ jobs:
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+      # Only the script that reads npm's publish times.
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts/minors-released-recently.mjs
+          sparse-checkout-cone-mode: false
+      # npm's `time` records when each version was first published, needs no credential, and has every
+      # release, majors included, even one whose tag or GitHub release failed afterwards.
+      - name: Check for a minor released in the last 24 hours
+        id: minor
+        run: |
+          set -euo pipefail
+          TIMES=""
+          for attempt in 1 2 3; do
+            if TIMES=$(npm view @shopify/cli time --json --registry=https://registry.npmjs.org/ 2>/dev/null); then break; fi
+            TIMES=""
+            [ "$attempt" = 3 ] || sleep 5
+          done
+          if [ -z "$TIMES" ]; then
+            echo "::warning::Couldn't read npm's publish times for @shopify/cli, so this nightly is skipped in case a minor was released in the last 24 hours."
+            echo "minor-released=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Minors and majors, X.Y.0, first published in the last 24 hours. Times that npm returns but
+          # the script can't read fail the step, which skips the nightly.
+          RELEASED=$(node .github/scripts/minors-released-recently.mjs <<< "$TIMES")
+          if [ -n "$RELEASED" ]; then
+            echo "@shopify/cli $RELEASED was released in the last 24 hours, so this nightly is skipped"
+            echo "minor-released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "minor-released=false" >> "$GITHUB_OUTPUT"
+          fi
 
   # Nightly on schedule, nightly or experimental by hand, from main only. A nightly runs in the
-  # npm-nightly environment; an experimental release, which is rare, runs in npm-release.
+  # npm-nightly environment; an experimental release, which is rare, runs in npm-release. A failed
+  # nightly-changes skips the nightly, since its empty outputs would pass the other conditions; a
+  # skipped one, on a run by hand, doesn't.
   manual-cron-release:
     name: Manual & Cron Release
     needs: nightly-changes
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != 'release')) && github.ref_name == 'main' && needs.nightly-changes.outputs.changed != 'false' }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != 'release')) && github.ref_name == 'main' && needs.nightly-changes.result != 'failure' && needs.nightly-changes.outputs.changed != 'false' && needs.nightly-changes.outputs.minor-released != 'true' }}
     runs-on: ubuntu-latest
     environment: ${{ github.event.inputs.tag == 'experimental' && 'npm-release' || 'npm-nightly' }}
     permissions:

@@ -1,13 +1,13 @@
 name: Release E2E
 
-# Runs the E2E tests on Linux, Windows and macOS against every pull request into a stable line, so a
-# release is tested on each system before it ships. The PR workflow runs them on Linux only. The
-# remote tests use real Shopify accounts and stores, through the same secrets as that workflow's
-# E2E tests.
+# Runs the E2E tests on Linux, Windows and macOS against every pull request into a stable line or a
+# release candidate, so a release is tested on each system before it ships, and a minor before its
+# stable line is cut. The PR workflow runs them on Linux only. The remote tests use real Shopify
+# accounts and stores, through the same secrets as that workflow's E2E tests.
 #
 # The tests run the @shopify/cli tarball a release would publish, installed globally as users install
-# it. `main` and stable lines from 5.3 on must test it. Older lines and tags run the CLI from source
-# instead, with a warning, when their E2E harness can't test an installed CLI.
+# it. `main`, release candidates and stable lines from 5.3 on must test it. Older lines and tags run
+# the CLI from source instead, with a warning, when their E2E harness can't test an installed CLI.
 #
 # One job logs in, and the test jobs reuse its session, because logins from CI runners are
 # rate-limited and some runners often hit the limit. The login job encrypts the harness's login with
@@ -22,6 +22,7 @@ on:
     types: [opened, synchronize, reopened, edited]
     branches:
       - 'stable/**'
+      - 'release-candidate/**'
   workflow_dispatch:
     inputs:
       branch-or-tag:

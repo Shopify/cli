@@ -52,10 +52,11 @@ test('falls back to the source CLI on stable lines and release tags older than 5
   }
 })
 
-test('refuses to test main, newer lines and other refs from source', () => {
+test('refuses to test main, release candidates, newer lines and other refs from source', () => {
   const dir = checkout({readsCliBin: false})
 
-  for (const ref of ['main', 'stable/5.3', 'stable/5.10', 'stable/6.0', '5.3.0', 'release-e2e-tarball']) {
+  const refs = ['main', 'release-candidate/5.3.0', 'release-candidate/4.10.0', 'stable/5.3', 'stable/5.10', 'stable/6.0']
+  for (const ref of [...refs, '5.3.0', 'release-e2e-tarball']) {
     assert.throws(
       () => chooseCli({ref, checkout: dir}),
       (error) => error.message.startsWith(`${ref} must test the release tarball`),
