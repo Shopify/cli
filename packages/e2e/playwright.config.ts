@@ -1,4 +1,5 @@
 import {TEST_TIMEOUT} from './setup/constants.js'
+import {isTestAccountMode} from './setup/test-account.js'
 import {config} from 'dotenv'
 import {defineConfig} from '@playwright/test'
 
@@ -33,11 +34,24 @@ export default defineConfig({
         'tests/persistent-stores.spec.ts',
         'tests/dashboard.spec.ts',
         'tests/toml-syntax.spec.ts',
+        'tests/test-account.spec.ts',
+        'tests/cli-scopes.spec.ts',
+        'tests/installed-cli.spec.ts',
       ],
     },
     {
       name: 'remote-auth',
       testMatch: 'setup/global-auth.setup.ts',
+      teardown: 'remote-auth-teardown',
+      // Traces record the parameters of each call, so a test-account login's would hold the storage
+      // state it applies. A screenshot of a page left open, as when the setup times out, would show the
+      // account.
+      use: isTestAccountMode() ? {trace: 'off', screenshot: 'off'} : {},
+    },
+    {
+      // Turns back on a developer's auto-upgrade setting that global auth turned off for the run.
+      name: 'remote-auth-teardown',
+      testMatch: 'setup/global-auth.teardown.ts',
     },
     {
       name: 'remote',
@@ -50,8 +64,14 @@ export default defineConfig({
         'tests/persistent-stores.spec.ts',
         'tests/dashboard.spec.ts',
         'tests/toml-syntax.spec.ts',
+        'tests/test-account.spec.ts',
+        'tests/cli-scopes.spec.ts',
+        'tests/installed-cli.spec.ts',
       ],
       dependencies: ['remote-auth'],
+      // These tests drive no browser pages. Their Dev Dashboard requests carry the session cookie and
+      // the load-test header, which a trace would record.
+      use: {trace: 'off'},
     },
   ],
 })

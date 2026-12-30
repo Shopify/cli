@@ -1,7 +1,16 @@
 import {temporaryStoreFixture as test, findTemporaryStore} from '../setup/temporary-store.js'
+import {savedLoginIsTestAccount} from '../setup/auth-state.js'
 import {CLI_TIMEOUT} from '../setup/constants.js'
 import {deleteDevStoreWithCli} from '../setup/store.js'
+import {isTestAccountMode} from '../setup/test-account.js'
 import {expect} from '@playwright/test'
+
+// At file level, so the temporary-store fixture doesn't run either. The saved login counts too: a run
+// with --no-deps reuses it, possibly without the test-account variables.
+test.skip(
+  isTestAccountMode() || savedLoginIsTestAccount(),
+  'Skipped for test-account runs: the test would leave the test account owning a store.',
+)
 
 test('creates and deletes a development store through the CLI', async ({cli, env, temporaryStoreName}) => {
   test.setTimeout(2 * CLI_TIMEOUT.store + 2 * CLI_TIMEOUT.short)

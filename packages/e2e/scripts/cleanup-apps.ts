@@ -17,6 +17,8 @@
  * Environment variables (loaded from packages/e2e/.env):
  *   E2E_ACCOUNT_EMAIL    — Shopify account email for login
  *   E2E_ACCOUNT_PASSWORD — Shopify account password
+ *   E2E_TEST_ACCOUNT_ID, E2E_TEST_ACCOUNT_TOKEN_SECRET — test account, used instead of the email and
+ *                          password when both are set
  *   E2E_ORG_ID           — Organization ID to scan for apps
  *   E2E_LOADTEST_HEADER  — Load-test bypass header name
  */
@@ -30,6 +32,7 @@ import {BROWSER_TIMEOUT} from '../setup/constants.js'
 import {getLastPageStatus, navigateToDashboard, refreshIfPageError, trackMainFrameStatus} from '../setup/browser.js'
 import {createDashboardRequest, DevDashboardClient} from '../setup/dashboard.js'
 import {uninstallAppFromStore} from '../setup/store.js'
+import {readTestAccountConfig, signInAsTestAccount} from '../setup/test-account.js'
 import {completeLogin} from '../helpers/browser-login.js'
 import {addLoadtestHeader} from '../helpers/loadtest-header.js'
 import type {Page} from '@playwright/test'
@@ -120,9 +123,10 @@ export async function cleanupAllApps(opts: CleanupOptions = {}): Promise<void> {
   const mode = opts.mode ?? 'full'
   const pattern = opts.pattern ?? 'E2E-'
   const orgId = opts.orgId ?? (process.env.E2E_ORG_ID ?? '').trim()
-  const email = process.env.E2E_ACCOUNT_EMAIL
+  let email = process.env.E2E_ACCOUNT_EMAIL
   const password = process.env.E2E_ACCOUNT_PASSWORD
   const storageStatePath = existingStorageStatePath(opts.storageStatePath)
+  const testAccountConfig = readTestAccountConfig()
 
   // Banner
   console.log('')
@@ -131,9 +135,9 @@ export async function cleanupAllApps(opts: CleanupOptions = {}): Promise<void> {
   console.log(`[cleanup-apps] Pattern: "${pattern}"`)
   console.log('')
 
-  if (!storageStatePath && (!email || !password)) {
+  if (!storageStatePath && !testAccountConfig && (!email || !password)) {
     throw new Error(
-      'E2E_ACCOUNT_EMAIL and E2E_ACCOUNT_PASSWORD are required when no browser storage state is available',
+      'E2E_ACCOUNT_EMAIL and E2E_ACCOUNT_PASSWORD, or the E2E_TEST_ACCOUNT_* variables, are required when no browser storage state is available',
     )
   }
 
@@ -156,6 +160,9 @@ export async function cleanupAllApps(opts: CleanupOptions = {}): Promise<void> {
     // Step 1: Reuse Playwright's global auth storage when available; otherwise log in directly.
     if (storageStatePath) {
       console.log('[cleanup-apps] Reusing browser storage state.')
+    } else if (testAccountConfig) {
+      console.log('[cleanup-apps] Signing in as the test account...')
+      email = await signInAsTestAccount(context, testAccountConfig)
     } else if (email && password) {
       console.log('[cleanup-apps] Logging in...')
       await completeLogin(page, 'https://accounts.shopify.com/lookup', email, password)
@@ -166,7 +173,11 @@ export async function cleanupAllApps(opts: CleanupOptions = {}): Promise<void> {
     // navigateToDashboard already refreshes once on error; this loop is extra resilience.
     console.log('[cleanup-apps] Navigating to dashboard...')
     await navigateToDashboard({browserPage: page, email, orgId, searchTerm: pattern})
-    if (isAccountsShopifyUrl(page.url()) && email && password) {
+    if (isAccountsShopifyUrl(page.url()) && testAccountConfig) {
+      console.log('[cleanup-apps] Browser storage state was not accepted; signing in as the test account...')
+      email = await signInAsTestAccount(context, testAccountConfig)
+      await navigateToDashboard({browserPage: page, email, orgId, searchTerm: pattern})
+    } else if (isAccountsShopifyUrl(page.url()) && email && password) {
       console.log('[cleanup-apps] Browser storage state was not accepted; logging in...')
       await completeLogin(page, page.url(), email, password)
       await navigateToDashboard({browserPage: page, email, orgId, searchTerm: pattern})
