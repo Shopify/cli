@@ -17,6 +17,7 @@ import {chromium} from '@playwright/test'
 import {BROWSER_TIMEOUT, CLI_TIMEOUT} from '../setup/constants.js'
 import {executables} from '../setup/env.js'
 import {isVisibleWithin} from '../setup/browser.js'
+import {withoutTestAccountVariables} from '../setup/test-account.js'
 import {completeLogin} from '../helpers/browser-login.js'
 import {addLoadtestHeader} from '../helpers/loadtest-header.js'
 import {stripAnsi} from '../helpers/strip-ansi.js'
@@ -65,7 +66,7 @@ function defaultStorageStatePath(): string {
 function cleanupAuthEnv(storageStatePath: string): NodeJS.ProcessEnv {
   const authDir = defaultAuthDir()
   return {
-    ...process.env,
+    ...withoutTestAccountVariables(process.env),
     XDG_DATA_HOME: path.join(authDir, 'XDG_DATA_HOME'),
     XDG_CONFIG_HOME: path.join(authDir, 'XDG_CONFIG_HOME'),
     XDG_STATE_HOME: path.join(authDir, 'XDG_STATE_HOME'),

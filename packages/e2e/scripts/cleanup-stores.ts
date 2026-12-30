@@ -17,6 +17,8 @@
  * Environment variables (loaded from packages/e2e/.env):
  *   E2E_ACCOUNT_EMAIL    — Shopify account email for login
  *   E2E_ACCOUNT_PASSWORD — Shopify account password
+ *   E2E_TEST_ACCOUNT_ID, E2E_TEST_ACCOUNT_TOKEN_SECRET — test account, used instead of the email and
+ *                          password when both are set
  *   E2E_ORG_ID           — Organization ID to scan for stores
  *   E2E_LOADTEST_HEADER  — Load-test bypass header name
  */
@@ -31,6 +33,12 @@ import {deleteDevStoreWithCli, dismissDevConsole, isStoreAppsEmpty} from '../set
 import {executables} from '../setup/env.js'
 import {isProtectedStore, readPersistentStores} from '../setup/persistent-stores.js'
 import {refreshIfPageError, trackMainFrameStatus} from '../setup/browser.js'
+import {
+  readTestAccountConfig,
+  signInAsTestAccount,
+  withoutTestAccountVariables,
+  type TestAccountConfig,
+} from '../setup/test-account.js'
 import {completeLogin} from '../helpers/browser-login.js'
 import {addLoadtestHeader} from '../helpers/loadtest-header.js'
 import {DeleteAppDevelopmentStore} from '../../store/dist/cli/api/graphql/business-platform-organizations/generated/delete_app_development_store.js'
@@ -111,7 +119,7 @@ const cleanupCli: Pick<CLIProcess, 'exec'> = {
   async exec(args, opts = {}) {
     const result = await execa('node', [executables.cli, ...args], {
       cwd: opts.cwd,
-      env: {...process.env, ...opts.env},
+      env: {...withoutTestAccountVariables(process.env), ...opts.env},
       timeout: opts.timeout ?? CLI_TIMEOUT.store,
       reject: false,
     })
@@ -127,9 +135,10 @@ export async function cleanupStores(opts: CleanupStoresOptions = {}): Promise<vo
   const mode = opts.mode ?? 'full'
   const pattern = opts.pattern ?? 'e2e-w'
   const orgId = opts.orgId ?? (process.env.E2E_ORG_ID ?? '').trim()
-  const email = process.env.E2E_ACCOUNT_EMAIL
+  let email = process.env.E2E_ACCOUNT_EMAIL
   const password = process.env.E2E_ACCOUNT_PASSWORD
   const storageStatePath = existingStorageStatePath(opts.storageStatePath)
+  const testAccountConfig = readTestAccountConfig()
   const protectedStores = readPersistentStores(process.env, false)
 
   console.log('')
@@ -138,9 +147,9 @@ export async function cleanupStores(opts: CleanupStoresOptions = {}): Promise<vo
   console.log(`[cleanup-stores] Pattern: "${pattern}"`)
   console.log('')
 
-  if (!storageStatePath && (!email || !password)) {
+  if (!storageStatePath && !testAccountConfig && (!email || !password)) {
     throw new Error(
-      'E2E_ACCOUNT_EMAIL and E2E_ACCOUNT_PASSWORD are required when no browser storage state is available',
+      'E2E_ACCOUNT_EMAIL and E2E_ACCOUNT_PASSWORD, or the E2E_TEST_ACCOUNT_* variables, are required when no browser storage state is available',
     )
   }
   if (!orgId) {
@@ -163,6 +172,9 @@ export async function cleanupStores(opts: CleanupStoresOptions = {}): Promise<vo
     // Step 1: Reuse Playwright's global auth storage when available; otherwise log in directly.
     if (storageStatePath) {
       console.log('[cleanup-stores] Reusing browser storage state.')
+    } else if (testAccountConfig) {
+      console.log('[cleanup-stores] Signing in as the test account...')
+      email = await signInAsTestAccount(context, testAccountConfig)
     } else if (email && password) {
       console.log('[cleanup-stores] Logging in...')
       await completeLogin(page, 'https://accounts.shopify.com/lookup', email, password)
@@ -171,7 +183,7 @@ export async function cleanupStores(opts: CleanupStoresOptions = {}): Promise<vo
 
     // Step 2: Find matching stores. Prefer Business Platform API discovery because the Dev Dashboard
     // stores page is virtualized/lazy-loaded and its rendered HTML does not always include myshopify domains.
-    const discoveredStores = await findStores(page, {pattern, orgId, email, password})
+    const discoveredStores = await findStores(page, {pattern, orgId, email, password, testAccountConfig})
     const stores = discoveredStores.filter((store) => !isProtectedStore(store.fqdn, protectedStores))
     const protectedCount = discoveredStores.length - stores.length
     if (protectedCount > 0) console.log(`[cleanup-stores] Excluded ${protectedCount} persistent store(s).`)
@@ -459,6 +471,7 @@ interface FindStoresOptions {
   orgId: string
   email?: string
   password?: string
+  testAccountConfig?: TestAccountConfig
 }
 
 async function findStores(page: Page, opts: FindStoresOptions): Promise<StoreInfo[]> {
@@ -597,11 +610,16 @@ function normalizeStoreFqdn(rawValue?: string | null): string | undefined {
  * Keep scrolling until the row count has been stable for several consecutive passes, then scrape all FQDNs from the final HTML.
  */
 async function findStoresOnDashboard(page: Page, opts: FindStoresOptions): Promise<StoreInfo[]> {
-  const {pattern: namePattern, orgId, email, password} = opts
+  const {pattern: namePattern, orgId, password, testAccountConfig} = opts
+  let {email} = opts
 
   console.log('[cleanup-stores] Navigating to stores page...')
   await page.goto(`https://dev.shopify.com/dashboard/${orgId}/stores`, {waitUntil: 'domcontentloaded'})
-  if (isAccountsShopifyUrl(page.url()) && email && password) {
+  if (isAccountsShopifyUrl(page.url()) && testAccountConfig) {
+    console.log('[cleanup-stores] Browser storage state was not accepted; signing in as the test account...')
+    email = await signInAsTestAccount(page.context(), testAccountConfig)
+    await page.goto(`https://dev.shopify.com/dashboard/${orgId}/stores`, {waitUntil: 'domcontentloaded'})
+  } else if (isAccountsShopifyUrl(page.url()) && email && password) {
     console.log('[cleanup-stores] Browser storage state was not accepted; logging in...')
     await completeLogin(page, page.url(), email, password)
     await page.goto(`https://dev.shopify.com/dashboard/${orgId}/stores`, {waitUntil: 'domcontentloaded'})

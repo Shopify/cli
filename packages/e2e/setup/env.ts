@@ -1,4 +1,5 @@
 /* eslint-disable no-restricted-imports */
+import {withoutTestAccountVariables} from './test-account.js'
 import {test as base} from '@playwright/test'
 import * as path from 'path'
 import * as fs from 'fs'
@@ -197,7 +198,7 @@ export const envFixture = base.extend<{testSection: void}, {env: E2EEnv}>({
 
       const portBase = 3457 + workerInfo.parallelIndex * 10
       const processEnv: NodeJS.ProcessEnv = {
-        ...process.env,
+        ...withoutTestAccountVariables(process.env),
         ...xdgEnv,
         SHOPIFY_CLI_CLOUDFLARED_PATH: cloudflaredPath,
         SHOPIFY_RUN_AS_USER: '0',

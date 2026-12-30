@@ -14,13 +14,13 @@ Create dedicated development stores once in the E2E organization and give the E2
 
 The store domains are defined in `E2E_STORES` in `setup/constants.ts`. Each of the eight dev cases selects a named store directly; none is spare. Adding a test requires an explicit assignment, with no worker or shard allocation.
 
-Copy `.env.example` to `.env` and supply the account, organization, and load-test header. Set `E2E_STORE_FQDN` to override the fixed assignments for local development. The test account must have access to the selected store.
+Copy `.env.example` to `.env` and supply the account, organization, and load-test header. Set `E2E_STORE_FQDN` to override the fixed assignments for local development. The E2E account must have access to the selected store.
 
 Concurrent runs can use the same stores because each test creates a separate app and cleans only its own app and preview. Do not reuse the same app across concurrent runs. Keep local CLI processes in separate directories and use separate ports when running multiple suites on one machine.
 
 ## Browser use
 
-Shared authentication uses Chromium once per shard. The E2E test cases do not launch a browser after authentication. App lookup and deletion use authenticated HTTP requests to the Dev Dashboard with CSRF protection, exact name and organization checks, and deletion confirmation. These HTTP routes still depend on the dashboard's HTML contract.
+Shared authentication uses Chromium once per shard. The E2E test cases do not launch a browser after authentication. App lookup and deletion use authenticated HTTP requests to the Dev Dashboard with CSRF protection, exact name and organization checks, and deletion confirmation. These HTTP routes still depend on the dashboard's HTML contract. The remote tests record no Playwright trace, because these requests carry the session cookie and the load-test header.
 
 Dev tests do not check store emptiness. They clean only their own app and preview; app uninstall uses the Admin API. The legacy bulk cleanup scripts still use browser discovery, uninstall, and store-emptiness checks before store deletion.
 
@@ -40,11 +40,20 @@ To select one shard locally:
 pnpm --filter e2e exec playwright test --project remote --shard 1/2
 ```
 
-Set `E2E_CLI_BIN` to the `bin/run.js` of an installed `@shopify/cli` to test it instead of the source CLI. Release E2E does this with the release tarball installed globally. Apps are still created from the source `create-app` with `--local`, and the login turns the installed CLI's auto-upgrade off first.
+Set `E2E_CLI_BIN` to the `bin/run.js` of an installed `@shopify/cli` to test it instead of the source CLI. Release E2E does this with the release tarball installed globally. Apps are still created from the source `create-app` with `--local`. Global auth turns the installed CLI's auto-upgrade off for the whole run, so the CLI under test can't replace itself. On macOS and Windows, where that setting is your own, the run turns it back on afterwards if it was on.
+
+### Test account
+
+Set `E2E_TEST_ACCOUNT_ID` and `E2E_TEST_ACCOUNT_TOKEN_SECRET` to log in as a test account instead of `E2E_ACCOUNT_EMAIL` and `E2E_ACCOUNT_PASSWORD`, with no browser login. Setting only one of the two is a configuration error.
+
+- `E2E_TEST_ACCOUNT_ID`: a URL that logs the suite in as a test account, with the client's name as the URL's user: `https://<client>@<host>/<path>`. It identifies the account, so keep it in Actions secrets like a password.
+- `E2E_TEST_ACCOUNT_TOKEN_SECRET`: the client's secret for that URL.
+
+At the start of a run, the harness requests a login from that URL for the CLI's default scopes, and runs `auth login` with the login's token set in `SHOPIFY_CLI_IDENTITY_TOKEN` and `SHOPIFY_CLI_REFRESH_TOKEN`. Only that process gets the tokens, and no process the harness starts gets the test-account variables. Instead of visiting admin and the Dev Dashboard through a login, the harness loads the login's storage state into the browser. The cleanup scripts sign in the same way when no saved browser session works. The auth setup records no Playwright trace or screenshot in this mode, and the harness logs no part of the URL.
 
 ## Store lifecycle coverage
 
-`tests/store-lifecycle.spec.ts` is the one exception to store reuse. It creates one temporary development store with `store create dev --json`, checks it with `store list --json`, and deletes it with `store delete --force --json`. It requires confirmed deletion and checks that the store is absent from the active store list. It runs once across the two remote shards and needs one free store slot in the E2E organization.
+`tests/store-lifecycle.spec.ts` is the one exception to store reuse. It creates one temporary development store with `store create dev --json`, checks it with `store list --json`, and deletes it with `store delete --force --json`. It requires confirmed deletion and checks that the store is absent from the active store list. It runs once across the two remote shards and needs one free store slot in the E2E organization. Runs that log in as a test account, or reuse a test account's saved login, skip it, because the test would leave the test account owning a store.
 
 The lifecycle commands do not use a browser. They use the CLI session from shared authentication. The temporary store has an `e2e-store-` name with the run marker and a random suffix. Cleanup runs even when the test fails or `E2E_SKIP_TEARDOWN=1`, with a separate timeout. After a failed test, cleanup waits up to one minute for the store to appear. If the store remains absent, cleanup reports an unresolved failure. It finds only the exact test name and refuses to delete protected stores. The test report includes the temporary name for recovery if the runner stops before cleanup or provisioning finishes late.
 
