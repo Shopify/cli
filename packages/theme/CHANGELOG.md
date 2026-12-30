@@ -1,5 +1,13 @@
 # @shopify/theme
 
+## 5.2.10
+
+### Patch Changes
+
+- Shell-quote redirect URLs and omit command advice for control characters in `theme profile` retry messages.
+- Updated dependencies
+  - @shopify/cli-kit@5.2.10
+
 ## 5.2.9
 
 ### Patch Changes
