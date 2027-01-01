@@ -1,7 +1,7 @@
 import {jsonSchemaValidate, normaliseJsonSchema} from './json-schema.js'
 import {decodeToml} from './toml/codec.js'
 import {zod} from './schema.js'
-import {describe, expect, test} from 'vitest'
+import {describe, expect, test, vi} from 'vitest'
 
 const COMPLEX_SCHEMA = {
   type: 'object',
@@ -357,6 +357,26 @@ describe('jsonSchemaValidate', () => {
     }
     const schemaParsed = jsonSchemaValidate(subject, contract, 'strip')
     expect(schemaParsed.state).toBe('ok')
+  })
+
+  test("enforces the contract without printing Ajv's warnings about its types", () => {
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const contract = {
+      type: 'object',
+      properties: {
+        events: {
+          type: 'array',
+          items: {type: 'object', properties: {name: {not: {pattern: '^shopify'}}}},
+        },
+      },
+    }
+
+    const valid = jsonSchemaValidate({events: [{name: 'order_viewed'}]}, contract, 'strip')
+    const invalid = jsonSchemaValidate({events: [{name: 'shopify_order_viewed'}]}, contract, 'strip')
+
+    expect(valid.state).toBe('ok')
+    expect(invalid.errors).toEqual([{path: ['events', '0', 'name'], message: 'must NOT be valid'}])
+    expect(consoleWarn).not.toHaveBeenCalled()
   })
 
   test('removes additional properties', () => {

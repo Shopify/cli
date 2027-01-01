@@ -30,13 +30,14 @@ function createAjvValidator(
   handleInvalidAdditionalProperties: HandleInvalidAdditionalProperties,
   schema: SchemaObject,
 ) {
-  // allowUnionTypes: Allows types like `type: ["string", "number"]`
   if (handleInvalidAdditionalProperties === 'strip') {
     // we need to let additional properties through, so that we can strip them later
     schema.additionalProperties = true
   }
 
-  const ajv = new Ajv({allowUnionTypes: true, allErrors: true, verbose: true})
+  // strictTypes: Ajv would log warnings about how the contract declares its types, which a CLI user can't act on.
+  // `false` also allows union types like `type: ["string", "number"]`
+  const ajv = new Ajv({strictTypes: false, allErrors: true, verbose: true})
   ajv.addKeyword('x-taplo')
 
   const validator = ajv.compile(schema)
