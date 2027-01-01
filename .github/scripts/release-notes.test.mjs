@@ -52,7 +52,29 @@ test('groups each entry once by area and leaves out dependency updates', () => {
 
   assert.equal(
     releaseNotes(root, '5.2.0'),
-    "## What's Changed\n\n### App\n* Add `shopify app logs`.\n* Shared entry.\n\n### CLI\n* Revoke tokens on logout.\n",
+    "## What's Changed\n\n### App\n#### New\n* Add `shopify app logs`.\n* Shared entry.\n\n### CLI\n#### Fixed\n* Revoke tokens on logout.\n",
+  )
+})
+
+test("keeps the changelog's breaking, new and fixed groups within each area, and lists untyped entries first", () => {
+  const root = repo({
+    fixed: ['@shopify/cli', '@shopify/theme'],
+    packages: {
+      cli: {
+        name: '@shopify/cli',
+        changelog:
+          '# @shopify/cli\n\n## 6.0.0\n\n- An entry without a type.\n\n### Major Changes\n\n- Drop Node 20.\n\n### Minor Changes\n\n- Add `--json` to `shopify version`.\n\n### Patch Changes\n\n- Fix a crash on exit.\n  It happened on Windows only.\n- Updated dependencies\n  - @shopify/cli-kit@6.0.0\n',
+      },
+      theme: {
+        name: '@shopify/theme',
+        changelog: '# @shopify/theme\n\n## 6.0.0\n\n### Patch Changes\n\n- Updated dependencies\n  - @shopify/cli-kit@6.0.0\n',
+      },
+    },
+  })
+
+  assert.equal(
+    releaseNotes(root, '6.0.0'),
+    "## What's Changed\n\n### CLI\n* An entry without a type.\n\n#### Breaking\n* Drop Node 20.\n\n#### New\n* Add `--json` to `shopify version`.\n\n#### Fixed\n* Fix a crash on exit.\n  It happened on Windows only.\n",
   )
 })
 
@@ -72,7 +94,7 @@ test('leaves out packages outside the fixed group, whose changelog can have the 
     },
   })
 
-  assert.equal(releaseNotes(root, '5.2.0'), "## What's Changed\n\n### CLI\n* Revoke tokens on logout.\n")
+  assert.equal(releaseNotes(root, '5.2.0'), "## What's Changed\n\n### CLI\n#### Fixed\n* Revoke tokens on logout.\n")
 })
 
 test('fails instead of printing partial notes when the fixed group is unknown', () => {

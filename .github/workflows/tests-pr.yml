@@ -238,12 +238,15 @@ jobs:
 
   e2e-tests:
     name: "E2E tests (shard ${{ matrix.shard }})"
-    # Pull requests into a stable line run these tests on Linux, Windows and macOS in release-e2e.yml,
-    # so they skip them here rather than run them twice.
+    # Pull requests into a stable line or a release candidate run these tests on Linux, Windows and
+    # macOS in release-e2e.yml, against the release tarball, so they skip them here rather than run
+    # them twice. A skipped job counts as passing, so whatever gates those pull requests reads
+    # "Release E2E" instead.
     if: >-
       github.event_name == 'merge_group' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
-      !startsWith(github.event.pull_request.base.ref, 'stable/'))
+      !startsWith(github.event.pull_request.base.ref, 'stable/') &&
+      !startsWith(github.event.pull_request.base.ref, 'release-candidate/'))
     # Gate on build and type-check so a PR that doesn't compile never reaches
     # Playwright — those failures belong to the build lane, not to E2E.
     needs: [type-check, bundle]
