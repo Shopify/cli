@@ -18,7 +18,14 @@ import {
   InvalidGrantError,
 } from './session/exchange.js'
 import {allDefaultScopes} from './session/scopes.js'
-import {fetch as fetchSessions, remove as secureRemove, removeSession, updateSession} from './session/store.js'
+import {
+  fetch as fetchSessions,
+  remove as secureRemove,
+  removeSession,
+  updateSession,
+  withSessionStoreLock,
+  type LockedSessionStore,
+} from './session/store.js'
 import {ApplicationToken, IdentityToken, Sessions} from './session/schema.js'
 import {validateSession} from './session/validate.js'
 import {applicationId} from './session/identity.js'
@@ -165,6 +172,17 @@ beforeEach(() => {
     currentUserAccount: {
       email: 'user@example.com',
     },
+  })
+  vi.mocked(withSessionStoreLock).mockImplementation(async (operation) => {
+    const store: LockedSessionStore = {
+      fetch: () => fetchSessions(),
+      getCurrentSessionId,
+      setCurrentSessionId,
+      remove: () => secureRemove(),
+      removeSession: (fqdn, rejectedSession) => removeSession(fqdn, rejectedSession),
+      updateSession: (fqdn, userId, updater) => updateSession(fqdn, userId, updater),
+    }
+    return operation(store)
   })
   vi.mocked(updateSession).mockImplementation(async (sessionFqdn, sessionUserId, updater) => {
     const existing = (await fetchSessions())?.[sessionFqdn]?.[sessionUserId]
