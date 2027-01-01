@@ -64,6 +64,26 @@ test('masks the signature of signed upload URLs in diagnostics without changing 
   expect(variables).toEqual({bundleUrl: signedURL, version: {sourceUrl: signedURL}, assetsUrl: signedURL})
 })
 
+test('masks preview tokens in diagnostics without changing request variables', async () => {
+  const verbose = vi.spyOn(localContext, 'isVerbose').mockReturnValue(true)
+  const variables = {previewToken: 'PREVIEW_SECRET', nested: {previewToken: 'NESTED_PREVIEW_SECRET'}}
+  try {
+    await withCapturedStandardStreams(async ({stdout, stderr}) => {
+      await runWithCommandEventsForCommand(['--json'], () =>
+        debugLogRequestInfo('Admin', 'mutation { cliTesting { success } }', 'https://example.com/graphql', variables),
+      )
+      expect(stdout()).toBe('')
+      expect(JSON.parse(stderr())).toMatchObject({type: 'diagnostic', level: 'debug'})
+      expect(stderr()).toContain('*****')
+      expect(stderr()).not.toContain('PREVIEW_SECRET')
+      expect(stderr()).not.toContain('NESTED_PREVIEW_SECRET')
+    })
+  } finally {
+    verbose.mockRestore()
+  }
+  expect(variables).toEqual({previewToken: 'PREVIEW_SECRET', nested: {previewToken: 'NESTED_PREVIEW_SECRET'}})
+})
+
 describe('extractGraphQLErrorMessages', () => {
   test('returns undefined for undefined errors', () => {
     expect(extractGraphQLErrorMessages(undefined)).toBeUndefined()

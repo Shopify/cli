@@ -635,6 +635,16 @@ describe('sanitizeVariables', () => {
     expect(parsed.appId).toBe('123')
   })
 
+  test('masks preview tokens', () => {
+    const variables = {previewToken: 'secret-preview-token', normalField: 'normal-value'}
+
+    const result = debugRequest.sanitizeVariables(variables)
+    const parsed = JSON.parse(result)
+
+    expect(parsed.previewToken).toBe('*****')
+    expect(parsed.normalField).toBe('normal-value')
+  })
+
   test('masks sensitive data in deeply nested objects', () => {
     const variables = {
       level1: {
